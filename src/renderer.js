@@ -14,6 +14,15 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.21': {
+    summary: '首页、应用中心和应用内工作区完成重新设计。',
+    items: [
+      '首页改为集中展示版本公告与运行环境，移除快速翻译和快速开始模块。',
+      '应用中心取消筛选与安装状态，点击应用即可在内部独立窗口中打开。',
+      '应用内任务栏支持添加应用、右键编辑名称和拖动排序，窗口状态彼此独立。',
+      '取消固定 60 秒轮询，改为在启动、恢复显示、获得焦点和用户操作后快速检查更新。'
+    ]
+  },
   '1.0.20': {
     summary: '应用中心已取消模拟安装，改为真实 Windows 安装流程。',
     items: [
@@ -60,7 +69,7 @@ const RELEASE_NOTES = {
     summary: '自动更新现已由系统强制开启并近实时同步。',
     items: [
       '自动检查更新无法关闭，避免错过重要版本和安全修复。',
-      '启动时立即检查 GitHub Releases，运行期间每 60 秒自动检查一次。',
+      '启动时立即检查 GitHub Releases，应用恢复显示或重新获得焦点时自动检查。',
       '检测到新版本后会在软件内部显示更新提示，不需要手动回到下载页面。'
     ]
   },
@@ -158,7 +167,7 @@ const DEFAULT_SETTINGS = {
 };
 
 const PAGE_TITLES = {
-  home: '概览',
+  home: '首页',
   appcenter: '应用中心',
   settings: '设置',
   about: '关于'
@@ -173,7 +182,6 @@ let updateCheckInFlight = false;
 let promptedUpdateVersion = '';
 const updateStates = new Map();
 let activeUpdateVersion = '';
-const UPDATE_CHECK_INTERVAL_MS = 60 * 1000;
 
 /* ---------------------------- 设置存取 ---------------------------- */
 
@@ -393,196 +401,111 @@ const APPS = [
   {
     id: 'whatsapp', name: 'WhatsApp', version: 'v2.26', category: 'communication',
     desc: '连接 WhatsApp 桌面端，集中处理消息、文件与跨语言沟通。',
-    tags: ['通讯', '消息'], rating: 4.8, size: '118 MB', glyph: 'whatsapp', status: 'install'
+    tags: ['通讯', '消息'], rating: 4.8, size: '118 MB', glyph: 'whatsapp'
   },
   {
     id: 'signal', name: 'Signal', version: 'v7.4', category: 'communication',
     desc: '以隐私为先的安全通讯工具，支持端到端加密消息与通话。',
-    tags: ['隐私', '安全'], rating: 4.8, size: '96 MB', glyph: 'signal', status: 'install'
+    tags: ['隐私', '安全'], rating: 4.8, size: '96 MB', glyph: 'signal'
   },
   {
     id: 'telegram', name: 'Telegram', version: 'v5.10', category: 'communication',
     desc: '快速连接 Telegram，管理频道、群组与多设备消息内容。',
-    tags: ['频道', '群组'], rating: 4.7, size: '104 MB', glyph: 'telegram', status: 'install'
+    tags: ['频道', '群组'], rating: 4.7, size: '104 MB', glyph: 'telegram'
   }
 ];
 
-const APP_STORE_KEY = 'cloudtranslate.apps.v1';
-const STATUS_TEXT = { installed: '已安装', install: '安装', update: '更新', installing: '安装中' };
-let appFilter = 'all';
+const APP_TAB_META_KEY = 'cloudtranslate.embedded-tabs.v1';
 let appQuery = '';
-const installProcesses = new Map();
 const openingApps = new Set();
 const embeddedTabs = new Map();
 const embeddedViews = new Map();
 let activeEmbeddedTab = null;
 
-function loadAppStatuses() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(APP_STORE_KEY) || '{}');
-    APPS.forEach((app) => {
-      if (saved[app.id] === 'installed' || saved[app.id] === 'update') app.status = saved[app.id];
-    });
-  } catch { /* 使用默认状态 */ }
-}
-
-function saveAppStatuses() {
-  try {
-    localStorage.setItem(APP_STORE_KEY, JSON.stringify(Object.fromEntries(APPS.map((app) => [app.id, app.status]))));
-  } catch { /* 忽略存储异常 */ }
-}
-
 function appCardHtml(app) {
   const tagHtml = app.tags.map((t) => `<span class="tag tag-muted">${t}</span>`).join('');
-  const statusTag = app.status === 'installed'
-    ? '<span class="tag tag-success">已安装</span>'
-    : app.status === 'update'
-      ? '<span class="tag tag-warn">可更新</span>'
-      : '';
   return `
     <article class="app-card" data-id="${app.id}">
       <div class="app-card-top">
         <div class="app-icon">${GLYPHS[app.glyph] || GLYPHS.engine}</div>
-        <div class="app-title">
-          <strong>${app.name}</strong>
-          <span class="mono-label">${app.version} · ${app.category.toUpperCase()}</span>
-        </div>
-        ${statusTag}
+        <div class="app-title"><strong>${app.name}</strong><span class="mono-label">${app.version} · 通讯应用</span></div>
       </div>
       <p class="app-desc">${app.desc}</p>
       <div class="app-tags">${tagHtml}</div>
-      <div class="app-foot">
-        <span class="app-stat">★ ${app.rating} · ${app.size}</span>
-        <button class="btn btn-sm ${app.status === 'installed' ? 'btn-secondary' : 'btn-primary'}" data-action="${app.status}" ${app.status === 'installing' ? 'disabled' : ''}>
-          ${app.status === 'installed' ? '打开' : app.status === 'installing' ? `${STATUS_TEXT[app.status]} ${app.progress || 0}%` : STATUS_TEXT[app.status]}
-        </button>
-      </div>
+      <div class="app-foot"><span class="app-stat">★ ${app.rating} · ${app.size}</span><button class="btn btn-primary btn-sm" data-action="open">打开</button></div>
     </article>`;
 }
 
 function renderApps() {
   const q = appQuery.trim().toLowerCase();
-  const list = APPS.filter((app) => {
-    const matchFilter = appFilter === 'all' || app.category === appFilter;
-    const matchQuery = !q || app.name.toLowerCase().includes(q)
-      || app.desc.toLowerCase().includes(q)
-      || app.tags.some((t) => t.toLowerCase().includes(q));
-    return matchFilter && matchQuery;
-  });
-
+  const list = APPS.filter((app) => !q || app.name.toLowerCase().includes(q) || app.desc.toLowerCase().includes(q) || app.tags.some((t) => t.toLowerCase().includes(q)));
   $('#appGrid').innerHTML = list.map(appCardHtml).join('');
   $('#appEmpty').hidden = list.length > 0;
-  updateInstalledCount();
 }
 
-function updateInstalledCount() {
-  const count = APPS.filter((a) => a.status === 'installed').length;
-  $('#installedCount').textContent = `已安装 ${count} / ${APPS.length}`;
+function loadEmbeddedMeta() {
+  try { return JSON.parse(localStorage.getItem(APP_TAB_META_KEY) || '{}'); } catch { return {}; }
 }
-
-function setAppStatus(app, status) {
-  app.status = status;
-  if (status !== 'installing') app.progress = 0;
-  saveAppStatuses();
-  renderApps();
+function saveEmbeddedMeta() {
+  try { localStorage.setItem(APP_TAB_META_KEY, JSON.stringify(Object.fromEntries(Array.from(embeddedTabs.values()).map((tab, index) => [tab.id, { customName: tab.customName, order: index, createdAt: tab.createdAt }])))); } catch { /* ignore */ }
 }
-
-async function installCommunicationApp(app) {
-  if (installProcesses.has(app.id)) return;
-  app.status = 'installing';
-  app.progress = 0;
-  renderApps();
-  const task = api.installCommunication?.(app.id);
-  if (!task) {
-    app.status = 'install';
-    renderApps();
-    toast('当前版本不支持真实安装', 'warn');
-    return;
-  }
-  installProcesses.set(app.id, task);
-  try {
-    const result = await task.catch?.(() => null);
-    if (result?.ok) {
-      setAppStatus(app, 'installed');
-      toast(`${app.name} 已真实安装完成`, 'success');
-    } else {
-      app.status = 'install';
-      app.progress = 0;
-      renderApps();
-      const fallback = result?.officialPage ? '，可打开官方页面完成安装' : '';
-      toast(`${app.name} 安装失败：${result?.error || '未知错误'}${fallback}`, 'warn');
-    }
-  } finally {
-    installProcesses.delete(app.id);
-  }
-}
-
+function sortedEmbeddedTabs() { return Array.from(embeddedTabs.values()).sort((a, b) => (a.order - b.order) || (a.createdAt - b.createdAt)); }
 function renderEmbeddedTabs() {
   const tabs = $('#embeddedTabs');
-  tabs.innerHTML = Array.from(embeddedTabs.values()).map((tab) => `
-    <button class="embedded-tab ${tab.id === activeEmbeddedTab ? 'is-active' : ''}" data-tab-id="${tab.id}" role="tab" aria-selected="${tab.id === activeEmbeddedTab}">
-      <span>${tab.name}</span><i data-tab-close="${tab.id}" title="关闭标签">×</i>
-    </button>`).join('');
+  const add = $('#embeddedAdd');
+  tabs.querySelectorAll('.embedded-tab').forEach((node) => node.remove());
+  sortedEmbeddedTabs().forEach((tab) => {
+    const button = document.createElement('button');
+    button.className = `embedded-tab ${tab.id === activeEmbeddedTab ? 'is-active' : ''}`;
+    button.dataset.tabId = tab.id;
+    button.draggable = true;
+    button.setAttribute('role', 'tab');
+    button.setAttribute('aria-selected', String(tab.id === activeEmbeddedTab));
+    button.innerHTML = `<span>${tab.customName || tab.name}</span><i data-tab-close="${tab.id}" title="关闭标签">×</i>`;
+    tabs.insertBefore(button, add);
+  });
 }
 
-function getActiveEmbeddedView() {
-  return activeEmbeddedTab ? embeddedViews.get(activeEmbeddedTab) : null;
-}
-
+function getActiveEmbeddedView() { return activeEmbeddedTab ? embeddedViews.get(activeEmbeddedTab) : null; }
 function createEmbeddedView(tab) {
   const view = document.createElement('webview');
   view.id = `embeddedView-${tab.id}`;
   view.setAttribute('partition', 'persist:cloudtranslate-web');
   view.setAttribute('useragent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36');
   view.setAttribute('src', tab.url);
-  view.addEventListener('did-fail-load', (event) => {
-    if (event.errorCode !== -3) toast(`${tab.name} 页面加载失败（${event.errorCode}），请点击“刷新”重试`, 'warn');
-  });
-  $('#embeddedViewHost').appendChild(view);
-  embeddedViews.set(tab.id, view);
-  return view;
+  view.addEventListener('did-fail-load', (event) => { if (event.errorCode !== -3) toast(`${tab.customName || tab.name} 页面加载失败（${event.errorCode}），请点击“刷新”重试`, 'warn'); });
+  $('#embeddedViewHost').appendChild(view); embeddedViews.set(tab.id, view); return view;
 }
-
 function activateEmbeddedTab(id) {
-  const panel = $('#embeddedAppPanel');
-  const tab = embeddedTabs.get(id);
-  if (!tab) return;
-  activeEmbeddedTab = id;
-  panel.hidden = false;
-  if (!embeddedViews.has(id)) createEmbeddedView(tab);
-  embeddedViews.forEach((view, viewId) => { view.hidden = viewId !== id; });
-  renderEmbeddedTabs();
+  const panel = $('#embeddedAppPanel'); const tab = embeddedTabs.get(id); if (!tab) return;
+  activeEmbeddedTab = id; panel.hidden = false; if (!embeddedViews.has(id)) createEmbeddedView(tab);
+  embeddedViews.forEach((view, viewId) => { view.hidden = viewId !== id; }); renderEmbeddedTabs();
 }
-
 function openEmbeddedApp(name, url) {
   const id = name.toLowerCase();
-  if (!/^https:\/\/(web\.whatsapp\.com|web\.telegram\.org|signal\.org)(\/|$)/i.test(url)) {
-    toast('通讯应用地址不受信任', 'warn');
-    return;
-  }
-  if (!embeddedTabs.has(id)) embeddedTabs.set(id, { id, name, url });
-  activateEmbeddedTab(id);
+  if (!/^https:\/\/(web\.whatsapp\.com|web\.telegram\.org|signal\.org)(\/|$)/i.test(url)) { toast('通讯应用地址不受信任', 'warn'); return; }
+  const meta = loadEmbeddedMeta()[id] || {};
+  if (!embeddedTabs.has(id)) embeddedTabs.set(id, { id, name, url, customName: meta.customName || name, order: Number.isFinite(meta.order) ? meta.order : embeddedTabs.size, createdAt: meta.createdAt || Date.now() });
+  saveEmbeddedMeta(); activateEmbeddedTab(id);
 }
-
 function closeEmbeddedApp() {
-  const panel = $('#embeddedAppPanel');
-  const closingId = activeEmbeddedTab;
-  const keys = Array.from(embeddedTabs.keys());
-  const closingIndex = keys.indexOf(closingId);
-  if (closingId) {
-    embeddedTabs.delete(closingId);
-    embeddedViews.get(closingId)?.remove();
-    embeddedViews.delete(closingId);
-  }
-  const remaining = Array.from(embeddedTabs.keys());
+  const panel = $('#embeddedAppPanel'); const closingId = activeEmbeddedTab; const keys = sortedEmbeddedTabs().map((tab) => tab.id); const closingIndex = keys.indexOf(closingId);
+  if (closingId) { embeddedTabs.delete(closingId); embeddedViews.get(closingId)?.remove(); embeddedViews.delete(closingId); }
+  const remaining = sortedEmbeddedTabs(); remaining.forEach((tab, index) => { tab.order = index; }); saveEmbeddedMeta();
   const next = remaining[Math.min(Math.max(closingIndex, 0), remaining.length - 1)];
-  if (next) {
-    activateEmbeddedTab(next);
-  } else {
-    activeEmbeddedTab = null;
-    panel.hidden = true;
-    renderEmbeddedTabs();
-  }
+  if (next) activateEmbeddedTab(next.id); else { activeEmbeddedTab = null; panel.hidden = true; renderEmbeddedTabs(); }
+}
+function editEmbeddedTabName(id) {
+  const tab = embeddedTabs.get(id); if (!tab) return;
+  const next = window.prompt('编辑任务栏名称', tab.customName || tab.name);
+  if (next === null) return;
+  const value = next.trim(); if (!value) { toast('名称不能为空', 'warn'); return; }
+  tab.customName = value.slice(0, 40); saveEmbeddedMeta(); renderEmbeddedTabs(); toast('任务栏名称已更新', 'success');
+}
+function showEmbeddedPicker() {
+  const picker = $('#embeddedPicker'); picker.hidden = !picker.hidden;
+  if (picker.hidden) return;
+  picker.innerHTML = APPS.map((app) => `<button type="button" data-picker-app="${app.id}">${GLYPHS[app.glyph]}<span>${app.name}</span></button>`).join('');
 }
 
 function translateEmbeddedMessage() {
@@ -611,69 +534,41 @@ function translateEmbeddedMessage() {
 }
 
 function bindAppCenter() {
-  api.onInstallProgress?.(({ appId, percent = 0 } = {}) => {
-    const app = APPS.find((item) => item.id === appId);
-    if (!app || app.status !== 'installing') return;
-    app.progress = Math.max(0, Math.min(100, Number(percent) || 0));
-    renderApps();
-  });
-
-  $('#appFilters').addEventListener('click', (e) => {
-    const chip = e.target.closest('.chip');
-    if (!chip) return;
-    appFilter = chip.dataset.filter;
-    $$('#appFilters .chip').forEach((c) => c.classList.toggle('is-active', c === chip));
-    renderApps();
-  });
-
-  $('#appSearch').addEventListener('input', (e) => {
-    appQuery = e.target.value;
-    renderApps();
-  });
-
+  $('#appSearch').addEventListener('input', (e) => { appQuery = e.target.value; renderApps(); });
   $('#appGrid').addEventListener('click', async (e) => {
-    const btn = e.target.closest('button[data-action]');
-    if (!btn) return;
-    const card = btn.closest('.app-card');
-    const app = APPS.find((a) => a.id === card.dataset.id);
-    if (!app) return;
-
-    if (app.status === 'installed') {
-      if (openingApps.has(app.id)) return;
-      openingApps.add(app.id);
-      btn.disabled = true;
-      try {
-        const launched = await api.launchCommunication?.(app.id);
-        if (launched?.ok && launched.embedded) {
-          openEmbeddedApp(app.name, launched.url);
-          toast(`已在云端翻译内打开 ${app.name}`, 'success');
-        } else {
-          toast(`${app.name} 页面未打开`, 'warn');
-        }
-      } catch {
-        toast(`${app.name} 启动失败`, 'warn');
-      }
-      openingApps.delete(app.id);
-      btn.disabled = false;
-      return;
-    }
-    installCommunicationApp(app);
+    const btn = e.target.closest('button[data-action="open"]'); if (!btn) return;
+    const app = APPS.find((a) => a.id === btn.closest('.app-card')?.dataset.id); if (!app || openingApps.has(app.id)) return;
+    openingApps.add(app.id); btn.disabled = true;
+    try { const launched = await api.launchCommunication?.(app.id); if (launched?.ok && launched.embedded) { openEmbeddedApp(app.name, launched.url); toast(`已在云端翻译内打开 ${app.name}`, 'success'); } else toast(`${app.name} 页面未打开`, 'warn'); }
+    catch { toast(`${app.name} 启动失败`, 'warn'); }
+    openingApps.delete(app.id); btn.disabled = false;
   });
-
   $('#embeddedBack').addEventListener('click', () => getActiveEmbeddedView()?.goBack?.());
   $('#embeddedReload').addEventListener('click', () => getActiveEmbeddedView()?.reload?.());
   $('#embeddedClose').addEventListener('click', closeEmbeddedApp);
-  $('#embeddedTranslateButton').addEventListener('click', translateEmbeddedMessage);
-  $('#embeddedTabs').addEventListener('click', (event) => {
-    const close = event.target.closest('[data-tab-close]');
-    if (close) {
-      activeEmbeddedTab = close.dataset.tabClose;
-      closeEmbeddedApp();
-      return;
-    }
-    const tab = event.target.closest('[data-tab-id]');
-    if (tab) activateEmbeddedTab(tab.dataset.tabId);
+  $('#embeddedAdd').addEventListener('click', (event) => { event.stopPropagation(); showEmbeddedPicker(); });
+  $('#embeddedPicker').addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-picker-app]'); if (!button) return;
+    const app = APPS.find((item) => item.id === button.dataset.pickerApp); if (!app) return;
+    $('#embeddedPicker').hidden = true;
+    const launched = await api.launchCommunication?.(app.id).catch?.(() => null);
+    if (launched?.ok && launched.embedded) openEmbeddedApp(app.name, launched.url); else toast(`${app.name} 页面未打开`, 'warn');
   });
+  $('#embeddedTabs').addEventListener('click', (event) => {
+    const close = event.target.closest('[data-tab-close]'); if (close) { activeEmbeddedTab = close.dataset.tabClose; closeEmbeddedApp(); return; }
+    const tab = event.target.closest('[data-tab-id]'); if (tab) activateEmbeddedTab(tab.dataset.tabId);
+  });
+  $('#embeddedTabs').addEventListener('contextmenu', (event) => { const tab = event.target.closest('[data-tab-id]'); if (tab) { event.preventDefault(); editEmbeddedTabName(tab.dataset.tabId); } });
+  $('#embeddedTabs').addEventListener('dragstart', (event) => { const tab = event.target.closest('[data-tab-id]'); if (tab) { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', tab.dataset.tabId); tab.classList.add('is-dragging'); } });
+  $('#embeddedTabs').addEventListener('dragend', (event) => event.target.closest('[data-tab-id]')?.classList.remove('is-dragging'));
+  $('#embeddedTabs').addEventListener('dragover', (event) => { const target = event.target.closest('[data-tab-id]'); if (target) { event.preventDefault(); target.classList.add('is-drag-over'); } });
+  $('#embeddedTabs').addEventListener('dragleave', (event) => event.target.closest('[data-tab-id]')?.classList.remove('is-drag-over'));
+  $('#embeddedTabs').addEventListener('drop', (event) => {
+    const target = event.target.closest('[data-tab-id]'); const sourceId = event.dataTransfer.getData('text/plain'); if (!target || !sourceId || target.dataset.tabId === sourceId) return;
+    event.preventDefault(); const ordered = sortedEmbeddedTabs(); const sourceIndex = ordered.findIndex((tab) => tab.id === sourceId); const targetIndex = ordered.findIndex((tab) => tab.id === target.dataset.tabId); const [moved] = ordered.splice(sourceIndex, 1); ordered.splice(targetIndex, 0, moved); ordered.forEach((tab, index) => { tab.order = index; }); saveEmbeddedMeta(); renderEmbeddedTabs();
+  });
+  document.addEventListener('click', (event) => { if (!event.target.closest('#embeddedPicker') && !event.target.closest('#embeddedAdd')) $('#embeddedPicker').hidden = true; });
+  $('#embeddedTranslateButton').addEventListener('click', translateEmbeddedMessage);
 }
 
 /* ---------------------------- 窗口控制 ---------------------------- */
@@ -878,6 +773,18 @@ function showReleaseAnnouncement(version) {
   };
 }
 
+function renderHomeRelease(version) {
+  const key = String(version || ''); const notes = RELEASE_NOTES[key] || RELEASE_NOTES[Object.keys(RELEASE_NOTES)[0]]; if (!notes) return;
+  $('#homeReleaseVersion').textContent = `v${key}`; $('#homeReleaseSummary').textContent = notes.summary; $('#homeReleaseList').innerHTML = notes.items.map((item) => `<li>${item}</li>`).join('');
+}
+let updateScheduleTimer = null;
+let lastInteractionUpdateCheck = 0;
+function scheduleUpdateCheck(delay = 800, force = false) {
+  if (!currentAppInfo) return;
+  const now = Date.now(); if (!force && now - lastInteractionUpdateCheck < 120000) return;
+  lastInteractionUpdateCheck = now; clearTimeout(updateScheduleTimer); updateScheduleTimer = setTimeout(() => checkForUpdate(currentAppInfo, { announce: false }), delay);
+}
+
 /* ---------------------------- 事件绑定 ---------------------------- */
 
 function bindEvents() {
@@ -922,12 +829,6 @@ function bindEvents() {
     applyTheme();
   });
 
-  $('#autoUpdateSwitch').addEventListener('click', () => {
-    settings.autoUpdate = true;
-    saveSettings();
-    applyTheme();
-    toast('自动检查更新由系统强制开启，无法关闭', 'success');
-  });
 
   $('#traySwitch').addEventListener('click', () => {
     settings.minimizeToTray = !settings.minimizeToTray;
@@ -957,27 +858,12 @@ function bindEvents() {
     saveSettings();
     applyTheme();
     syncNativeSettings();
-    appFilter = 'all';
     appQuery = '';
     $('#appSearch').value = '';
-    $$('#appFilters .chip').forEach((c) => c.classList.toggle('is-active', c.dataset.filter === 'all'));
     renderApps();
     toast('已恢复默认设置', 'success');
   });
 
-  // 翻译
-  $('#btnTranslate').addEventListener('click', translate);
-  $('#btnSwap').addEventListener('click', swapLanguages);
-  $('#btnCopy').addEventListener('click', copyResult);
-  $('#sourceText').addEventListener('input', updateCharCount);
-  $('#sourceText').addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') translate();
-  });
-
-  $('#btnGoTranslate').addEventListener('click', () => {
-    $('#translateCard').scrollIntoView({ behavior: 'smooth', block: 'center' });
-    $('#sourceText').focus();
-  });
   $('#btnGoAppCenter').addEventListener('click', () => goTo('appcenter'));
 
   // 其他示例开关
@@ -1022,17 +908,21 @@ function init() {
   bindEvents();
   bindUpdateProgress();
   bindAppCenter();
-  loadAppStatuses();
   renderApps();
+  renderEmbeddedTabs();
+  renderHomeRelease(currentAppInfo?.version || '1.0.21');
   fillAppInfo().then((info) => {
     currentAppInfo = info;
+    renderHomeRelease(info.version);
     checkForUpdate(info, { announce: true });
-    setInterval(() => checkForUpdate(currentAppInfo, { announce: false }), UPDATE_CHECK_INTERVAL_MS);
   });
-  updateCharCount();
   tickClock();
   setInterval(tickClock, 1000);
   goTo('home');
 }
 
+window.addEventListener('focus', () => scheduleUpdateCheck(150, true));
+document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleUpdateCheck(150, true); });
+document.addEventListener('pointerdown', () => scheduleUpdateCheck(1600));
+document.addEventListener('keydown', () => scheduleUpdateCheck(1600));
 document.addEventListener('DOMContentLoaded', init);
