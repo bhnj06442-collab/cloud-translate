@@ -1194,8 +1194,8 @@ input[type="range"]::-webkit-slider-thumb {
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px 14px;
-  width: min(820px, 100%);
-  padding: 14px 18px;
+  width: min(620px, 100%);
+  padding: 9px 13px;
   pointer-events: auto;
   border: 1px solid var(--accent-line);
   border-radius: var(--radius-lg);
@@ -1204,21 +1204,21 @@ input[type="range"]::-webkit-slider-thumb {
   animation: updateIn 0.28s var(--ease);
 }
 .update-mark {
-  width: 42px;
-  height: 42px;
+  width: 32px;
+  height: 32px;
   display: grid;
   place-items: center;
   border: 1px solid var(--accent-line);
   border-radius: 10px;
   color: var(--accent);
-  font-size: 25px;
+  font-size: 19px;
   text-shadow: 0 0 12px var(--glow);
   background: var(--accent-soft);
 }
-.update-copy h2 { margin: 3px 0 7px; font-size: 19px; letter-spacing: 0.4px; }
-.update-copy p { color: var(--text-soft); font-size: 12.5px; }
+.update-copy h2 { margin: 1px 0 3px; font-size: 15px; letter-spacing: 0.3px; }
+.update-copy p { color: var(--text-soft); font-size: 11px; }
 .update-copy strong { color: var(--accent); font-family: var(--mono); font-size: 11px; }
-.update-note { margin-top: 6px; color: var(--text-mute) !important; }
+.update-note { margin-top: 3px; color: var(--text-mute) !important; }
 .update-progress { grid-column: 1 / -1; margin-top: 2px; }
 .update-progress-head { display: flex; justify-content: space-between; gap: 12px; color: var(--text-soft); font-size: 11px; }
 .update-progress-head strong { color: var(--accent); font-family: var(--mono); font-size: 11px; }

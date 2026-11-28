@@ -4,6 +4,7 @@ const { app, BrowserWindow, ipcMain, shell, nativeTheme, Menu, Tray } = require(
 const path = require('path');
 const https = require('https');
 const fs = require('fs');
+const { spawn } = require('child_process');
 const APP_VERSION = require(path.join(__dirname, 'package.json')).version;
 const RELEASE_REPO = 'bhnj06442-collab/cloud-translate';
 
@@ -131,6 +132,13 @@ ipcMain.handle('app:set-minimize-to-tray', (_event, enabled) => {
   if (minimizeToTray) ensureTray();
   else if (tray) { tray.destroy(); tray = null; }
   return { ok: true, enabled: minimizeToTray };
+});
+
+ipcMain.handle('app:set-auto-start', (_event, enabled) => {
+  if (process.platform === 'win32' || process.platform === 'darwin' || process.platform === 'linux') {
+    app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
+  }
+  return { ok: true, enabled: Boolean(enabled) };
 });
 
 ipcMain.handle('win:is-maximized', () => (mainWindow ? mainWindow.isMaximized() : false));
@@ -265,14 +273,13 @@ ipcMain.handle('app:install-update', async (_event, { version } = {}) => {
     const destination = downloadedUpdates.get(normalizedVersion);
     if (!destination || !fs.existsSync(destination)) return { ok: false, error: '更新包尚未下载完成' };
     const windowToClose = mainWindow;
-    const launchInstaller = () => shell.openPath(destination);
+    // 先脱离当前 Electron 进程启动安装器，再关闭旧窗口，避免 close 事件导致安装器没有启动。
+    const installer = spawn(destination, [], { detached: true, stdio: 'ignore', windowsHide: false });
+    installer.unref();
     if (windowToClose && !windowToClose.isDestroyed()) {
-      windowToClose.once('closed', launchInstaller);
       windowToClose.close();
       return { ok: true, version: normalizedVersion, path: destination, installerStarted: true, appClosing: true };
     }
-    const launchError = await launchInstaller();
-    if (launchError) return { ok: false, error: launchError };
     return { ok: true, version: normalizedVersion, path: destination, installerStarted: true };
   } catch (error) {
     return { ok: false, error: error.message };
