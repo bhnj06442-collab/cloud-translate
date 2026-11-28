@@ -1157,15 +1157,20 @@ input[type="range"]::-webkit-slider-thumb {
   min-height: 48px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
   padding: 7px 14px;
   background: var(--panel-solid);
   border-bottom: 1px solid var(--line);
 }
-.embedded-title, .embedded-actions { display: flex; align-items: center; gap: 9px; }
+.embedded-title, .embedded-actions, .embedded-tabs { display: flex; align-items: center; gap: 9px; }
 .embedded-title strong { font-size: 13px; }
 .embedded-title .mono-label { margin-left: 4px; }
+.embedded-tabs { min-width: 0; flex: 1; gap: 5px; overflow-x: auto; }
+.embedded-tab { display: inline-flex; align-items: center; gap: 8px; height: 30px; max-width: 170px; padding: 0 9px 0 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--input-bg); color: var(--text-soft); font-size: 12px; white-space: nowrap; }
+.embedded-tab span { overflow: hidden; text-overflow: ellipsis; }
+.embedded-tab i { color: var(--text-mute); font-style: normal; font-size: 16px; line-height: 1; }
+.embedded-tab:hover, .embedded-tab.is-active { border-color: var(--accent-line); color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 12px rgba(0, 212, 255, 0.12); }
+.embedded-tab i:hover { color: var(--danger); }
 #embeddedAppView { display: flex; flex: 1; width: 100%; border: 0; background: #fff; }
 
 /* ---------------------------- 自动更新提示 ---------------------------- */

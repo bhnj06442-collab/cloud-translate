@@ -14,6 +14,14 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.12': {
+    summary: '应用中心通讯应用已升级为应用内标签页。',
+    items: [
+      '打开 WhatsApp、Signal、Telegram 后，会在翻译端上方创建独立标签页。',
+      '支持多个通讯应用标签之间快速切换。',
+      '可以单独关闭标签页，不会关闭云端翻译主程序。'
+    ]
+  },
   '1.0.11': {
     summary: '修复更新安装时无法打开要写入的文件问题。',
     items: [
@@ -312,6 +320,8 @@ const STATUS_TEXT = { installed: '已安装', install: '安装', update: '更新
 let appFilter = 'all';
 let appQuery = '';
 const installTimers = new Map();
+const embeddedTabs = new Map();
+let activeEmbeddedTab = null;
 
 function appCardHtml(app) {
   const tagHtml = app.tags.map((t) => `<span class="tag tag-muted">${t}</span>`).join('');
@@ -387,23 +397,48 @@ function simulateInstall(app, card) {
   installTimers.set(app.id, timer);
 }
 
-function openEmbeddedApp(name, url) {
+function renderEmbeddedTabs() {
+  const tabs = $('#embeddedTabs');
+  tabs.innerHTML = Array.from(embeddedTabs.values()).map((tab) => `
+    <button class="embedded-tab ${tab.id === activeEmbeddedTab ? 'is-active' : ''}" data-tab-id="${tab.id}" role="tab" aria-selected="${tab.id === activeEmbeddedTab}">
+      <span>${tab.name}</span><i data-tab-close="${tab.id}" title="关闭标签">×</i>
+    </button>`).join('');
+}
+
+function activateEmbeddedTab(id) {
   const panel = $('#embeddedAppPanel');
   const view = $('#embeddedAppView');
-  $('#embeddedAppName').textContent = name;
+  const tab = embeddedTabs.get(id);
+  if (!tab) return;
+  activeEmbeddedTab = id;
   panel.hidden = false;
   // WhatsApp Web 会拒绝带 Electron 标识的用户代理，使用标准 Chrome UA 避免 4xx。
   const chromeUserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
   view.setAttribute('useragent', chromeUserAgent);
-  if (view.getAttribute('src') !== url) view.setAttribute('src', url);
+  if (view.getAttribute('src') !== tab.url) view.setAttribute('src', tab.url);
+  renderEmbeddedTabs();
+}
+
+function openEmbeddedApp(name, url) {
+  const id = name.toLowerCase();
+  if (!embeddedTabs.has(id)) embeddedTabs.set(id, { id, name, url });
+  activateEmbeddedTab(id);
 }
 
 function closeEmbeddedApp() {
   const panel = $('#embeddedAppPanel');
   const view = $('#embeddedAppView');
-  panel.hidden = true;
-  view.stop?.();
-  view.removeAttribute('src');
+  if (activeEmbeddedTab) embeddedTabs.delete(activeEmbeddedTab);
+  const next = Array.from(embeddedTabs.keys()).pop();
+  if (next) {
+    activateEmbeddedTab(next);
+  } else {
+    activeEmbeddedTab = null;
+    panel.hidden = true;
+    view.stop?.();
+    view.removeAttribute('src');
+    renderEmbeddedTabs();
+  }
 }
 
 function bindAppCenter() {
@@ -456,6 +491,16 @@ function bindAppCenter() {
   $('#embeddedBack').addEventListener('click', () => $('#embeddedAppView').goBack?.());
   $('#embeddedReload').addEventListener('click', () => $('#embeddedAppView').reload?.());
   $('#embeddedClose').addEventListener('click', closeEmbeddedApp);
+  $('#embeddedTabs').addEventListener('click', (event) => {
+    const close = event.target.closest('[data-tab-close]');
+    if (close) {
+      activeEmbeddedTab = close.dataset.tabClose;
+      closeEmbeddedApp();
+      return;
+    }
+    const tab = event.target.closest('[data-tab-id]');
+    if (tab) activateEmbeddedTab(tab.dataset.tabId);
+  });
   $('#embeddedAppView').addEventListener('did-fail-load', (event) => {
     if (event.errorCode === -3) return;
     toast(`应用内页面加载失败（${event.errorCode}），请点击“刷新”重试`, 'warn');

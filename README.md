@@ -59,8 +59,8 @@ npm run dist:win
 
 | 文件 | 说明 |
 | --- | --- |
-| `CloudTranslate-Setup-1.0.11.exe` | 安装包，安装到 `C:\Program Files\CloudTranslate`，创建桌面 / 开始菜单快捷方式，可从「应用和功能」卸载 |
-| `CloudTranslate-1.0.11-win64-portable.zip` | 免安装版，解压后双击 `CloudTranslate.exe` 直接运行 |
+| `CloudTranslate-Setup-1.0.12.exe` | 安装包，安装到 `C:\Program Files\CloudTranslate`，创建桌面 / 开始菜单快捷方式，可从「应用和功能」卸载 |
+| `CloudTranslate-1.0.12-win64-portable.zip` | 免安装版，解压后双击 `CloudTranslate.exe` 直接运行 |
 
 > 构建依赖：Node.js 18+、`makensis`（Linux 上 `apt install nsis`）、`unzip` / `zip`。GitHub Releases 更新需要联网；离线时应用仍可正常启动。
 
