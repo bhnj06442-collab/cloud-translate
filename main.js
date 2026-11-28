@@ -15,6 +15,7 @@ let mainWindow = null;
 const downloadedUpdates = new Map();
 const updateDownloads = new Map();
 const trustedUpdateAssets = new Map();
+const communicationInstalls = new Map();
 let tray = null;
 let minimizeToTray = false;
 let isQuitting = false;
@@ -182,13 +183,6 @@ ipcMain.handle('app:open-external', (_event, url) => {
   return false;
 });
 
-// 应用中心默认使用模拟启动，不下载或拉起真实第三方应用。
-ipcMain.handle('app:simulate-open', (_event, appId) => {
-  const allowedApps = new Set(['whatsapp', 'signal', 'telegram']);
-  if (!allowedApps.has(appId)) return { ok: false, appId, simulated: true };
-  return { ok: true, appId, simulated: true, action: 'launch-preview' };
-});
-
 ipcMain.handle('app:launch-communication', async (_event, appId) => {
   const urls = {
     whatsapp: 'https://web.whatsapp.com/',
@@ -198,6 +192,40 @@ ipcMain.handle('app:launch-communication', async (_event, appId) => {
   const url = urls[appId];
   if (!url) return { ok: false, appId };
   return { ok: true, appId, url, embedded: true };
+});
+
+const COMMUNICATION_PACKAGES = {
+  whatsapp: { id: '9NKSQGP7F2NH', page: 'https://apps.microsoft.com/detail/9nksqgp7f2nh' },
+  signal: { id: 'XP89119P9F2PCQ', page: 'https://apps.microsoft.com/detail/xp89119p9f2pcq' },
+  telegram: { id: '9NZTWSQNTD0S', page: 'https://apps.microsoft.com/detail/9nztwsqntd0s' }
+};
+
+ipcMain.handle('app:install-communication', async (event, appId) => {
+  const packageInfo = COMMUNICATION_PACKAGES[appId];
+  if (!packageInfo) return { ok: false, appId, error: '不支持的通讯应用' };
+  if (process.platform !== 'win32') return { ok: false, appId, error: '真实安装目前仅支持 Windows', officialPage: packageInfo.page };
+  if (communicationInstalls.has(appId)) return { ok: false, appId, error: '该应用正在安装中' };
+  const args = ['install', '--id', packageInfo.id, '--exact', '--source', 'msstore', '--accept-source-agreements', '--accept-package-agreements', '--silent'];
+  const sender = event.sender;
+  const task = new Promise((resolve) => {
+    let output = '';
+    const installer = spawn('winget', args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const sendProgress = (percent, message) => { if (!sender.isDestroyed()) sender.send('app:install-progress', { appId, percent, message }); };
+    sendProgress(5, '正在连接 Windows 软件源…');
+    installer.stdout?.on('data', (chunk) => {
+      output += chunk.toString();
+      const match = output.match(/(\d{1,3})%/);
+      sendProgress(match ? Math.min(95, Number(match[1])) : 20, '正在下载安装包…');
+    });
+    installer.stderr?.on('data', (chunk) => { output += chunk.toString(); });
+    installer.once('error', (error) => resolve({ ok: false, appId, error: `无法启动 winget：${error.message}`, officialPage: packageInfo.page }));
+    installer.once('close', (code) => {
+      if (code === 0) { sendProgress(100, '安装完成'); resolve({ ok: true, appId, installed: true }); }
+      else resolve({ ok: false, appId, error: `安装失败（winget code ${code}）`, detail: output.slice(-500), officialPage: packageInfo.page });
+    });
+  });
+  communicationInstalls.set(appId, task);
+  try { return await task; } finally { communicationInstalls.delete(appId); }
 });
 
 const UPDATE_HOSTS = new Set(['github.com', 'api.github.com']);

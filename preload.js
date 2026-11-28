@@ -24,7 +24,7 @@ contextBridge.exposeInMainWorld('hello', {
   getInfo: () => ipcRenderer.invoke('app:info'),
   setNativeTheme: (theme) => ipcRenderer.invoke('theme:set', theme),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
-  simulateOpen: (appId) => ipcRenderer.invoke('app:simulate-open', appId),
+  installCommunication: (appId) => ipcRenderer.invoke('app:install-communication', appId),
   launchCommunication: (appId) => ipcRenderer.invoke('app:launch-communication', appId),
   checkUpdate: () => ipcRenderer.invoke('app:check-update'),
   downloadUpdate: (payload) => ipcRenderer.invoke('app:download-update', payload),
@@ -34,6 +34,12 @@ contextBridge.exposeInMainWorld('hello', {
     const handler = (_event, progress) => cb(progress);
     ipcRenderer.on('app:update-progress', handler);
     return () => ipcRenderer.removeListener('app:update-progress', handler);
+  },
+  onInstallProgress: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const handler = (_event, progress) => cb(progress);
+    ipcRenderer.on('app:install-progress', handler);
+    return () => ipcRenderer.removeListener('app:install-progress', handler);
   },
   applyUpdate: (version) => ipcRenderer.invoke('app:apply-update', version)
 });

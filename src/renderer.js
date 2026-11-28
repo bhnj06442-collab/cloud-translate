@@ -14,6 +14,14 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.20': {
+    summary: '应用中心已取消模拟安装，改为真实 Windows 安装流程。',
+    items: [
+      'WhatsApp、Signal、Telegram 使用官方 Microsoft Store 包标识安装。',
+      '通过 Windows winget 执行真实下载和安装，并回传安装进度。',
+      '移除模拟安装定时器和模拟启动 IPC；Windows 以外系统会明确提示不支持。'
+    ]
+  },
   '1.0.19': {
     summary: '本次版本集中修复状态、更新、安全和通讯工作区问题。',
     items: [
@@ -367,9 +375,6 @@ async function copyResult() {
 
 /* ---------------------------- 应用中心 ---------------------------- */
 
-// 默认开启：打开通讯应用时只走模拟 IPC，不启动真实第三方程序。
-const SIMULATION_MODE = true;
-
 const GLYPHS = {
   engine: '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2.6v3M12 18.4v3M2.6 12h3M18.4 12h3M5 5l2 2M19 19l-2-2M19 5l-2 2M5 19l2-2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
   doc: '<svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M14 3v4h4M9 12h6M9 16h6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
@@ -406,7 +411,7 @@ const APP_STORE_KEY = 'cloudtranslate.apps.v1';
 const STATUS_TEXT = { installed: '已安装', install: '安装', update: '更新', installing: '安装中' };
 let appFilter = 'all';
 let appQuery = '';
-const installTimers = new Map();
+const installProcesses = new Map();
 const openingApps = new Set();
 const embeddedTabs = new Map();
 const embeddedViews = new Map();
@@ -482,26 +487,34 @@ function setAppStatus(app, status) {
   renderApps();
 }
 
-function simulateInstall(app) {
-  if (installTimers.has(app.id)) return;
-  const label = app.status === 'update' ? '更新中' : '安装中';
-  let pct = 0;
+async function installCommunicationApp(app) {
+  if (installProcesses.has(app.id)) return;
   app.status = 'installing';
   app.progress = 0;
   renderApps();
-
-  const timer = setInterval(() => {
-    pct = Math.min(100, pct + 12 + Math.round(Math.random() * 10));
-    app.progress = pct;
+  const task = api.installCommunication?.(app.id);
+  if (!task) {
+    app.status = 'install';
     renderApps();
-    if (pct >= 100) {
-      clearInterval(timer);
-      installTimers.delete(app.id);
+    toast('当前版本不支持真实安装', 'warn');
+    return;
+  }
+  installProcesses.set(app.id, task);
+  try {
+    const result = await task.catch?.(() => null);
+    if (result?.ok) {
       setAppStatus(app, 'installed');
-      toast(`${app.name} ${label === '更新中' ? '已更新' : '已安装'}`, 'success');
+      toast(`${app.name} 已真实安装完成`, 'success');
+    } else {
+      app.status = 'install';
+      app.progress = 0;
+      renderApps();
+      const fallback = result?.officialPage ? '，可打开官方页面完成安装' : '';
+      toast(`${app.name} 安装失败：${result?.error || '未知错误'}${fallback}`, 'warn');
     }
-  }, 110);
-  installTimers.set(app.id, timer);
+  } finally {
+    installProcesses.delete(app.id);
+  }
 }
 
 function renderEmbeddedTabs() {
@@ -598,6 +611,13 @@ function translateEmbeddedMessage() {
 }
 
 function bindAppCenter() {
+  api.onInstallProgress?.(({ appId, percent = 0 } = {}) => {
+    const app = APPS.find((item) => item.id === appId);
+    if (!app || app.status !== 'installing') return;
+    app.progress = Math.max(0, Math.min(100, Number(percent) || 0));
+    renderApps();
+  });
+
   $('#appFilters').addEventListener('click', (e) => {
     const chip = e.target.closest('.chip');
     if (!chip) return;
@@ -622,31 +642,22 @@ function bindAppCenter() {
       if (openingApps.has(app.id)) return;
       openingApps.add(app.id);
       btn.disabled = true;
-      if (SIMULATION_MODE && api.simulateOpen) {
-        try {
-          const result = await api.simulateOpen(app.id);
-          if (result?.ok) {
-            const launched = await api.launchCommunication?.(app.id);
-            if (launched?.ok && launched.embedded) {
-              openEmbeddedApp(app.name, launched.url);
-              toast(`已在云端翻译内打开 ${app.name} · IPC 已响应`, 'success');
-            } else {
-              toast(`模拟启动 ${app.name} 成功，但应用内页面未打开`, 'warn');
-            }
-          } else {
-            toast(`${app.name} 模拟启动未通过`, 'warn');
-          }
-        } catch {
-          toast(`${app.name} 模拟启动 IPC 失败`, 'warn');
+      try {
+        const launched = await api.launchCommunication?.(app.id);
+        if (launched?.ok && launched.embedded) {
+          openEmbeddedApp(app.name, launched.url);
+          toast(`已在云端翻译内打开 ${app.name}`, 'success');
+        } else {
+          toast(`${app.name} 页面未打开`, 'warn');
         }
-      } else {
-        toast(`正在启动 ${app.name}（示例）`);
+      } catch {
+        toast(`${app.name} 启动失败`, 'warn');
       }
       openingApps.delete(app.id);
       btn.disabled = false;
       return;
     }
-    simulateInstall(app);
+    installCommunicationApp(app);
   });
 
   $('#embeddedBack').addEventListener('click', () => getActiveEmbeddedView()?.goBack?.());
