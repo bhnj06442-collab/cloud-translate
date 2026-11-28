@@ -10,7 +10,35 @@ const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
 const STORE_KEY = 'cloudtranslate.settings.v1';
 const UPDATE_STORE_KEY = 'cloudtranslate.update.version';
+const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
+
+const RELEASE_NOTES = {
+  '1.0.7': {
+    summary: '欢迎使用云端翻译 v1.0.7，以下是本次更新的主要改动。',
+    items: [
+      '新增版本更新公告，升级后首次打开翻译器会展示本次版本的改动内容。',
+      '公告支持已读记忆，点击“知道了”后不会重复弹出。',
+      '优化新版本功能说明，让每次升级内容更加清晰。'
+    ]
+  },
+  '1.0.6': {
+    summary: '本次更新让版本升级更直观、更安心。',
+    items: [
+      '新增应用内更新下载进度，点击立即更新后可在云端翻译内查看下载状态。',
+      '更新包下载完成后自动启动 Windows 安装程序，确认系统权限即可完成升级。',
+      '优化更新失败提示与安装状态反馈，升级过程更加清晰。'
+    ]
+  },
+  '1.0.5': {
+    summary: '本次更新完善了远程更新能力。',
+    items: [
+      '接入 GitHub Releases 远程版本检测。',
+      '支持从更新提示中下载并启动新版安装程序。',
+      '保留应用内 WhatsApp WebView 通讯窗口。'
+    ]
+  }
+};
 
 const DEFAULT_SETTINGS = {
   theme: 'dark',       // light | dark | system
@@ -508,10 +536,29 @@ async function checkForUpdate(info) {
     showUpdatePrompt(current, remote.version, remote.downloadUrl);
     return;
   }
+  showReleaseAnnouncement(current);
   // GitHub 暂时不可用时保留本地版本记忆，不阻塞应用启动。
   let lastSeen = UPDATE_BASELINE_VERSION;
   try { lastSeen = localStorage.getItem(UPDATE_STORE_KEY) || UPDATE_BASELINE_VERSION; } catch { /* 忽略存储异常 */ }
   if (!remote?.ok && compareVersions(current, lastSeen) > 0) showUpdatePrompt(lastSeen, current);
+}
+
+function showReleaseAnnouncement(version) {
+  const notes = RELEASE_NOTES[String(version)];
+  if (!notes) return;
+  let lastSeen = '';
+  try { lastSeen = localStorage.getItem(RELEASE_NOTICE_KEY) || ''; } catch { /* 忽略存储异常 */ }
+  if (lastSeen === String(version)) return;
+
+  $('#releaseTitle').textContent = `云端翻译 v${version} 已更新`;
+  $('#releaseSummary').textContent = notes.summary;
+  $('#releaseList').innerHTML = notes.items.map((item) => `<li>${item}</li>`).join('');
+  $('#releaseOverlay').hidden = false;
+  $('#btnReleaseAck').onclick = () => {
+    try { localStorage.setItem(RELEASE_NOTICE_KEY, String(version)); } catch { /* 忽略存储异常 */ }
+    $('#releaseOverlay').hidden = true;
+    toast(`已查看 v${version} 更新公告`, 'success');
+  };
 }
 
 /* ---------------------------- 事件绑定 ---------------------------- */

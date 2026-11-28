@@ -64,7 +64,7 @@
         <div class="status-strip">
           <span class="pulse-dot"></span>
           <span class="mono-label">ENGINE ONLINE</span>
-          <span class="status-ver" id="sideVersion">v1.0.6</span>
+          <span class="status-ver" id="sideVersion">v1.0.7</span>
         </div>
 
         <div class="user-chip">
@@ -137,7 +137,7 @@
             </div>
             <div class="card stat">
               <span class="stat-label">版本</span>
-              <strong class="stat-value" id="statVersion">v1.0.6</strong>
+              <strong class="stat-value" id="statVersion">v1.0.7</strong>
               <span class="stat-hint">Electron 桌面运行时</span>
             </div>
           </div>
@@ -388,7 +388,7 @@
               </svg>
             </div>
             <div class="about-text">
-              <h2>云端翻译 <span class="tag" id="aboutVersionTag">v1.0.6</span></h2>
+              <h2>云端翻译 <span class="tag" id="aboutVersionTag">v1.0.7</span></h2>
               <p>一个干净、可扩展的跨平台桌面应用骨架，按翻译工作台的组织方式搭建。基于 Electron，界面使用原生 Web 技术实现，已配置 Windows 安装包打包流程。</p>
               <div class="row wrap gap-sm">
                 <button class="btn btn-secondary" id="btnCheckUpdate">检查更新</button>
@@ -444,7 +444,7 @@
       <div class="update-copy">
         <span class="mono-label">SYSTEM UPDATE</span>
         <h2 id="updateTitle">发现云端翻译新版本</h2>
-        <p>当前版本 <strong id="updateCurrentVersion">v1.0.4</strong> 已准备好更新到 <strong id="updateNextVersion">v1.0.6</strong>。</p>
+        <p>当前版本 <strong id="updateCurrentVersion">v1.0.4</strong> 已准备好更新到 <strong id="updateNextVersion">v1.0.7</strong>。</p>
         <p class="update-note" id="updateStatus">点击“立即更新”后将在云端翻译内下载新版安装包，并进入安装流程。</p>
         <div class="update-progress" id="updateProgress" hidden>
           <div class="update-progress-head"><span>正在下载更新包</span><strong id="updateProgressText">0%</strong></div>
@@ -454,6 +454,21 @@
       <div class="update-actions">
         <button class="btn btn-ghost" id="btnUpdateLater">稍后提醒</button>
         <button class="btn btn-primary" id="btnApplyUpdate">立即更新</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="release-overlay" id="releaseOverlay" hidden>
+    <section class="release-dialog" role="dialog" aria-modal="true" aria-labelledby="releaseTitle">
+      <div class="release-mark">✦</div>
+      <div class="release-copy">
+        <span class="mono-label">RELEASE NOTES</span>
+        <h2 id="releaseTitle">云端翻译已更新</h2>
+        <p id="releaseSummary">欢迎使用本次更新，以下是新版本带来的改动。</p>
+        <ul class="release-list" id="releaseList"></ul>
+      </div>
+      <div class="release-actions">
+        <button class="btn btn-primary" id="btnReleaseAck">知道了，开始使用</button>
       </div>
     </section>
   </div>
