@@ -1388,3 +1388,19 @@ input[type="range"]::-webkit-slider-thumb {
 .home-release-summary { color: var(--text-soft); font-size: 14px; margin: 2px 0 12px; }
 .home-release-list { gap: 7px; }
 .home-release-list li { font-size: 13.5px; }
+
+/* ---------------------------- 标签页个性化 ---------------------------- */
+.embedded-tab-menu { position: absolute; z-index: 8; width: 180px; padding: 7px; border: 1px solid var(--accent-line); border-radius: 8px; background: var(--panel-solid); box-shadow: var(--shadow), 0 0 22px var(--glow); }
+.embedded-tab-menu > button { display: block; width: 100%; padding: 7px 9px; border-radius: 5px; color: var(--text-soft); text-align: left; font-size: 12px; }
+.embedded-tab-menu > button:hover { color: var(--accent); background: var(--accent-soft); }
+.embedded-menu-label { padding: 7px 9px 4px; color: var(--text-mute); font: 10px var(--mono); letter-spacing: 1px; }
+.embedded-accent-options { display: flex; gap: 8px; padding: 5px 9px 7px; }
+.embedded-accent-options button { width: 19px; height: 19px; padding: 2px; border-radius: 5px; border: 1px solid var(--line); }
+.embedded-accent-options button:hover { border-color: var(--accent); }
+.embedded-accent-options i { display: block; width: 100%; height: 100%; border-radius: 3px; background: var(--sw); box-shadow: 0 0 7px var(--sw); }
+.embedded-app-panel[data-tab-theme="light"] { --bg: #edf4fb; --panel: rgba(255,255,255,.92); --panel-solid: #fff; --input-bg: #f7fbff; --line: rgba(14,62,120,.16); --line-strong: rgba(0,145,213,.55); --text: #071a33; --text-soft: #4a5f7d; --text-mute: #7d90ab; }
+.embedded-app-panel[data-tab-accent="electric"] { --accent:#3d82ff; --accent-2:#7b5cff; --accent-soft:rgba(61,130,255,.15); --accent-line:rgba(61,130,255,.45); --glow:rgba(61,130,255,.34); }
+.embedded-app-panel[data-tab-accent="violet"] { --accent:#9b6bff; --accent-2:#4f7dff; --accent-soft:rgba(155,107,255,.16); --accent-line:rgba(155,107,255,.45); --glow:rgba(155,107,255,.34); }
+.embedded-app-panel[data-tab-accent="mint"] { --accent:#00ffa3; --accent-2:#00c2ff; --accent-soft:rgba(0,255,163,.13); --accent-line:rgba(0,255,163,.42); --glow:rgba(0,255,163,.3); }
+.embedded-app-panel[data-tab-accent="magenta"] { --accent:#ff2e88; --accent-2:#7b5cff; --accent-soft:rgba(255,46,136,.14); --accent-line:rgba(255,46,136,.42); --glow:rgba(255,46,136,.32); }
+.embedded-app-panel[data-tab-theme="light"] #embeddedViewHost { background: #fff; }

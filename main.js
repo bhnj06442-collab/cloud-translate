@@ -183,6 +183,24 @@ ipcMain.handle('app:open-external', (_event, url) => {
   return false;
 });
 
+ipcMain.handle('webview:memory', async (event, webContentsIds = []) => {
+  if (!Array.isArray(webContentsIds)) return { ok: false, error: '参数必须是数组' };
+  const ids = webContentsIds.map(Number).filter((id) => Number.isInteger(id) && id > 0).slice(0, 12);
+  const samples = await Promise.all(ids.map(async (id) => {
+    const contents = require('electron').webContents.fromId(id);
+    if (!contents) return { id, ok: false, error: 'WebView 不存在' };
+    try {
+      const pid = contents.getOSProcessId();
+      const metric = app.getAppMetrics().find((item) => item.pid === pid);
+      const memory = metric?.memory || {};
+      return { id, ok: Boolean(metric), pid, type: metric?.type || 'unknown', private: memory.privateBytes || 0, residentSet: memory.workingSetSize || 0, workingSetSize: memory.workingSetSize || 0, peakWorkingSetSize: memory.peakWorkingSetSize || 0 };
+    } catch (error) {
+      return { id, ok: false, error: error.message };
+    }
+  }));
+  return { ok: true, samples };
+});
+
 ipcMain.handle('app:launch-communication', async (_event, appId) => {
   const urls = {
     whatsapp: 'https://web.whatsapp.com/',

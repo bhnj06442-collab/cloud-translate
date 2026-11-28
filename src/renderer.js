@@ -14,6 +14,14 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.23': {
+    summary: '标签栏新增独立主题与强调色定制，并完成多应用性能测量。',
+    items: [
+      '右键任意应用标签，可编辑名称、切换深色或浅色标签栏。',
+      '支持为每个应用标签选择赛博青、电光蓝、幻紫、霓虹绿或品红强调色。',
+      '三个独立 WebView 同时加载时完成内存和切换性能测试，测试报告已保存。'
+    ]
+  },
   '1.0.22': {
     summary: '应用中心窗口改为浏览器式全屏标签页。',
     items: [
@@ -424,6 +432,7 @@ const APPS = [
 ];
 
 const APP_TAB_META_KEY = 'cloudtranslate.embedded-tabs.v1';
+let contextTabId = null;
 let appQuery = '';
 const openingApps = new Set();
 const embeddedTabs = new Map();
@@ -455,7 +464,7 @@ function loadEmbeddedMeta() {
   try { return JSON.parse(localStorage.getItem(APP_TAB_META_KEY) || '{}'); } catch { return {}; }
 }
 function saveEmbeddedMeta() {
-  try { localStorage.setItem(APP_TAB_META_KEY, JSON.stringify(Object.fromEntries(Array.from(embeddedTabs.values()).map((tab, index) => [tab.id, { customName: tab.customName, order: index, createdAt: tab.createdAt }])))); } catch { /* ignore */ }
+  try { localStorage.setItem(APP_TAB_META_KEY, JSON.stringify(Object.fromEntries(Array.from(embeddedTabs.values()).map((tab, index) => [tab.id, { customName: tab.customName, order: index, createdAt: tab.createdAt, theme: tab.theme, accent: tab.accent }])))); } catch { /* ignore */ }
 }
 function sortedEmbeddedTabs() { return Array.from(embeddedTabs.values()).sort((a, b) => (a.order - b.order) || (a.createdAt - b.createdAt)); }
 function renderEmbeddedTabs() {
@@ -484,16 +493,21 @@ function createEmbeddedView(tab) {
   view.addEventListener('did-fail-load', (event) => { if (event.errorCode !== -3) toast(`${tab.customName || tab.name} 页面加载失败（${event.errorCode}），请点击“刷新”重试`, 'warn'); });
   $('#embeddedViewHost').appendChild(view); embeddedViews.set(tab.id, view); return view;
 }
+function applyEmbeddedTheme(tab) {
+  const panel = $('#embeddedAppPanel');
+  panel.dataset.tabTheme = tab.theme || 'dark';
+  panel.dataset.tabAccent = tab.accent || 'cyber';
+}
 function activateEmbeddedTab(id) {
   const panel = $('#embeddedAppPanel'); const tab = embeddedTabs.get(id); if (!tab) return;
-  activeEmbeddedTab = id; panel.hidden = false; if (!embeddedViews.has(id)) createEmbeddedView(tab);
+  activeEmbeddedTab = id; panel.hidden = false; applyEmbeddedTheme(tab); if (!embeddedViews.has(id)) createEmbeddedView(tab);
   embeddedViews.forEach((view, viewId) => { view.hidden = viewId !== id; }); renderEmbeddedTabs();
 }
 function openEmbeddedApp(name, url) {
   const id = name.toLowerCase();
   if (!/^https:\/\/(web\.whatsapp\.com|web\.telegram\.org|signal\.org)(\/|$)/i.test(url)) { toast('通讯应用地址不受信任', 'warn'); return; }
   const meta = loadEmbeddedMeta()[id] || {};
-  if (!embeddedTabs.has(id)) embeddedTabs.set(id, { id, name, url, customName: meta.customName || name, order: Number.isFinite(meta.order) ? meta.order : embeddedTabs.size, createdAt: meta.createdAt || Date.now() });
+  if (!embeddedTabs.has(id)) embeddedTabs.set(id, { id, name, url, customName: meta.customName || name, order: Number.isFinite(meta.order) ? meta.order : embeddedTabs.size, createdAt: meta.createdAt || Date.now(), theme: meta.theme || 'dark', accent: meta.accent || 'cyber' });
   saveEmbeddedMeta(); activateEmbeddedTab(id);
 }
 function closeEmbeddedApp() {
@@ -509,6 +523,18 @@ function editEmbeddedTabName(id) {
   if (next === null) return;
   const value = next.trim(); if (!value) { toast('名称不能为空', 'warn'); return; }
   tab.customName = value.slice(0, 40); saveEmbeddedMeta(); renderEmbeddedTabs(); toast('任务栏名称已更新', 'success');
+}
+function showEmbeddedTabMenu(id, event) {
+  const menu = $('#embeddedTabMenu'); const tab = embeddedTabs.get(id); if (!tab) return;
+  contextTabId = id; menu.hidden = false;
+  const rect = $('#embeddedAppPanel').getBoundingClientRect();
+  menu.style.left = `${Math.max(8, Math.min(event.clientX - rect.left, rect.width - 190))}px`;
+  menu.style.top = `${Math.max(48, Math.min(event.clientY - rect.top, rect.height - 230))}px`;
+}
+function updateEmbeddedTabStyle(change) {
+  const tab = embeddedTabs.get(contextTabId); if (!tab) return;
+  Object.assign(tab, change); saveEmbeddedMeta(); applyEmbeddedTheme(tab); renderEmbeddedTabs(); $('#embeddedTabMenu').hidden = true;
+  toast('标签页外观已更新', 'success');
 }
 function showEmbeddedPicker() {
   const picker = $('#embeddedPicker'); picker.hidden = !picker.hidden;
@@ -566,7 +592,15 @@ function bindAppCenter() {
     const close = event.target.closest('[data-tab-close]'); if (close) { activeEmbeddedTab = close.dataset.tabClose; closeEmbeddedApp(); return; }
     const tab = event.target.closest('[data-tab-id]'); if (tab) activateEmbeddedTab(tab.dataset.tabId);
   });
-  $('#embeddedTabs').addEventListener('contextmenu', (event) => { const tab = event.target.closest('[data-tab-id]'); if (tab) { event.preventDefault(); editEmbeddedTabName(tab.dataset.tabId); } });
+  $('#embeddedTabs').addEventListener('contextmenu', (event) => { const tab = event.target.closest('[data-tab-id]'); if (tab) { event.preventDefault(); showEmbeddedTabMenu(tab.dataset.tabId, event); } });
+  $('#embeddedTabMenu').addEventListener('click', (event) => {
+    const action = event.target.closest('[data-tab-menu-action]')?.dataset.tabMenuAction;
+    const theme = event.target.closest('[data-tab-menu-theme]')?.dataset.tabMenuTheme;
+    const accent = event.target.closest('[data-tab-menu-accent]')?.dataset.tabMenuAccent;
+    if (action === 'rename') { $('#embeddedTabMenu').hidden = true; editEmbeddedTabName(contextTabId); }
+    else if (theme) updateEmbeddedTabStyle({ theme });
+    else if (accent) updateEmbeddedTabStyle({ accent });
+  });
   $('#embeddedTabs').addEventListener('dragstart', (event) => { const tab = event.target.closest('[data-tab-id]'); if (tab) { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', tab.dataset.tabId); tab.classList.add('is-dragging'); } });
   $('#embeddedTabs').addEventListener('dragend', (event) => event.target.closest('[data-tab-id]')?.classList.remove('is-dragging'));
   $('#embeddedTabs').addEventListener('dragover', (event) => { const target = event.target.closest('[data-tab-id]'); if (target) { event.preventDefault(); target.classList.add('is-drag-over'); } });
@@ -575,7 +609,10 @@ function bindAppCenter() {
     const target = event.target.closest('[data-tab-id]'); const sourceId = event.dataTransfer.getData('text/plain'); if (!target || !sourceId || target.dataset.tabId === sourceId) return;
     event.preventDefault(); const ordered = sortedEmbeddedTabs(); const sourceIndex = ordered.findIndex((tab) => tab.id === sourceId); const targetIndex = ordered.findIndex((tab) => tab.id === target.dataset.tabId); const [moved] = ordered.splice(sourceIndex, 1); ordered.splice(targetIndex, 0, moved); ordered.forEach((tab, index) => { tab.order = index; }); saveEmbeddedMeta(); renderEmbeddedTabs();
   });
-  document.addEventListener('click', (event) => { if (!event.target.closest('#embeddedPicker') && !event.target.closest('#embeddedAdd')) $('#embeddedPicker').hidden = true; });
+  document.addEventListener('click', (event) => {
+    if (!event.target.closest('#embeddedPicker') && !event.target.closest('#embeddedAdd')) $('#embeddedPicker').hidden = true;
+    if (!event.target.closest('#embeddedTabMenu') && !event.target.closest('[data-tab-id]')) $('#embeddedTabMenu').hidden = true;
+  });
   $('#embeddedTranslateButton').addEventListener('click', translateEmbeddedMessage);
 }
 

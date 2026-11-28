@@ -291,6 +291,19 @@
         <button class="embedded-add" id="embeddedAdd" type="button" title="添加应用" aria-label="添加应用">+</button>
       </div>
       <div class="embedded-picker" id="embeddedPicker" hidden></div>
+      <div class="embedded-tab-menu" id="embeddedTabMenu" hidden>
+        <button type="button" data-tab-menu-action="rename">编辑名称</button>
+        <button type="button" data-tab-menu-theme="dark">深色标签栏</button>
+        <button type="button" data-tab-menu-theme="light">浅色标签栏</button>
+        <div class="embedded-menu-label">强调色</div>
+        <div class="embedded-accent-options">
+          <button type="button" data-tab-menu-accent="cyber" title="赛博青"><i style="--sw:#00d4ff"></i></button>
+          <button type="button" data-tab-menu-accent="electric" title="电光蓝"><i style="--sw:#3d82ff"></i></button>
+          <button type="button" data-tab-menu-accent="violet" title="幻紫"><i style="--sw:#9b6bff"></i></button>
+          <button type="button" data-tab-menu-accent="mint" title="霓虹绿"><i style="--sw:#00ffa3"></i></button>
+          <button type="button" data-tab-menu-accent="magenta" title="品红"><i style="--sw:#ff2e88"></i></button>
+        </div>
+      </div>
       <div class="embedded-actions">
         <button class="btn btn-ghost btn-sm" id="embeddedBack">返回</button>
         <button class="btn btn-ghost btn-sm" id="embeddedReload">刷新</button>

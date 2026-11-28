@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('hello', {
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   installCommunication: (appId) => ipcRenderer.invoke('app:install-communication', appId),
   launchCommunication: (appId) => ipcRenderer.invoke('app:launch-communication', appId),
+  getWebViewMemory: (webContentsIds) => ipcRenderer.invoke('webview:memory', webContentsIds),
   checkUpdate: () => ipcRenderer.invoke('app:check-update'),
   downloadUpdate: (payload) => ipcRenderer.invoke('app:download-update', payload),
   installUpdate: (payload) => ipcRenderer.invoke('app:install-update', payload),

@@ -38,6 +38,12 @@ app.whenReady().then(async () => {
   results.embeddedPanelVisible = await run(`!document.getElementById('embeddedAppPanel').hidden`);
   results.embeddedTabCount = await run(`document.querySelectorAll('#embeddedTabs .embedded-tab').length`);
   results.addButtonVisible = await run(`!!document.getElementById('embeddedAdd')`);
+  await run(`document.querySelector('#embeddedTabs .embedded-tab').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 400, clientY: 120 }))`);
+  results.tabMenuVisible = await run(`!document.getElementById('embeddedTabMenu').hidden`);
+  await run(`document.querySelector('[data-tab-menu-theme="light"]').click()`);
+  await run(`document.querySelector('[data-tab-menu-accent="violet"]').click()`);
+  results.tabTheme = await run(`document.getElementById('embeddedAppPanel').dataset.tabTheme`);
+  results.tabAccent = await run(`document.getElementById('embeddedAppPanel').dataset.tabAccent`);
   results.updatePollingRemoved = await run(`!String(document.documentElement.outerHTML).includes('每 60 秒')`);
 
   await run(`document.querySelector('#themeSegment button[data-theme-value="light"]').click()`);
