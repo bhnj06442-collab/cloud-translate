@@ -14,6 +14,14 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.11': {
+    summary: '修复更新安装时无法打开要写入的文件问题。',
+    items: [
+      '确认安装前会安全关闭旧版云端翻译，释放程序和资源文件。',
+      '安装器会自动处理残留的旧进程并等待文件句柄释放。',
+      '升级完成后重新打开云端翻译即可使用新版本。'
+    ]
+  },
   '1.0.10': {
     summary: '更新流程已改为底部非阻塞更新栏。',
     items: [
@@ -533,7 +541,7 @@ function showUpdatePrompt(current, next, downloadUrl = '') {
       const installResult = await api.installUpdate({ version: next }).catch?.(() => null);
       if (installResult?.ok) {
         btn.textContent = '安装程序已启动';
-        status.textContent = '安装程序已启动。你可以继续使用云端翻译，确认安装完成后重新打开即可使用新版本。';
+        status.textContent = '安装程序已启动，云端翻译正在安全退出以释放旧版文件。安装完成后重新打开即可使用新版本。';
         toast(`已确认安装 v${next}`, 'success');
       } else {
         btn.disabled = false;

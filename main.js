@@ -231,7 +231,14 @@ ipcMain.handle('app:install-update', async (_event, { version } = {}) => {
     if (!/^\d+\.\d+\.\d+$/.test(normalizedVersion)) return { ok: false, error: '更新版本号无效' };
     const destination = downloadedUpdates.get(normalizedVersion);
     if (!destination || !fs.existsSync(destination)) return { ok: false, error: '更新包尚未下载完成' };
-    const launchError = await shell.openPath(destination);
+    const windowToClose = mainWindow;
+    const launchInstaller = () => shell.openPath(destination);
+    if (windowToClose && !windowToClose.isDestroyed()) {
+      windowToClose.once('closed', launchInstaller);
+      windowToClose.close();
+      return { ok: true, version: normalizedVersion, path: destination, installerStarted: true, appClosing: true };
+    }
+    const launchError = await launchInstaller();
     if (launchError) return { ok: false, error: launchError };
     return { ok: true, version: normalizedVersion, path: destination, installerStarted: true };
   } catch (error) {
