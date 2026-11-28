@@ -173,6 +173,8 @@ ipcMain.handle('app:info', () => ({
   packaged: app.isPackaged
 }));
 
+ipcMain.handle('app:system-memory', () => app.getSystemMemoryInfo());
+
 ipcMain.handle('theme:set', (_event, theme) => {
   if (['light', 'dark', 'system'].includes(theme)) nativeTheme.themeSource = theme;
   return nativeTheme.shouldUseDarkColors;

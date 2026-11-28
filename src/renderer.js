@@ -14,6 +14,14 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.25': {
+    summary: '新增自适应性能保护，系统内存紧张时自动降低后台 WebView 并发。',
+    items: [
+      '根据系统可用内存动态调整常驻 WebView 数量，避免内存压力拖慢翻译器。',
+      '窗口隐藏或最小化时自动暂停后台 WebView 活动，恢复显示后保留当前标签即时响应。',
+      '继续保持后台节流和最近使用标签回收，优先保证当前翻译和当前应用标签流畅。'
+    ]
+  },
   '1.0.24': {
     summary: '多应用标签页内存扩展和后台运行效率已优化。',
     items: [
@@ -441,6 +449,7 @@ const APPS = [
 
 const APP_TAB_META_KEY = 'cloudtranslate.embedded-tabs.v1';
 const MAX_ACTIVE_EMBEDDED_VIEWS = 3;
+let activeEmbeddedViewBudget = MAX_ACTIVE_EMBEDDED_VIEWS;
 let contextTabId = null;
 let embeddedUsageClock = 0;
 let appQuery = '';
@@ -525,9 +534,26 @@ function suspendEmbeddedTab(id) {
 }
 function enforceEmbeddedMemoryBudget() {
   const active = sortedEmbeddedTabs().filter((tab) => embeddedViews.has(tab.id));
-  if (active.length <= MAX_ACTIVE_EMBEDDED_VIEWS) return;
-  active.filter((tab) => tab.id !== activeEmbeddedTab).sort((a, b) => (a.lastUsedAt || 0) - (b.lastUsedAt || 0)).slice(0, active.length - MAX_ACTIVE_EMBEDDED_VIEWS).forEach((tab) => suspendEmbeddedTab(tab.id));
+  if (active.length <= activeEmbeddedViewBudget) return;
+  active.filter((tab) => tab.id !== activeEmbeddedTab).sort((a, b) => (a.lastUsedAt || 0) - (b.lastUsedAt || 0)).slice(0, active.length - activeEmbeddedViewBudget).forEach((tab) => suspendEmbeddedTab(tab.id));
   saveEmbeddedMeta();
+}
+async function refreshEmbeddedMemoryBudget() {
+  if (!api.getSystemMemoryInfo) return;
+  try {
+    const memory = await api.getSystemMemoryInfo();
+    const availableKiB = Number(memory?.free) || 0;
+    const nextBudget = availableKiB > 0 && availableKiB < 1024 * 1024
+      ? 1
+      : availableKiB > 0 && availableKiB < 2 * 1024 * 1024 ? 2 : MAX_ACTIVE_EMBEDDED_VIEWS;
+    if (nextBudget !== activeEmbeddedViewBudget) {
+      activeEmbeddedViewBudget = nextBudget;
+      enforceEmbeddedMemoryBudget();
+      renderEmbeddedTabs();
+    }
+  } catch {
+    // 某些平台不提供可用内存数据，继续使用默认预算。
+  }
 }
 function applyEmbeddedTheme(tab) {
   const panel = $('#embeddedAppPanel');
@@ -1004,7 +1030,11 @@ function init() {
 }
 
 window.addEventListener('focus', () => scheduleUpdateCheck(150, true));
-document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleUpdateCheck(150, true); });
+document.addEventListener('visibilitychange', () => {
+  embeddedViews.forEach((view) => setEmbeddedBackgroundPolicy(view, document.hidden || view !== getActiveEmbeddedView()));
+  if (!document.hidden) { refreshEmbeddedMemoryBudget(); scheduleUpdateCheck(150, true); }
+});
+setInterval(refreshEmbeddedMemoryBudget, 15000);
 document.addEventListener('pointerdown', () => scheduleUpdateCheck(1600));
 document.addEventListener('keydown', () => scheduleUpdateCheck(1600));
 document.addEventListener('DOMContentLoaded', init);
