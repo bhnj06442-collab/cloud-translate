@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-28T19:47:05.740Z",
+  "generatedAt": "2026-11-28T19:58:49.493Z",
   "environment": {
     "electron": "33.4.11",
     "chromium": "130.0.6723.191",
@@ -31,40 +31,40 @@
           {
             "id": 2,
             "ok": true,
-            "pid": 31414,
+            "pid": 32740,
             "type": "Tab",
             "private": 0,
-            "residentSet": 274280,
-            "workingSetSize": 274280,
-            "peakWorkingSetSize": 279204
+            "residentSet": 247144,
+            "workingSetSize": 247144,
+            "peakWorkingSetSize": 249628
           },
           {
             "id": 3,
             "ok": true,
-            "pid": 31362,
+            "pid": 32686,
             "type": "Tab",
             "private": 0,
-            "residentSet": 111132,
-            "workingSetSize": 111132,
-            "peakWorkingSetSize": 111132
+            "residentSet": 110788,
+            "workingSetSize": 110788,
+            "peakWorkingSetSize": 110788
           },
           {
             "id": 4,
             "ok": true,
-            "pid": 31383,
+            "pid": 32702,
             "type": "Tab",
             "private": 0,
-            "residentSet": 194272,
-            "workingSetSize": 194272,
-            "peakWorkingSetSize": 194272
+            "residentSet": 208916,
+            "workingSetSize": 208916,
+            "peakWorkingSetSize": 210692
           }
         ]
       },
-      "totalResidentSetKiB": 579684,
+      "totalResidentSetKiB": 566848,
       "switchMs": {
-        "min": 30.699999999254942,
-        "avg": 84.56666666641831,
-        "max": 117.69999999925494
+        "min": 31.299999997019768,
+        "avg": 35.333333333333336,
+        "max": 38
       }
     },
     {
@@ -75,70 +75,70 @@
           {
             "id": 2,
             "ok": true,
-            "pid": 31414,
+            "pid": 32740,
             "type": "Tab",
             "private": 0,
-            "residentSet": 275940,
-            "workingSetSize": 275940,
-            "peakWorkingSetSize": 279204
+            "residentSet": 248880,
+            "workingSetSize": 248880,
+            "peakWorkingSetSize": 249628
           },
           {
             "id": 3,
             "ok": true,
-            "pid": 31362,
+            "pid": 32686,
             "type": "Tab",
             "private": 0,
-            "residentSet": 117164,
-            "workingSetSize": 117164,
-            "peakWorkingSetSize": 117164
+            "residentSet": 116532,
+            "workingSetSize": 116532,
+            "peakWorkingSetSize": 116532
           },
           {
             "id": 4,
             "ok": true,
-            "pid": 31383,
+            "pid": 32702,
             "type": "Tab",
             "private": 0,
-            "residentSet": 195840,
-            "workingSetSize": 195840,
-            "peakWorkingSetSize": 195840
+            "residentSet": 209324,
+            "workingSetSize": 209324,
+            "peakWorkingSetSize": 210692
           },
           {
             "id": 5,
             "ok": true,
-            "pid": 31617,
+            "pid": 32924,
             "type": "Tab",
             "private": 0,
-            "residentSet": 98708,
-            "workingSetSize": 98708,
-            "peakWorkingSetSize": 99924
+            "residentSet": 97208,
+            "workingSetSize": 97208,
+            "peakWorkingSetSize": 97208
           },
           {
             "id": 6,
             "ok": true,
-            "pid": 31444,
+            "pid": 32766,
             "type": "Tab",
             "private": 0,
-            "residentSet": 108236,
-            "workingSetSize": 108236,
-            "peakWorkingSetSize": 108236
+            "residentSet": 107856,
+            "workingSetSize": 107856,
+            "peakWorkingSetSize": 107856
           },
           {
             "id": 7,
             "ok": true,
-            "pid": 31464,
+            "pid": 32789,
             "type": "Tab",
             "private": 0,
-            "residentSet": 119092,
-            "workingSetSize": 119092,
-            "peakWorkingSetSize": 119300
+            "residentSet": 119204,
+            "workingSetSize": 119204,
+            "peakWorkingSetSize": 119204
           }
         ]
       },
-      "totalResidentSetKiB": 914980,
+      "totalResidentSetKiB": 899004,
       "switchMs": {
-        "min": 68.39999999850988,
-        "avg": 112.19999999987583,
-        "max": 154.59999999776483
+        "min": 23.400000002235174,
+        "avg": 31.86666666654249,
+        "max": 36.399999998509884
       }
     },
     {
@@ -149,130 +149,130 @@
           {
             "id": 2,
             "ok": true,
-            "pid": 31414,
+            "pid": 32740,
             "type": "Tab",
             "private": 0,
-            "residentSet": 277520,
-            "workingSetSize": 277520,
-            "peakWorkingSetSize": 297852
+            "residentSet": 249356,
+            "workingSetSize": 249356,
+            "peakWorkingSetSize": 251304
           },
           {
             "id": 3,
             "ok": true,
-            "pid": 31362,
+            "pid": 32686,
             "type": "Tab",
             "private": 0,
-            "residentSet": 117108,
-            "workingSetSize": 117108,
-            "peakWorkingSetSize": 119312
+            "residentSet": 116724,
+            "workingSetSize": 116724,
+            "peakWorkingSetSize": 119156
           },
           {
             "id": 4,
             "ok": true,
-            "pid": 31383,
+            "pid": 32702,
             "type": "Tab",
             "private": 0,
-            "residentSet": 198368,
-            "workingSetSize": 198368,
-            "peakWorkingSetSize": 206368
+            "residentSet": 209392,
+            "workingSetSize": 209392,
+            "peakWorkingSetSize": 210692
           },
           {
             "id": 5,
             "ok": true,
-            "pid": 31617,
+            "pid": 32924,
             "type": "Tab",
             "private": 0,
-            "residentSet": 98708,
-            "workingSetSize": 98708,
-            "peakWorkingSetSize": 99924
+            "residentSet": 97528,
+            "workingSetSize": 97528,
+            "peakWorkingSetSize": 97528
           },
           {
             "id": 6,
             "ok": true,
-            "pid": 31444,
+            "pid": 32766,
             "type": "Tab",
             "private": 0,
-            "residentSet": 108236,
-            "workingSetSize": 108236,
-            "peakWorkingSetSize": 108236
+            "residentSet": 108020,
+            "workingSetSize": 108020,
+            "peakWorkingSetSize": 108020
           },
           {
             "id": 7,
             "ok": true,
-            "pid": 31464,
+            "pid": 32789,
             "type": "Tab",
             "private": 0,
-            "residentSet": 119072,
-            "workingSetSize": 119072,
-            "peakWorkingSetSize": 119300
+            "residentSet": 119204,
+            "workingSetSize": 119204,
+            "peakWorkingSetSize": 119204
           },
           {
             "id": 8,
             "ok": true,
-            "pid": 31609,
+            "pid": 32933,
             "type": "Tab",
             "private": 0,
-            "residentSet": 98816,
-            "workingSetSize": 98816,
-            "peakWorkingSetSize": 99396
+            "residentSet": 97128,
+            "workingSetSize": 97128,
+            "peakWorkingSetSize": 97128
           },
           {
             "id": 9,
             "ok": true,
-            "pid": 31498,
+            "pid": 32831,
             "type": "Tab",
             "private": 0,
-            "residentSet": 107932,
-            "workingSetSize": 107932,
-            "peakWorkingSetSize": 107932
+            "residentSet": 108268,
+            "workingSetSize": 108268,
+            "peakWorkingSetSize": 108268
           },
           {
             "id": 10,
             "ok": true,
-            "pid": 31515,
+            "pid": 32840,
             "type": "Tab",
             "private": 0,
-            "residentSet": 105724,
-            "workingSetSize": 105724,
-            "peakWorkingSetSize": 108368
+            "residentSet": 93004,
+            "workingSetSize": 93004,
+            "peakWorkingSetSize": 93004
           },
           {
             "id": 11,
             "ok": true,
-            "pid": 31601,
+            "pid": 32857,
             "type": "Tab",
             "private": 0,
-            "residentSet": 98784,
-            "workingSetSize": 98784,
-            "peakWorkingSetSize": 99452
+            "residentSet": 82748,
+            "workingSetSize": 82748,
+            "peakWorkingSetSize": 82748
           },
           {
             "id": 12,
             "ok": true,
-            "pid": 31548,
+            "pid": 32874,
             "type": "Tab",
             "private": 0,
-            "residentSet": 108244,
-            "workingSetSize": 108244,
-            "peakWorkingSetSize": 108244
+            "residentSet": 82912,
+            "workingSetSize": 82912,
+            "peakWorkingSetSize": 82912
           },
           {
             "id": 13,
             "ok": true,
-            "pid": 31570,
+            "pid": 32898,
             "type": "Tab",
             "private": 0,
-            "residentSet": 106048,
-            "workingSetSize": 106048,
-            "peakWorkingSetSize": 108548
+            "residentSet": 92992,
+            "workingSetSize": 92992,
+            "peakWorkingSetSize": 92992
           }
         ]
       },
-      "totalResidentSetKiB": 1544560,
+      "totalResidentSetKiB": 1457276,
       "switchMs": {
-        "min": 82.30000000074506,
-        "avg": 103.87499999968956,
-        "max": 124.09999999776483
+        "min": 21.400000002235174,
+        "avg": 32.26666666691502,
+        "max": 37.599999997764826
       }
     }
   ],

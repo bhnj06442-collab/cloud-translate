@@ -457,6 +457,10 @@ const openingApps = new Set();
 const embeddedTabs = new Map();
 const embeddedViews = new Map();
 let activeEmbeddedTab = null;
+const reconnectTimers = new Map();
+const reconnectAttempts = new Map();
+const RETRYABLE_WEBVIEW_ERRORS = new Set([-106, -105, -21, -101, -118, -7]);
+const NETWORK_STATE_LABELS = { online: '在线', connecting: '连接中', retrying: '重连中', offline: '离线', error: '失败' };
 
 function appCardHtml(app) {
   const tagHtml = app.tags.map((t) => `<span class="tag tag-muted">${t}</span>`).join('');
@@ -497,8 +501,91 @@ function renderEmbeddedTabs() {
     button.draggable = true;
     button.setAttribute('role', 'tab');
     button.setAttribute('aria-selected', String(tab.id === activeEmbeddedTab));
-    button.innerHTML = `<span>${tab.customName || tab.name}</span><i data-tab-close="${tab.id}" title="关闭标签">×</i>`;
+    const state = tab.networkState || (tab.suspended ? 'offline' : 'connecting');
+    button.innerHTML = `<span>${tab.customName || tab.name}</span><b class="tab-network-state ${state}" title="${NETWORK_STATE_LABELS[state] || '未知'}">${NETWORK_STATE_LABELS[state] || '未知'}</b><i data-tab-close="${tab.id}" title="关闭标签">×</i>`;
     tabs.insertBefore(button, add);
+  });
+}
+
+function clearReconnect(id) {
+  const timer = reconnectTimers.get(id);
+  if (timer) clearTimeout(timer);
+  reconnectTimers.delete(id);
+  reconnectAttempts.delete(id);
+}
+function updateEmbeddedNetworkBanner() {
+  const banner = $('#embeddedNetworkBanner');
+  const tab = activeEmbeddedTab ? embeddedTabs.get(activeEmbeddedTab) : null;
+  if (!banner || !tab) { if (banner) banner.hidden = true; return; }
+  const state = tab.networkState || (tab.suspended ? 'offline' : 'connecting');
+  const browserOffline = navigator.onLine === false;
+  const effectiveState = browserOffline && state === 'online' ? 'offline' : state;
+  const messages = {
+    online: '网络已连接，应用运行正常',
+    connecting: '正在连接应用…',
+    retrying: `网络波动，${tab.customName || tab.name} 将自动重连（第 ${reconnectAttempts.get(tab.id) || 1}/5 次）`,
+    offline: '当前网络已断开，网络恢复后将自动重连',
+    error: '应用连接失败，已暂停自动重试，可手动重连'
+  };
+  banner.dataset.state = effectiveState;
+  $('#embeddedNetworkDot').className = `network-status-dot ${effectiveState}`;
+  $('#embeddedNetworkMessage').textContent = messages[effectiveState] || messages.connecting;
+  $('#embeddedNetworkRetry').hidden = effectiveState === 'online' || effectiveState === 'connecting';
+  banner.hidden = effectiveState === 'online';
+}
+function setTabNetworkState(id, state) {
+  const tab = embeddedTabs.get(id);
+  if (!tab) return;
+  tab.networkState = state;
+  renderEmbeddedTabs();
+  if (id === activeEmbeddedTab) updateEmbeddedNetworkBanner();
+}
+function scheduleReconnect(id) {
+  const tab = embeddedTabs.get(id);
+  const view = embeddedViews.get(id);
+  if (!tab || !view) return;
+  if (navigator.onLine === false) { setTabNetworkState(id, 'offline'); return; }
+  const attempts = reconnectAttempts.get(id) || 0;
+  if (attempts >= 5) { setTabNetworkState(id, 'error'); return; }
+  clearTimeout(reconnectTimers.get(id));
+  const delay = Math.min(15000, 1000 * (2 ** attempts));
+  reconnectAttempts.set(id, attempts + 1);
+  setTabNetworkState(id, 'retrying');
+  reconnectTimers.set(id, setTimeout(() => {
+    const currentView = embeddedViews.get(id);
+    if (!currentView) return;
+    setTabNetworkState(id, 'connecting');
+    currentView.reload?.();
+  }, delay));
+}
+function reconnectEmbeddedTab(id, immediate = false) {
+  const tab = embeddedTabs.get(id);
+  const view = embeddedViews.get(id);
+  if (!tab || !view) return;
+  clearReconnect(id);
+  if (navigator.onLine === false) { setTabNetworkState(id, 'offline'); return; }
+  setTabNetworkState(id, 'connecting');
+  if (immediate) view.reload?.(); else scheduleReconnect(id);
+}
+function reconnectEmbeddedTabs() {
+  embeddedTabs.forEach((tab) => {
+    if (['offline', 'retrying', 'error'].includes(tab.networkState) && embeddedViews.has(tab.id)) reconnectEmbeddedTab(tab.id, true);
+  });
+}
+function bindEmbeddedNetworkEvents(tab, view) {
+  view.addEventListener('did-start-loading', () => setTabNetworkState(tab.id, 'connecting'));
+  view.addEventListener('did-stop-loading', () => {
+    clearReconnect(tab.id);
+    setTabNetworkState(tab.id, 'online');
+  });
+  view.addEventListener('did-fail-load', (event) => {
+    if (event.errorCode === -3 || event.isMainFrame === false) return;
+    if (RETRYABLE_WEBVIEW_ERRORS.has(event.errorCode)) {
+      if (navigator.onLine === false) setTabNetworkState(tab.id, 'offline');
+      else scheduleReconnect(tab.id);
+    } else {
+      setTabNetworkState(tab.id, 'error');
+    }
   });
 }
 
@@ -522,10 +609,11 @@ function createEmbeddedView(tab) {
   view.setAttribute('useragent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36');
   view.setAttribute('src', tab.url);
   view.addEventListener('dom-ready', () => setEmbeddedBackgroundPolicy(view, tab.id !== activeEmbeddedTab));
+  bindEmbeddedNetworkEvents(tab, view);
   view.addEventListener('did-navigate', (event) => { if (event.url) { tab.url = event.url; saveEmbeddedMeta(); } });
   view.addEventListener('did-navigate-in-page', (event) => { if (event.url) { tab.url = event.url; saveEmbeddedMeta(); } });
   view.addEventListener('did-fail-load', (event) => { if (event.errorCode !== -3) toast(`${tab.customName || tab.name} 页面加载失败（${event.errorCode}），请点击“刷新”重试`, 'warn'); });
-  $('#embeddedViewHost').appendChild(view); embeddedViews.set(tab.id, view); tab.suspended = false; setEmbeddedBackgroundPolicy(view, true); return view;
+  $('#embeddedViewHost').appendChild(view); embeddedViews.set(tab.id, view); tab.suspended = false; tab.networkState = 'connecting'; setEmbeddedBackgroundPolicy(view, true); return view;
 }
 function suspendEmbeddedTab(id) {
   if (id === activeEmbeddedTab) return false;
@@ -564,18 +652,18 @@ function activateEmbeddedTab(id) {
   const panel = $('#embeddedAppPanel'); const tab = embeddedTabs.get(id); if (!tab) return;
   activeEmbeddedTab = id; tab.lastUsedAt = ++embeddedUsageClock; panel.hidden = false; applyEmbeddedTheme(tab); const view = embeddedViews.get(id) || createEmbeddedView(tab);
   embeddedViews.forEach((item, viewId) => { item.hidden = viewId !== id; setEmbeddedBackgroundPolicy(item, viewId !== id); });
-  setEmbeddedBackgroundPolicy(view, false); enforceEmbeddedMemoryBudget(); renderEmbeddedTabs();
+  setEmbeddedBackgroundPolicy(view, false); enforceEmbeddedMemoryBudget(); renderEmbeddedTabs(); updateEmbeddedNetworkBanner();
 }
 function openEmbeddedApp(name, url) {
   const id = name.toLowerCase();
   if (!/^https:\/\/(web\.whatsapp\.com|web\.telegram\.org|signal\.org)(\/|$)/i.test(url)) { toast('通讯应用地址不受信任', 'warn'); return; }
   const meta = loadEmbeddedMeta()[id] || {};
-  if (!embeddedTabs.has(id)) embeddedTabs.set(id, { id, name, url, customName: meta.customName || name, order: Number.isFinite(meta.order) ? meta.order : embeddedTabs.size, createdAt: meta.createdAt || Date.now(), theme: meta.theme || 'dark', accent: meta.accent || 'cyber', lastUsedAt: Number(meta.lastUsedAt) || 0 });
+  if (!embeddedTabs.has(id)) embeddedTabs.set(id, { id, name, url, customName: meta.customName || name, order: Number.isFinite(meta.order) ? meta.order : embeddedTabs.size, createdAt: meta.createdAt || Date.now(), theme: meta.theme || 'dark', accent: meta.accent || 'cyber', lastUsedAt: Number(meta.lastUsedAt) || 0, networkState: 'connecting' });
   saveEmbeddedMeta(); activateEmbeddedTab(id);
 }
 function closeEmbeddedApp() {
   const panel = $('#embeddedAppPanel'); const closingId = activeEmbeddedTab; const keys = sortedEmbeddedTabs().map((tab) => tab.id); const closingIndex = keys.indexOf(closingId);
-  if (closingId) { embeddedTabs.delete(closingId); embeddedViews.get(closingId)?.remove(); embeddedViews.delete(closingId); }
+  if (closingId) { clearReconnect(closingId); embeddedTabs.delete(closingId); embeddedViews.get(closingId)?.remove(); embeddedViews.delete(closingId); }
   const remaining = sortedEmbeddedTabs(); remaining.forEach((tab, index) => { tab.order = index; }); saveEmbeddedMeta();
   const next = remaining[Math.min(Math.max(closingIndex, 0), remaining.length - 1)];
   if (next) activateEmbeddedTab(next.id); else { activeEmbeddedTab = null; panel.hidden = true; renderEmbeddedTabs(); }
@@ -677,7 +765,18 @@ function bindAppCenter() {
     if (!event.target.closest('#embeddedTabMenu') && !event.target.closest('[data-tab-id]')) $('#embeddedTabMenu').hidden = true;
   });
   $('#embeddedTranslateButton').addEventListener('click', translateEmbeddedMessage);
+  $('#embeddedNetworkRetry').addEventListener('click', () => { if (activeEmbeddedTab) reconnectEmbeddedTab(activeEmbeddedTab, true); });
 }
+
+window.addEventListener('offline', () => {
+  embeddedTabs.forEach((tab) => { if (embeddedViews.has(tab.id)) { clearReconnect(tab.id); setTabNetworkState(tab.id, 'offline'); } });
+  updateEmbeddedNetworkBanner();
+});
+window.addEventListener('online', () => {
+  toast('网络已恢复，正在重新连接受影响的应用…', 'success');
+  reconnectEmbeddedTabs();
+  updateEmbeddedNetworkBanner();
+});
 
 /* ---------------------------- 窗口控制 ---------------------------- */
 
