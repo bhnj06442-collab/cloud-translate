@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('hello', {
   minimize: () => ipcRenderer.send('win:minimize'),
   toggleMaximize: () => ipcRenderer.send('win:toggle-maximize'),
   close: () => ipcRenderer.send('win:close'),
+  setMinimizeToTray: (enabled) => ipcRenderer.invoke('app:set-minimize-to-tray', enabled),
   isMaximized: () => ipcRenderer.invoke('win:is-maximized'),
   onMaximizedChange: (cb) => {
     const handler = (_e, value) => cb(value);

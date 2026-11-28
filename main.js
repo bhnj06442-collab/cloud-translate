@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, shell, nativeTheme, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, nativeTheme, Menu, Tray } = require('electron');
 const path = require('path');
 const https = require('https');
 const fs = require('fs');
@@ -11,6 +11,9 @@ const isMac = process.platform === 'darwin';
 const APP_NAME = '云端翻译';
 let mainWindow = null;
 const downloadedUpdates = new Map();
+let tray = null;
+let minimizeToTray = false;
+let isQuitting = false;
 
 // Windows 任务栏分组与图标依赖 AppUserModelID
 if (process.platform === 'win32') {
@@ -69,6 +72,13 @@ function createWindow() {
     mainWindow = null;
   });
 
+  mainWindow.on('close', (event) => {
+    if (!minimizeToTray || isQuitting) return;
+    event.preventDefault();
+    mainWindow.hide();
+    ensureTray();
+  });
+
   // 外部链接一律交给系统浏览器
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/i.test(url)) shell.openExternal(url);
@@ -85,6 +95,10 @@ app.whenReady().then(() => {
   });
 });
 
+app.on('before-quit', () => {
+  isQuitting = true;
+});
+
 app.on('window-all-closed', () => {
   if (!isMac) app.quit();
 });
@@ -99,6 +113,25 @@ ipcMain.on('win:toggle-maximize', () => {
 });
 
 ipcMain.on('win:close', () => mainWindow && mainWindow.close());
+
+function ensureTray() {
+  if (tray || process.platform !== 'win32') return;
+  tray = new Tray(path.join(__dirname, 'assets', 'icon.png'));
+  tray.setToolTip('云端翻译');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: '打开云端翻译', click: () => { if (mainWindow) { mainWindow.show(); mainWindow.focus(); } } },
+    { type: 'separator' },
+    { label: '退出云端翻译', click: () => { isQuitting = true; app.quit(); } }
+  ]));
+  tray.on('click', () => { if (mainWindow) { mainWindow.show(); mainWindow.focus(); } });
+}
+
+ipcMain.handle('app:set-minimize-to-tray', (_event, enabled) => {
+  minimizeToTray = Boolean(enabled);
+  if (minimizeToTray) ensureTray();
+  else if (tray) { tray.destroy(); tray = null; }
+  return { ok: true, enabled: minimizeToTray };
+});
 
 ipcMain.handle('win:is-maximized', () => (mainWindow ? mainWindow.isMaximized() : false));
 

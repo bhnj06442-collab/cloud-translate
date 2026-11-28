@@ -14,6 +14,14 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.14': {
+    summary: '应用内工作区和系统托盘功能已优化。',
+    items: [
+      '通讯应用改为右侧停靠工作区，左侧翻译端仍可正常操作，不再全屏遮挡。',
+      '开启关闭时最小化到托盘后，点击关闭会隐藏窗口并显示系统托盘图标。',
+      '托盘菜单支持恢复云端翻译或完全退出程序。'
+    ]
+  },
   '1.0.13': {
     summary: '自动检测更新和托盘设置开关已修复。',
     items: [
@@ -175,6 +183,9 @@ function applyTheme() {
 
   if (api.setNativeTheme) {
     Promise.resolve(api.setNativeTheme(settings.theme)).catch(() => {});
+  }
+  if (api.setMinimizeToTray) {
+    Promise.resolve(api.setMinimizeToTray(settings.minimizeToTray)).catch(() => {});
   }
 }
 
