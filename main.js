@@ -159,21 +159,30 @@ function fetchJson(url) {
   });
 }
 
-function downloadFile(url, destination) {
+function downloadFile(url, destination, onProgress) {
   return new Promise((resolve, reject) => {
     https.get(url, { headers: { 'User-Agent': 'CloudTranslate-Updater', Accept: 'application/octet-stream' } }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
-        return downloadFile(res.headers.location, destination).then(resolve, reject);
+        return downloadFile(res.headers.location, destination, onProgress).then(resolve, reject);
       }
       if (res.statusCode !== 200) {
         res.resume();
         return reject(new Error(`更新包下载失败 ${res.statusCode}`));
       }
       const file = fs.createWriteStream(destination);
+      const total = Number(res.headers['content-length']) || 0;
+      let received = 0;
+      res.on('data', (chunk) => {
+        received += chunk.length;
+        if (total && typeof onProgress === 'function') onProgress(Math.min(100, Math.round(received / total * 100)), received, total);
+      });
       res.pipe(file);
-      file.on('finish', () => file.close(() => resolve(destination)));
-      file.on('error', reject);
+      file.on('finish', () => file.close(() => {
+        if (typeof onProgress === 'function') onProgress(100, received, total);
+        resolve(destination);
+      }));
+      file.on('error', (error) => { file.destroy(); reject(error); });
     }).on('error', reject);
   });
 }
@@ -203,7 +212,11 @@ ipcMain.handle('app:download-update', async (_event, { version, url } = {}) => {
     const allowedHost = parsed.hostname === 'github.com' || parsed.hostname.endsWith('.githubusercontent.com');
     if (!allowedHost || !/^\d+\.\d+\.\d+$/.test(String(version || ''))) return { ok: false, error: '更新地址不受信任' };
     const destination = path.join(app.getPath('temp'), `CloudTranslate-Setup-${version}.exe`);
-    await downloadFile(parsed.toString(), destination);
+    await downloadFile(parsed.toString(), destination, (percent, received, total) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('app:update-progress', { version, percent, received, total });
+      }
+    });
     const launchError = await shell.openPath(destination);
     if (launchError) return { ok: false, error: launchError };
     return { ok: true, version, path: destination };

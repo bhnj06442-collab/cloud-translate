@@ -456,17 +456,30 @@ function showUpdatePrompt(current, next, downloadUrl = '') {
   $('#btnUpdateLater').onclick = () => { $('#updateOverlay').hidden = true; };
   $('#btnApplyUpdate').onclick = async () => {
     const btn = $('#btnApplyUpdate');
+    const status = $('#updateStatus');
+    const progress = $('#updateProgress');
+    const progressText = $('#updateProgressText');
+    const progressBar = $('#updateProgressBar');
     btn.disabled = true;
-    btn.textContent = '更新中…';
+    $('#btnUpdateLater').disabled = true;
+    btn.textContent = '下载中…';
+    progress.hidden = false;
+    status.textContent = '正在云端翻译内下载更新包，请保持应用运行…';
     if (downloadUrl && api.downloadUpdate) {
       const result = await api.downloadUpdate({ version: next, url: downloadUrl }).catch?.(() => null);
       if (result?.ok) {
-        $('#updateOverlay').hidden = true;
-        toast(`更新包已下载，正在启动 v${next} 安装程序`, 'success');
+        progressText.textContent = '100%';
+        progressBar.style.width = '100%';
+        status.textContent = `安装程序已启动，请确认系统权限以安装 v${next}。安装完成后重新打开云端翻译即可使用新功能。`;
+        btn.textContent = '安装程序已启动';
+        toast(`v${next} 安装程序已在云端翻译内启动`, 'success');
         return;
       }
       btn.disabled = false;
+      $('#btnUpdateLater').disabled = false;
       btn.textContent = '立即更新';
+      progress.hidden = true;
+      status.textContent = '下载失败，请检查网络后重试。';
       toast(`更新下载失败：${result?.error || '网络错误'}`, 'warn');
       return;
     }
@@ -478,7 +491,10 @@ function showUpdatePrompt(current, next, downloadUrl = '') {
       setTimeout(() => window.location.reload(), 650);
     } else {
       btn.disabled = false;
+      $('#btnUpdateLater').disabled = false;
       btn.textContent = '立即更新';
+      progress.hidden = true;
+      status.textContent = '更新 IPC 未响应，请稍后重试。';
       toast('更新 IPC 未响应，请稍后重试', 'warn');
     }
   };
@@ -597,12 +613,23 @@ function bindEvents() {
   });
 }
 
+function bindUpdateProgress() {
+  api.onUpdateProgress?.(({ percent = 0 } = {}) => {
+    const value = Math.max(0, Math.min(100, Number(percent) || 0));
+    const text = $('#updateProgressText');
+    const bar = $('#updateProgressBar');
+    if (text) text.textContent = `${value}%`;
+    if (bar) bar.style.width = `${value}%`;
+  });
+}
+
 /* ---------------------------- 启动 ---------------------------- */
 
 function init() {
   applyTheme();
   bindWindowControls();
   bindEvents();
+  bindUpdateProgress();
   bindAppCenter();
   renderApps();
   fillAppInfo().then(checkForUpdate);

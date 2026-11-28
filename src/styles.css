@@ -1208,6 +1208,10 @@ input[type="range"]::-webkit-slider-thumb {
 .update-copy p { color: var(--text-soft); font-size: 12.5px; }
 .update-copy strong { color: var(--accent); font-family: var(--mono); font-size: 11px; }
 .update-note { margin-top: 6px; color: var(--text-mute) !important; }
+.update-progress { grid-column: 1 / -1; margin-top: 2px; }
+.update-progress-head { display: flex; justify-content: space-between; gap: 12px; color: var(--text-soft); font-size: 11px; }
+.update-progress-head strong { color: var(--accent); font-family: var(--mono); font-size: 11px; }
+.update-progress .bar { margin: 7px 0 0; height: 7px; }
 .update-actions { grid-column: 2; display: flex; justify-content: flex-end; gap: 9px; margin-top: 2px; }
 @keyframes updateIn { from { opacity: 0; transform: translateY(10px) scale(0.97); } to { opacity: 1; transform: none; } }
 
