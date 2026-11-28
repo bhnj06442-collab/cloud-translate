@@ -1174,7 +1174,20 @@ input[type="range"]::-webkit-slider-thumb {
 .embedded-tab i { color: var(--text-mute); font-style: normal; font-size: 16px; line-height: 1; }
 .embedded-tab:hover, .embedded-tab.is-active { border-color: var(--accent-line); color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 12px rgba(0, 212, 255, 0.12); }
 .embedded-tab i:hover { color: var(--danger); }
-#embeddedAppView { display: flex; flex: 1; width: 100%; border: 0; background: #fff; }
+.embedded-workspace { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(230px, 0.75fr); flex: 1; min-height: 0; }
+.embedded-webview-wrap { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--line); }
+.embedded-section-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 34px; padding: 0 12px; color: var(--text-soft); font-size: 11.5px; border-bottom: 1px solid var(--line); background: var(--panel-solid); }
+.embedded-section-label span:first-child { color: var(--text); font-weight: 600; }
+#embeddedAppView { display: flex; flex: 1; width: 100%; min-height: 0; border: 0; background: #fff; }
+.embedded-translate-panel { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 0 12px 14px; background: var(--panel); }
+.embedded-language-row { display: flex; align-items: center; gap: 6px; color: var(--accent); font-family: var(--mono); font-size: 11px; }
+.embedded-language-row select { height: 28px; min-width: 0; padding: 0 5px; font-size: 10.5px; color: var(--accent); }
+.embedded-translate-panel textarea { min-height: 112px; height: 112px; padding: 9px; font-size: 12px; line-height: 1.55; }
+.embedded-translate-panel .btn { width: 100%; }
+.embedded-output-label { color: var(--text-mute); font-family: var(--mono); font-size: 10px; letter-spacing: 1px; text-transform: uppercase; }
+.embedded-output { min-height: 126px; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--input-bg); color: var(--text-soft); font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+.embedded-output.has-result { color: var(--text); }
+.embedded-hint { margin-top: auto; color: var(--text-mute); font-size: 10.5px; line-height: 1.5; }
 
 /* ---------------------------- 自动更新提示 ---------------------------- */
 .update-overlay {

@@ -14,6 +14,14 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.17': {
+    summary: '通讯应用打开界面已改为翻译器式工作台。',
+    items: [
+      '通讯内容与实时翻译面板采用双栏布局，避免原始网页铺满工作区。',
+      '可选择源语言和目标语言，输入消息后在右侧查看译文。',
+      '整体界面统一使用云端翻译的科技蓝风格。'
+    ]
+  },
   '1.0.16': {
     summary: '更新安装和设置界面已优化。',
     items: [
@@ -491,6 +499,23 @@ function closeEmbeddedApp() {
   }
 }
 
+function translateEmbeddedMessage() {
+  const input = $('#embeddedSourceText').value.trim();
+  const target = $('#embeddedTargetLang').value;
+  const output = $('#embeddedOutputText');
+  if (!input) {
+    toast('请先输入需要翻译的消息', 'warn');
+    return;
+  }
+  output.classList.remove('has-result');
+  output.textContent = '正在翻译…';
+  setTimeout(() => {
+    output.textContent = DEMO_RESULT[target] || input;
+    output.classList.add('has-result');
+    toast('消息翻译完成', 'success');
+  }, 280);
+}
+
 function bindAppCenter() {
   $('#appFilters').addEventListener('click', (e) => {
     const chip = e.target.closest('.chip');
@@ -541,6 +566,7 @@ function bindAppCenter() {
   $('#embeddedBack').addEventListener('click', () => $('#embeddedAppView').goBack?.());
   $('#embeddedReload').addEventListener('click', () => $('#embeddedAppView').reload?.());
   $('#embeddedClose').addEventListener('click', closeEmbeddedApp);
+  $('#embeddedTranslateButton').addEventListener('click', translateEmbeddedMessage);
   $('#embeddedTabs').addEventListener('click', (event) => {
     const close = event.target.closest('[data-tab-close]');
     if (close) {
