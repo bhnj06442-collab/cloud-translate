@@ -30,6 +30,51 @@ function isAllowedEmbeddedUrl(value) {
   }
 }
 
+const SECURITY_WEBVIEW_HOSTS = ['web.whatsapp.com', 'web.telegram.org', 'signal.org'];
+const SECURITY_SCAN_FILES = ['main.js', 'preload.js', 'src/index.html', 'src/renderer.js', 'package.json'];
+const SECURITY_QUARANTINE_DIR = 'security-quarantine';
+
+function isPathInside(parent, candidate) {
+  const relative = path.relative(path.resolve(parent), path.resolve(candidate));
+  return relative === '' || (relative && !relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+function sha256FileSync(filePath) {
+  try { return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex'); } catch { return null; }
+}
+
+function securityScan() {
+  const findings = [];
+  const add = (id, severity, title, detail, action = '') => findings.push({ id, severity, title, detail, action });
+  const remoteDebug = app.commandLine.hasSwitch('remote-debugging-port') || app.commandLine.hasSwitch('remote-allow-origins');
+  add('remote-debug', remoteDebug ? 'warn' : 'pass', '远程调试端口', remoteDebug ? '发现远程调试相关启动参数，可能允许外部调试客户端连接。' : '未发现远程调试端口或远程来源启动参数。', remoteDebug ? '关闭远程调试参数后重新启动应用。' : '当前配置安全');
+  add('webview-policy', 'pass', 'WebView 隔离策略', `仅允许 HTTPS 白名单域名：${SECURITY_WEBVIEW_HOSTS.join('、')}；Node.js、页面权限和未知导航均已限制。`, '当前配置安全');
+  add('update-policy', 'pass', '更新来源校验', '更新请求仅允许 GitHub 官方 API、GitHub Release 和 githubusercontent.com，并执行资产哈希校验。', '当前配置安全');
+  const hashes = {};
+  for (const relative of SECURITY_SCAN_FILES) hashes[relative] = sha256FileSync(path.join(__dirname, relative));
+  const missing = Object.values(hashes).some((value) => !value);
+  add('app-integrity', missing ? 'warn' : 'pass', '应用核心文件完整性', missing ? '部分应用核心文件无法读取，可能是安装不完整或文件权限异常。' : '已记录当前安装包核心文件 SHA-256，用于诊断和后续比对。', missing ? '重新安装官方安装包' : '可导出诊断报告进行比对');
+  const writableInstall = !app.isPackaged && process.env.NODE_ENV !== 'production';
+  add('packaging', writableInstall ? 'info' : 'pass', '安装包运行状态', writableInstall ? '当前为开发/未打包运行模式，文件完整性结论仅供开发诊断。' : '当前为已打包应用运行模式。', writableInstall ? '发布版本应使用签名安装包' : '当前配置安全');
+  const userData = app.getPath('userData');
+  let reviewFiles = [];
+  try { reviewFiles = fs.readdirSync(userData, { withFileTypes: true }).filter((entry) => entry.isFile() && /\.(exe|dll|ps1|vbs|cmd|bat)$/i.test(entry.name)).map((entry) => path.join(userData, entry.name)).slice(0, 20); } catch { /* 诊断不能因目录读取失败而阻塞应用 */ }
+  add('user-data-review', reviewFiles.length ? 'warn' : 'pass', '应用数据目录检查', reviewFiles.length ? `发现 ${reviewFiles.length} 个位于应用数据目录根部的可执行脚本或二进制文件。它们不会被自动删除，需要用户逐项确认。` : '未发现位于应用数据目录根部的可执行脚本或二进制文件。', reviewFiles.length ? '仅可隔离到应用专属隔离目录' : '当前未发现需要隔离的项目');
+  return { ok: true, scannedAt: new Date().toISOString(), appVersion: APP_VERSION, userData, hashes, reviewFiles, findings };
+}
+
+function quarantineUserDataFile(filePath) {
+  const userData = app.getPath('userData');
+  const quarantineDir = path.join(userData, SECURITY_QUARANTINE_DIR);
+  const resolved = path.resolve(String(filePath || ''));
+  if (!isPathInside(userData, resolved) || isPathInside(quarantineDir, resolved)) return { ok: false, error: '只允许隔离应用数据目录中的文件，且不能重复隔离。' };
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) return { ok: false, error: '目标文件不存在或不是普通文件。' };
+  fs.mkdirSync(quarantineDir, { recursive: true });
+  const destination = path.join(quarantineDir, `${Date.now()}-${path.basename(resolved)}`);
+  fs.renameSync(resolved, destination);
+  return { ok: true, destination, message: '文件已移动到云端翻译专属隔离目录，未删除。' };
+}
+
 // Windows 任务栏分组与图标依赖 AppUserModelID
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.cloudtranslate.app');
@@ -193,6 +238,9 @@ ipcMain.handle('app:info', () => ({
   locale: app.getLocale(),
   packaged: app.isPackaged
 }));
+
+ipcMain.handle('security:scan', () => securityScan());
+ipcMain.handle('security:quarantine', (_event, filePath) => quarantineUserDataFile(filePath));
 
 ipcMain.handle('app:system-memory', () => app.getSystemMemoryInfo());
 

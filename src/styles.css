@@ -1422,3 +1422,21 @@ input[type="range"]::-webkit-slider-thumb {
 
 .embedded-tab.is-suspended { opacity: .62; border-style: dashed; }
 .embedded-tab.is-suspended::after { content: "休眠"; margin-left: 3px; font-size: 9px; color: var(--text-mute); }
+
+/* ---------------------------- 安全诊断中心 ---------------------------- */
+.security-summary { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
+.security-score { display: block; color: var(--accent); font-size: 24px; margin-top: 5px; }
+.security-summary p, .security-note { color: var(--text-soft); font-size: 12px; margin: 6px 0 0; }
+.security-findings { display: grid; gap: 9px; }
+.security-finding { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 12px 13px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--input-bg); }
+.security-finding h3 { font-size: 13px; margin: 0 0 4px; }
+.security-finding p { color: var(--text-soft); font-size: 11.5px; line-height: 1.55; margin: 0; }
+.security-finding .action { color: var(--text-mute); font-size: 11px; margin-top: 4px; }
+.security-files { display: grid; gap: 8px; margin-top: 13px; }
+.security-file { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); font: 11px var(--mono); color: var(--text-soft); overflow: hidden; }
+.security-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.security-note { line-height: 1.6; }
+.tag-warning { color: var(--warn); border-color: var(--accent-line); }
+.security-pass { color: var(--ok); }
+.security-warn { color: var(--warn); }
+.security-info { color: var(--accent); }

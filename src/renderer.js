@@ -210,6 +210,7 @@ const PAGE_TITLES = {
   home: '首页',
   appcenter: '应用中心',
   settings: '设置',
+  security: '安全诊断',
   about: '关于'
 };
 
@@ -1027,6 +1028,39 @@ async function checkForUpdate(info, { manual = false, announce = true } = {}) {
   }
 }
 
+function renderSecurityScan(result) {
+  const findings = $('#securityFindings');
+  const files = $('#securityReviewFiles');
+  if (!result?.ok) { toast(result?.error || '安全诊断失败', 'warn'); return; }
+  const warnings = result.findings.filter((item) => item.severity === 'warn').length;
+  const score = warnings ? `${warnings} 项需复核` : '状态良好';
+  $('#securityScore').textContent = score;
+  $('#securityScore').className = `security-score ${warnings ? 'security-warn' : 'security-pass'}`;
+  $('#securityScanMeta').textContent = `扫描时间：${new Date(result.scannedAt).toLocaleString()} · 只读检查，未修改系统。`;
+  const labels = { pass: '通过', warn: '需复核', info: '提示' };
+  findings.innerHTML = result.findings.map((item) => `<article class="security-finding"><div><h3>${item.title}</h3><p>${item.detail}</p><p class="action">建议：${item.action}</p></div><span class="tag ${item.severity === 'warn' ? 'tag-warning' : 'tag-muted'}">${labels[item.severity] || '提示'}</span></article>`).join('');
+  if (!result.reviewFiles.length) { files.innerHTML = '<span class="muted">没有发现需要用户复核的应用数据文件。</span>'; return; }
+  files.innerHTML = result.reviewFiles.map((file) => `<div class="security-file"><span title="${file}">${file}</span><button class="btn btn-danger btn-sm" data-security-file="${file}">确认隔离</button></div>`).join('');
+  $$('[data-security-file]', files).forEach((button) => button.addEventListener('click', async () => {
+    const file = button.dataset.securityFile;
+    if (!window.confirm(`确认将此文件移动到云端翻译专属隔离目录吗？\n\n${file}\n\n不会删除文件，也不会修改系统目录。`)) return;
+    button.disabled = true;
+    const response = await api.quarantineSecurityFile?.(file).catch?.(() => null);
+    toast(response?.ok ? '文件已隔离，未删除' : `隔离失败：${response?.error || '未知错误'}`, response?.ok ? 'success' : 'warn');
+    if (response?.ok) runSecurityScan(); else button.disabled = false;
+  }));
+}
+
+async function runSecurityScan() {
+  const button = $('#btnSecurityScan');
+  button.disabled = true;
+  button.textContent = '扫描中…';
+  const result = await api.securityScan?.().catch?.(() => null);
+  if (result) renderSecurityScan(result); else toast('安全诊断 IPC 未响应', 'warn');
+  button.disabled = false;
+  button.textContent = '重新扫描';
+}
+
 function showReleaseAnnouncement(version) {
   const notes = RELEASE_NOTES[String(version)];
   if (!notes) return;
@@ -1137,6 +1171,7 @@ function bindEvents() {
   });
 
   $('#btnGoAppCenter').addEventListener('click', () => goTo('appcenter'));
+  $('#btnSecurityScan').addEventListener('click', runSecurityScan);
 
   // 其他示例开关
   $$('.switch:not(:disabled)').forEach((sw) => {

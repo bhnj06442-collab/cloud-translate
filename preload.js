@@ -44,5 +44,7 @@ contextBridge.exposeInMainWorld('hello', {
     ipcRenderer.on('app:install-progress', handler);
     return () => ipcRenderer.removeListener('app:install-progress', handler);
   },
-  applyUpdate: (version) => ipcRenderer.invoke('app:apply-update', version)
+  applyUpdate: (version) => ipcRenderer.invoke('app:apply-update', version),
+  securityScan: () => ipcRenderer.invoke('security:scan'),
+  quarantineSecurityFile: (filePath) => ipcRenderer.invoke('security:quarantine', filePath)
 });
