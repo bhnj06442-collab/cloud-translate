@@ -2,7 +2,10 @@
 
 const { app, BrowserWindow, ipcMain, shell, nativeTheme, Menu } = require('electron');
 const path = require('path');
+const https = require('https');
+const fs = require('fs');
 const APP_VERSION = require(path.join(__dirname, 'package.json')).version;
+const RELEASE_REPO = 'bhnj06442-collab/cloud-translate';
 
 const isMac = process.platform === 'darwin';
 const APP_NAME = '云端翻译';
@@ -139,6 +142,77 @@ ipcMain.handle('app:launch-communication', async (_event, appId) => {
     return { ok: true, appId, url };
   } catch {
     return { ok: false, appId, url };
+  }
+});
+
+function fetchJson(url) {
+  return new Promise((resolve, reject) => {
+    https.get(url, { headers: { 'User-Agent': 'CloudTranslate-Updater', Accept: 'application/vnd.github+json' } }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        return fetchJson(res.headers.location).then(resolve, reject);
+      }
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { body += chunk; });
+      res.on('end', () => {
+        if (res.statusCode !== 200) return reject(new Error(`GitHub Releases 返回 ${res.statusCode}`));
+        try { resolve(JSON.parse(body)); } catch (error) { reject(error); }
+      });
+    }).on('error', reject);
+  });
+}
+
+function downloadFile(url, destination) {
+  return new Promise((resolve, reject) => {
+    https.get(url, { headers: { 'User-Agent': 'CloudTranslate-Updater', Accept: 'application/octet-stream' } }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        return downloadFile(res.headers.location, destination).then(resolve, reject);
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error(`更新包下载失败 ${res.statusCode}`));
+      }
+      const file = fs.createWriteStream(destination);
+      res.pipe(file);
+      file.on('finish', () => file.close(() => resolve(destination)));
+      file.on('error', reject);
+    }).on('error', reject);
+  });
+}
+
+ipcMain.handle('app:check-update', async () => {
+  try {
+    const release = await fetchJson(`https://api.github.com/repos/${RELEASE_REPO}/releases/latest`);
+    const version = String(release.tag_name || '').replace(/^v/i, '');
+    const asset = (release.assets || []).find((item) => /^CloudTranslate-Setup-\d+\.\d+\.\d+\.exe$/i.test(item.name));
+    return {
+      ok: Boolean(version && asset),
+      version,
+      name: release.name || `Cloud Translate v${version}`,
+      notes: release.body || '',
+      publishedAt: release.published_at || '',
+      downloadUrl: asset?.browser_download_url || '',
+      assetName: asset?.name || ''
+    };
+  } catch (error) {
+    return { ok: false, offline: true, error: error.message };
+  }
+});
+
+ipcMain.handle('app:download-update', async (_event, { version, url } = {}) => {
+  try {
+    const parsed = new URL(String(url || ''));
+    const allowedHost = parsed.hostname === 'github.com' || parsed.hostname.endsWith('.githubusercontent.com');
+    if (!allowedHost || !/^\d+\.\d+\.\d+$/.test(String(version || ''))) return { ok: false, error: '更新地址不受信任' };
+    const destination = path.join(app.getPath('temp'), `CloudTranslate-Setup-${version}.exe`);
+    await downloadFile(parsed.toString(), destination);
+    const launchError = await shell.openPath(destination);
+    if (launchError) return { ok: false, error: launchError };
+    return { ok: true, version, path: destination };
+  } catch (error) {
+    return { ok: false, error: error.message };
   }
 });
 

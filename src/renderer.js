@@ -428,26 +428,32 @@ function compareVersions(a, b) {
   return 0;
 }
 
-function checkForUpdate(info) {
-  const current = info.version || '1.0.1';
-  if (!settings.autoUpdate) return;
-  let lastSeen = UPDATE_BASELINE_VERSION;
-  try { lastSeen = localStorage.getItem(UPDATE_STORE_KEY) || UPDATE_BASELINE_VERSION; } catch { /* 忽略存储异常 */ }
-  if (compareVersions(current, lastSeen) <= 0) return;
-
-  $('#updateCurrentVersion').textContent = `v${lastSeen}`;
-  $('#updateNextVersion').textContent = `v${current}`;
+function showUpdatePrompt(current, next, downloadUrl = '') {
+  $('#updateCurrentVersion').textContent = `v${current}`;
+  $('#updateNextVersion').textContent = `v${next}`;
   $('#updateOverlay').hidden = false;
   $('#btnUpdateLater').onclick = () => { $('#updateOverlay').hidden = true; };
   $('#btnApplyUpdate').onclick = async () => {
     const btn = $('#btnApplyUpdate');
     btn.disabled = true;
     btn.textContent = '更新中…';
-    const result = await api.applyUpdate?.(current).catch?.(() => null);
+    if (downloadUrl && api.downloadUpdate) {
+      const result = await api.downloadUpdate({ version: next, url: downloadUrl }).catch?.(() => null);
+      if (result?.ok) {
+        $('#updateOverlay').hidden = true;
+        toast(`更新包已下载，正在启动 v${next} 安装程序`, 'success');
+        return;
+      }
+      btn.disabled = false;
+      btn.textContent = '立即更新';
+      toast(`更新下载失败：${result?.error || '网络错误'}`, 'warn');
+      return;
+    }
+    const result = await api.applyUpdate?.(next).catch?.(() => null);
     if (result?.ok || !api.applyUpdate) {
-      try { localStorage.setItem(UPDATE_STORE_KEY, current); } catch { /* 忽略存储异常 */ }
+      try { localStorage.setItem(UPDATE_STORE_KEY, next); } catch { /* 忽略存储异常 */ }
       $('#updateOverlay').hidden = true;
-      toast(`已更新到 v${current}`, 'success');
+      toast(`已更新到 v${next}`, 'success');
       setTimeout(() => window.location.reload(), 650);
     } else {
       btn.disabled = false;
@@ -455,6 +461,20 @@ function checkForUpdate(info) {
       toast('更新 IPC 未响应，请稍后重试', 'warn');
     }
   };
+}
+
+async function checkForUpdate(info) {
+  const current = info.version || '1.0.3';
+  if (!settings.autoUpdate) return;
+  const remote = await api.checkUpdate?.().catch?.(() => null);
+  if (remote?.ok && compareVersions(remote.version, current) > 0) {
+    showUpdatePrompt(current, remote.version, remote.downloadUrl);
+    return;
+  }
+  // GitHub 暂时不可用时保留本地版本记忆，不阻塞应用启动。
+  let lastSeen = UPDATE_BASELINE_VERSION;
+  try { lastSeen = localStorage.getItem(UPDATE_STORE_KEY) || UPDATE_BASELINE_VERSION; } catch { /* 忽略存储异常 */ }
+  if (!remote?.ok && compareVersions(current, lastSeen) > 0) showUpdatePrompt(lastSeen, current);
 }
 
 /* ---------------------------- 事件绑定 ---------------------------- */

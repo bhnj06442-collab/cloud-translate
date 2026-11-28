@@ -23,5 +23,7 @@ contextBridge.exposeInMainWorld('hello', {
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   simulateOpen: (appId) => ipcRenderer.invoke('app:simulate-open', appId),
   launchCommunication: (appId) => ipcRenderer.invoke('app:launch-communication', appId),
+  checkUpdate: () => ipcRenderer.invoke('app:check-update'),
+  downloadUpdate: (payload) => ipcRenderer.invoke('app:download-update', payload),
   applyUpdate: (version) => ipcRenderer.invoke('app:apply-update', version)
 });
