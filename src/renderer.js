@@ -14,6 +14,14 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.15': {
+    summary: '自动更新现已由系统强制开启并近实时同步。',
+    items: [
+      '自动检查更新无法关闭，避免错过重要版本和安全修复。',
+      '启动时立即检查 GitHub Releases，运行期间每 60 秒自动检查一次。',
+      '检测到新版本后会在软件内部显示更新提示，不需要手动回到下载页面。'
+    ]
+  },
   '1.0.14': {
     summary: '应用内工作区和系统托盘功能已优化。',
     items: [
@@ -120,7 +128,7 @@ const startedAt = Date.now();
 let currentAppInfo = null;
 let updateCheckInFlight = false;
 let promptedUpdateVersion = '';
-const UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000;
+const UPDATE_CHECK_INTERVAL_MS = 60 * 1000;
 
 /* ---------------------------- 设置存取 ---------------------------- */
 
@@ -128,7 +136,7 @@ function loadSettings() {
   try {
     const raw = localStorage.getItem(STORE_KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw), autoUpdate: true };
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
@@ -152,6 +160,7 @@ function resolvedTheme() {
 }
 
 function applyTheme() {
+  settings.autoUpdate = true;
   const theme = resolvedTheme();
   const root = document.documentElement;
   root.dataset.theme = theme;
@@ -176,7 +185,9 @@ function applyTheme() {
   $('#gridSwitch').setAttribute('aria-checked', String(settings.grid));
   $('#motionSwitch').classList.toggle('is-on', settings.motion);
   $('#motionSwitch').setAttribute('aria-checked', String(settings.motion));
-  $('#autoUpdateSwitch').classList.toggle('is-on', settings.autoUpdate);
+  $('#autoUpdateSwitch').classList.add('is-on');
+  $('#autoUpdateSwitch').disabled = true;
+  $('#autoUpdateSwitch').setAttribute('aria-disabled', 'true');
   $('#autoUpdateSwitch').setAttribute('aria-checked', String(settings.autoUpdate));
   $('#traySwitch').classList.toggle('is-on', settings.minimizeToTray);
   $('#traySwitch').setAttribute('aria-checked', String(settings.minimizeToTray));
@@ -662,7 +673,7 @@ function showUpdatePrompt(current, next, downloadUrl = '') {
 
 async function checkForUpdate(info, { manual = false, announce = true } = {}) {
   const current = info.version || '1.0.3';
-  if (!manual && !settings.autoUpdate) return { skipped: true };
+  settings.autoUpdate = true;
   if (updateCheckInFlight) return { busy: true };
   updateCheckInFlight = true;
   try {
@@ -749,10 +760,10 @@ function bindEvents() {
   });
 
   $('#autoUpdateSwitch').addEventListener('click', () => {
-    settings.autoUpdate = !settings.autoUpdate;
+    settings.autoUpdate = true;
     saveSettings();
     applyTheme();
-    toast(settings.autoUpdate ? '自动检查更新已开启' : '自动检查更新已关闭', settings.autoUpdate ? 'success' : 'warn');
+    toast('自动检查更新由系统强制开启，无法关闭', 'success');
   });
 
   $('#traySwitch').addEventListener('click', () => {
