@@ -14,6 +14,14 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.9': {
+    summary: '自动更新机制已全面优化。',
+    items: [
+      '应用启动时会主动检查 GitHub Releases，运行期间也会定时检查新版本。',
+      '关于页面的“检查更新”按钮现在会真正执行远程检查，并在应用内显示结果。',
+      '新增防重复检查与防重复弹窗逻辑，更新提示和下载状态更加稳定。'
+    ]
+  },
   '1.0.8': {
     summary: '通讯应用窗口和 WhatsApp WebView 已完成优化。',
     items: [
@@ -68,6 +76,10 @@ const THEME_LABELS = { dark: '赛博深色', light: '冰川浅色' };
 
 let settings = loadSettings();
 const startedAt = Date.now();
+let currentAppInfo = null;
+let updateCheckInFlight = false;
+let promptedUpdateVersion = '';
+const UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
 /* ---------------------------- 设置存取 ---------------------------- */
 
@@ -493,6 +505,8 @@ function compareVersions(a, b) {
 }
 
 function showUpdatePrompt(current, next, downloadUrl = '') {
+  if (promptedUpdateVersion === String(next) && !$('#updateOverlay').hidden) return;
+  promptedUpdateVersion = String(next);
   $('#updateCurrentVersion').textContent = `v${current}`;
   $('#updateNextVersion').textContent = `v${next}`;
   $('#updateOverlay').hidden = false;
@@ -511,6 +525,7 @@ function showUpdatePrompt(current, next, downloadUrl = '') {
     if (downloadUrl && api.downloadUpdate) {
       const result = await api.downloadUpdate({ version: next, url: downloadUrl }).catch?.(() => null);
       if (result?.ok) {
+        try { localStorage.setItem(UPDATE_STORE_KEY, next); } catch { /* 忽略存储异常 */ }
         progressText.textContent = '100%';
         progressBar.style.width = '100%';
         status.textContent = `安装程序已启动，请确认系统权限以安装 v${next}。安装完成后重新打开云端翻译即可使用新功能。`;
@@ -543,19 +558,30 @@ function showUpdatePrompt(current, next, downloadUrl = '') {
   };
 }
 
-async function checkForUpdate(info) {
+async function checkForUpdate(info, { manual = false, announce = true } = {}) {
   const current = info.version || '1.0.3';
-  if (!settings.autoUpdate) return;
-  const remote = await api.checkUpdate?.().catch?.(() => null);
-  if (remote?.ok && compareVersions(remote.version, current) > 0) {
-    showUpdatePrompt(current, remote.version, remote.downloadUrl);
-    return;
+  if (!manual && !settings.autoUpdate) return { skipped: true };
+  if (updateCheckInFlight) return { busy: true };
+  updateCheckInFlight = true;
+  try {
+    const remote = await api.checkUpdate?.().catch?.(() => null);
+    if (remote?.ok && compareVersions(remote.version, current) > 0) {
+      showUpdatePrompt(current, remote.version, remote.downloadUrl);
+      return { update: true, remote };
+    }
+    if (announce) showReleaseAnnouncement(current);
+    if (manual) {
+      if (remote?.ok) toast(`当前已是最新版本 v${current}`, 'success');
+      else toast(`更新检查失败：${remote?.error || '网络不可用'}`, 'warn');
+    }
+    // GitHub 暂时不可用时保留本地版本记忆，不阻塞应用启动。
+    let lastSeen = UPDATE_BASELINE_VERSION;
+    try { lastSeen = localStorage.getItem(UPDATE_STORE_KEY) || UPDATE_BASELINE_VERSION; } catch { /* 忽略存储异常 */ }
+    if (!remote?.ok && compareVersions(current, lastSeen) > 0) showUpdatePrompt(lastSeen, current);
+    return { update: false, remote };
+  } finally {
+    updateCheckInFlight = false;
   }
-  showReleaseAnnouncement(current);
-  // GitHub 暂时不可用时保留本地版本记忆，不阻塞应用启动。
-  let lastSeen = UPDATE_BASELINE_VERSION;
-  try { lastSeen = localStorage.getItem(UPDATE_STORE_KEY) || UPDATE_BASELINE_VERSION; } catch { /* 忽略存储异常 */ }
-  if (!remote?.ok && compareVersions(current, lastSeen) > 0) showUpdatePrompt(lastSeen, current);
 }
 
 function showReleaseAnnouncement(version) {
@@ -666,8 +692,13 @@ function bindEvents() {
 
   // 关于页
   $('#btnCheckUpdate').addEventListener('click', async () => {
-    const info = (await api.getInfo?.().catch?.(() => null)) || {};
-    toast(`当前版本 v${info.version || '1.0.1'}，更新检查已完成`, 'success');
+    const btn = $('#btnCheckUpdate');
+    btn.disabled = true;
+    btn.textContent = '检查中…';
+    const info = currentAppInfo || (await api.getInfo?.().catch?.(() => null)) || {};
+    await checkForUpdate(info, { manual: true, announce: false });
+    btn.disabled = false;
+    btn.textContent = '检查更新';
   });
   $('#btnOpenDocs').addEventListener('click', () => {
     goTo('components');
@@ -694,7 +725,11 @@ function init() {
   bindUpdateProgress();
   bindAppCenter();
   renderApps();
-  fillAppInfo().then(checkForUpdate);
+  fillAppInfo().then((info) => {
+    currentAppInfo = info;
+    checkForUpdate(info, { announce: true });
+    setInterval(() => checkForUpdate(currentAppInfo, { announce: false }), UPDATE_CHECK_INTERVAL_MS);
+  });
   updateCharCount();
   tickClock();
   setInterval(tickClock, 1000);

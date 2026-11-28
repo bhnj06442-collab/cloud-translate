@@ -189,7 +189,7 @@ function downloadFile(url, destination, onProgress) {
 
 ipcMain.handle('app:check-update', async () => {
   try {
-    const release = await fetchJson(`https://api.github.com/repos/${RELEASE_REPO}/releases/latest`);
+    const release = await fetchJson(`https://api.github.com/repos/${RELEASE_REPO}/releases/latest?ts=${Date.now()}`);
     const version = String(release.tag_name || '').replace(/^v/i, '');
     const asset = (release.assets || []).find((item) => /^CloudTranslate-Setup-\d+\.\d+\.\d+\.exe$/i.test(item.name));
     return {
