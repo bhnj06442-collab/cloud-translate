@@ -1146,22 +1146,23 @@ input[type="range"]::-webkit-slider-thumb {
 .embedded-app-panel {
   position: fixed;
   top: var(--titlebar-h);
+  left: 0;
   right: 0;
   bottom: 0;
-  width: min(560px, 48vw);
+  width: 100%;
   z-index: 60;
   display: flex;
   flex-direction: column;
   background: var(--bg);
-  border-left: 1px solid var(--line-strong);
-  box-shadow: -18px 0 48px rgba(0, 0, 0, 0.36);
+  border: 0;
+  box-shadow: none;
 }
 .embedded-toolbar {
   min-height: 48px;
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 7px 14px;
+  padding: 7px 16px;
   background: var(--panel-solid);
   border-bottom: 1px solid var(--line);
 }
@@ -1182,8 +1183,10 @@ input[type="range"]::-webkit-slider-thumb {
 .embedded-picker button { display: inline-flex; align-items: center; gap: 6px; padding: 7px 9px; border-radius: 5px; color: var(--text-soft); font-size: 12px; }
 .embedded-picker button:hover { color: var(--accent); background: var(--accent-soft); }
 .embedded-picker svg { width: 17px; height: 17px; }
-.embedded-workspace { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(230px, 0.75fr); flex: 1; min-height: 0; }
-.embedded-webview-wrap { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--line); }
+.embedded-workspace { display: grid; grid-template-columns: 1fr; flex: 1; min-height: 0; }
+.embedded-webview-wrap { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 0; }
+.embedded-webview-wrap .embedded-section-label { display: none; }
+.embedded-translate-panel { display: none; }
 .embedded-section-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 34px; padding: 0 12px; color: var(--text-soft); font-size: 11.5px; border-bottom: 1px solid var(--line); background: var(--panel-solid); }
 .embedded-section-label span:first-child { color: var(--text); font-weight: 600; }
 #embeddedViewHost { display: flex; flex: 1; min-height: 0; width: 100%; background: #fff; }
@@ -1200,7 +1203,7 @@ input[type="range"]::-webkit-slider-thumb {
 
 @media (max-width: 1100px) {
   .embedded-app-panel { min-width: 0; }
-  .embedded-workspace { grid-template-columns: minmax(0, 1fr) minmax(210px, 0.72fr); }
+  .embedded-workspace { grid-template-columns: 1fr; }
   .embedded-toolbar { flex-wrap: wrap; height: auto; min-height: 48px; padding: 8px 12px; }
   .embedded-tabs { order: 3; flex-basis: 100%; }
 }

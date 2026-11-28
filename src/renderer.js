@@ -14,6 +14,14 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.22': {
+    summary: '应用中心窗口改为浏览器式全屏标签页。',
+    items: [
+      '打开应用后，应用内容现在占据云端翻译的整个主工作区。',
+      '顶部保留浏览器式应用标签栏，支持切换、关闭、添加和拖动排序。',
+      '移除右侧停靠翻译面板，减少界面分割，让当前应用成为主要操作区域。'
+    ]
+  },
   '1.0.21': {
     summary: '首页、应用中心和应用内工作区完成重新设计。',
     items: [
