@@ -1404,3 +1404,6 @@ input[type="range"]::-webkit-slider-thumb {
 .embedded-app-panel[data-tab-accent="mint"] { --accent:#00ffa3; --accent-2:#00c2ff; --accent-soft:rgba(0,255,163,.13); --accent-line:rgba(0,255,163,.42); --glow:rgba(0,255,163,.3); }
 .embedded-app-panel[data-tab-accent="magenta"] { --accent:#ff2e88; --accent-2:#7b5cff; --accent-soft:rgba(255,46,136,.14); --accent-line:rgba(255,46,136,.42); --glow:rgba(255,46,136,.32); }
 .embedded-app-panel[data-tab-theme="light"] #embeddedViewHost { background: #fff; }
+
+.embedded-tab.is-suspended { opacity: .62; border-style: dashed; }
+.embedded-tab.is-suspended::after { content: "休眠"; margin-left: 3px; font-size: 9px; color: var(--text-mute); }

@@ -183,6 +183,16 @@ ipcMain.handle('app:open-external', (_event, url) => {
   return false;
 });
 
+ipcMain.handle('webview:set-background-throttling', (_event, { webContentsId, enabled } = {}) => {
+  const id = Number(webContentsId);
+  const contents = Number.isInteger(id) ? require('electron').webContents.fromId(id) : null;
+  if (!contents || typeof contents.setBackgroundThrottling !== 'function') {
+    return { ok: false, error: 'WebView 不存在或不支持后台节流' };
+  }
+  contents.setBackgroundThrottling(Boolean(enabled));
+  return { ok: true, webContentsId: id, enabled: Boolean(enabled) };
+});
+
 ipcMain.handle('webview:memory', async (event, webContentsIds = []) => {
   if (!Array.isArray(webContentsIds)) return { ok: false, error: '参数必须是数组' };
   const ids = webContentsIds.map(Number).filter((id) => Number.isInteger(id) && id > 0).slice(0, 12);

@@ -14,6 +14,14 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.24': {
+    summary: '多应用标签页内存扩展和后台运行效率已优化。',
+    items: [
+      '后台 WebView 自动启用节流，减少不可见应用的 CPU 和网络活动。',
+      '默认只保留最近使用的 3 个 WebView 常驻，其他标签按需休眠并快速恢复。',
+      '休眠标签保留名称、排序、主题、URL 和登录分区，不影响标签栏个性化设置。'
+    ]
+  },
   '1.0.23': {
     summary: '标签栏新增独立主题与强调色定制，并完成多应用性能测量。',
     items: [
@@ -432,7 +440,9 @@ const APPS = [
 ];
 
 const APP_TAB_META_KEY = 'cloudtranslate.embedded-tabs.v1';
+const MAX_ACTIVE_EMBEDDED_VIEWS = 3;
 let contextTabId = null;
+let embeddedUsageClock = 0;
 let appQuery = '';
 const openingApps = new Set();
 const embeddedTabs = new Map();
@@ -464,7 +474,7 @@ function loadEmbeddedMeta() {
   try { return JSON.parse(localStorage.getItem(APP_TAB_META_KEY) || '{}'); } catch { return {}; }
 }
 function saveEmbeddedMeta() {
-  try { localStorage.setItem(APP_TAB_META_KEY, JSON.stringify(Object.fromEntries(Array.from(embeddedTabs.values()).map((tab, index) => [tab.id, { customName: tab.customName, order: index, createdAt: tab.createdAt, theme: tab.theme, accent: tab.accent }])))); } catch { /* ignore */ }
+  try { localStorage.setItem(APP_TAB_META_KEY, JSON.stringify(Object.fromEntries(Array.from(embeddedTabs.values()).map((tab, index) => [tab.id, { customName: tab.customName, order: index, createdAt: tab.createdAt, theme: tab.theme, accent: tab.accent, lastUsedAt: tab.lastUsedAt || 0 }])))); } catch { /* ignore */ }
 }
 function sortedEmbeddedTabs() { return Array.from(embeddedTabs.values()).sort((a, b) => (a.order - b.order) || (a.createdAt - b.createdAt)); }
 function renderEmbeddedTabs() {
@@ -473,7 +483,7 @@ function renderEmbeddedTabs() {
   tabs.querySelectorAll('.embedded-tab').forEach((node) => node.remove());
   sortedEmbeddedTabs().forEach((tab) => {
     const button = document.createElement('button');
-    button.className = `embedded-tab ${tab.id === activeEmbeddedTab ? 'is-active' : ''}`;
+    button.className = `embedded-tab ${tab.id === activeEmbeddedTab ? 'is-active' : ''} ${tab.suspended ? 'is-suspended' : ''}`;
     button.dataset.tabId = tab.id;
     button.draggable = true;
     button.setAttribute('role', 'tab');
@@ -484,14 +494,40 @@ function renderEmbeddedTabs() {
 }
 
 function getActiveEmbeddedView() { return activeEmbeddedTab ? embeddedViews.get(activeEmbeddedTab) : null; }
+function setEmbeddedBackgroundPolicy(view, throttled) {
+  if (!view) return;
+  view.dataset.backgroundThrottled = String(Boolean(throttled));
+  try {
+    const webContentsId = view.getWebContentsId?.();
+    if (webContentsId && api.setWebViewBackgroundThrottling) {
+      Promise.resolve(api.setWebViewBackgroundThrottling(webContentsId, throttled)).catch(() => {});
+    }
+  } catch {
+    // guest WebContents 还未就绪时，等 ready 事件再应用策略。
+  }
+}
 function createEmbeddedView(tab) {
   const view = document.createElement('webview');
   view.id = `embeddedView-${tab.id}`;
   view.setAttribute('partition', 'persist:cloudtranslate-web');
   view.setAttribute('useragent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36');
   view.setAttribute('src', tab.url);
+  view.addEventListener('dom-ready', () => setEmbeddedBackgroundPolicy(view, tab.id !== activeEmbeddedTab));
+  view.addEventListener('did-navigate', (event) => { if (event.url) { tab.url = event.url; saveEmbeddedMeta(); } });
+  view.addEventListener('did-navigate-in-page', (event) => { if (event.url) { tab.url = event.url; saveEmbeddedMeta(); } });
   view.addEventListener('did-fail-load', (event) => { if (event.errorCode !== -3) toast(`${tab.customName || tab.name} 页面加载失败（${event.errorCode}），请点击“刷新”重试`, 'warn'); });
-  $('#embeddedViewHost').appendChild(view); embeddedViews.set(tab.id, view); return view;
+  $('#embeddedViewHost').appendChild(view); embeddedViews.set(tab.id, view); tab.suspended = false; setEmbeddedBackgroundPolicy(view, true); return view;
+}
+function suspendEmbeddedTab(id) {
+  if (id === activeEmbeddedTab) return false;
+  const view = embeddedViews.get(id); const tab = embeddedTabs.get(id); if (!view || !tab) return false;
+  view.stop?.(); view.remove(); embeddedViews.delete(id); tab.suspended = true; return true;
+}
+function enforceEmbeddedMemoryBudget() {
+  const active = sortedEmbeddedTabs().filter((tab) => embeddedViews.has(tab.id));
+  if (active.length <= MAX_ACTIVE_EMBEDDED_VIEWS) return;
+  active.filter((tab) => tab.id !== activeEmbeddedTab).sort((a, b) => (a.lastUsedAt || 0) - (b.lastUsedAt || 0)).slice(0, active.length - MAX_ACTIVE_EMBEDDED_VIEWS).forEach((tab) => suspendEmbeddedTab(tab.id));
+  saveEmbeddedMeta();
 }
 function applyEmbeddedTheme(tab) {
   const panel = $('#embeddedAppPanel');
@@ -500,14 +536,15 @@ function applyEmbeddedTheme(tab) {
 }
 function activateEmbeddedTab(id) {
   const panel = $('#embeddedAppPanel'); const tab = embeddedTabs.get(id); if (!tab) return;
-  activeEmbeddedTab = id; panel.hidden = false; applyEmbeddedTheme(tab); if (!embeddedViews.has(id)) createEmbeddedView(tab);
-  embeddedViews.forEach((view, viewId) => { view.hidden = viewId !== id; }); renderEmbeddedTabs();
+  activeEmbeddedTab = id; tab.lastUsedAt = ++embeddedUsageClock; panel.hidden = false; applyEmbeddedTheme(tab); const view = embeddedViews.get(id) || createEmbeddedView(tab);
+  embeddedViews.forEach((item, viewId) => { item.hidden = viewId !== id; setEmbeddedBackgroundPolicy(item, viewId !== id); });
+  setEmbeddedBackgroundPolicy(view, false); enforceEmbeddedMemoryBudget(); renderEmbeddedTabs();
 }
 function openEmbeddedApp(name, url) {
   const id = name.toLowerCase();
   if (!/^https:\/\/(web\.whatsapp\.com|web\.telegram\.org|signal\.org)(\/|$)/i.test(url)) { toast('通讯应用地址不受信任', 'warn'); return; }
   const meta = loadEmbeddedMeta()[id] || {};
-  if (!embeddedTabs.has(id)) embeddedTabs.set(id, { id, name, url, customName: meta.customName || name, order: Number.isFinite(meta.order) ? meta.order : embeddedTabs.size, createdAt: meta.createdAt || Date.now(), theme: meta.theme || 'dark', accent: meta.accent || 'cyber' });
+  if (!embeddedTabs.has(id)) embeddedTabs.set(id, { id, name, url, customName: meta.customName || name, order: Number.isFinite(meta.order) ? meta.order : embeddedTabs.size, createdAt: meta.createdAt || Date.now(), theme: meta.theme || 'dark', accent: meta.accent || 'cyber', lastUsedAt: Number(meta.lastUsedAt) || 0 });
   saveEmbeddedMeta(); activateEmbeddedTab(id);
 }
 function closeEmbeddedApp() {

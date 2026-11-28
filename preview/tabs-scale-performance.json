@@ -1,0 +1,280 @@
+{
+  "generatedAt": "2026-11-28T19:39:51.564Z",
+  "environment": {
+    "electron": "33.4.11",
+    "chromium": "130.0.6723.191",
+    "platform": "linux",
+    "arch": "arm64"
+  },
+  "scenario": "3 个真实应用标签 + 9 个独立性能探针 WebView，模拟 12 个同时存在的应用标签",
+  "base": [
+    {
+      "id": "embeddedView-whatsapp",
+      "webContentsId": 2
+    },
+    {
+      "id": "embeddedView-signal",
+      "webContentsId": 3
+    },
+    {
+      "id": "embeddedView-telegram",
+      "webContentsId": 4
+    }
+  ],
+  "totalWebViews": 12,
+  "byCount": [
+    {
+      "count": 3,
+      "memory": {
+        "ok": true,
+        "samples": [
+          {
+            "id": 2,
+            "ok": true,
+            "pid": 30406,
+            "type": "Tab",
+            "private": 0,
+            "residentSet": 246408,
+            "workingSetSize": 246408,
+            "peakWorkingSetSize": 257764
+          },
+          {
+            "id": 3,
+            "ok": true,
+            "pid": 30372,
+            "type": "Tab",
+            "private": 0,
+            "residentSet": 107944,
+            "workingSetSize": 107944,
+            "peakWorkingSetSize": 107944
+          },
+          {
+            "id": 4,
+            "ok": true,
+            "pid": 30389,
+            "type": "Tab",
+            "private": 0,
+            "residentSet": 141956,
+            "workingSetSize": 141956,
+            "peakWorkingSetSize": 141956
+          }
+        ]
+      },
+      "totalResidentSetKiB": 496308,
+      "switchMs": {
+        "min": 59.400000002235174,
+        "avg": 98.93333333358169,
+        "max": 124.5
+      }
+    },
+    {
+      "count": 6,
+      "memory": {
+        "ok": true,
+        "samples": [
+          {
+            "id": 2,
+            "ok": true,
+            "pid": 30406,
+            "type": "Tab",
+            "private": 0,
+            "residentSet": 290184,
+            "workingSetSize": 290184,
+            "peakWorkingSetSize": 291640
+          },
+          {
+            "id": 3,
+            "ok": true,
+            "pid": 30372,
+            "type": "Tab",
+            "private": 0,
+            "residentSet": 113552,
+            "workingSetSize": 113552,
+            "peakWorkingSetSize": 113796
+          },
+          {
+            "id": 4,
+            "ok": true,
+            "pid": 30389,
+            "type": "Tab",
+            "private": 0,
+            "residentSet": 144120,
+            "workingSetSize": 144120,
+            "peakWorkingSetSize": 144120
+          },
+          {
+            "id": 5,
+            "ok": true,
+            "pid": 30586,
+            "type": "Tab",
+            "private": 0,
+            "residentSet": 98044,
+            "workingSetSize": 98044,
+            "peakWorkingSetSize": 98620
+          },
+          {
+            "id": 6,
+            "ok": true,
+            "pid": 30431,
+            "type": "Tab",
+            "private": 0,
+            "residentSet": 106328,
+            "workingSetSize": 106328,
+            "peakWorkingSetSize": 106328
+          },
+          {
+            "id": 7,
+            "ok": true,
+            "pid": 30460,
+            "type": "Tab",
+            "private": 0,
+            "residentSet": 114144,
+            "workingSetSize": 114144,
+            "peakWorkingSetSize": 114144
+          }
+        ]
+      },
+      "totalResidentSetKiB": 866372,
+      "switchMs": {
+        "min": 97.29999999701977,
+        "avg": 112.58333333333333,
+        "max": 119.5
+      }
+    },
+    {
+      "count": 12,
+      "memory": {
+        "ok": true,
+        "samples": [
+          {
+            "id": 2,
+            "ok": true,
+            "pid": 30406,
+            "type": "Tab",
+            "private": 0,
+            "residentSet": 252452,
+            "workingSetSize": 252452,
+            "peakWorkingSetSize": 291808
+          },
+          {
+            "id": 3,
+            "ok": true,
+            "pid": 30372,
+            "type": "Tab",
+            "private": 0,
+            "residentSet": 113900,
+            "workingSetSize": 113900,
+            "peakWorkingSetSize": 115928
+          },
+          {
+            "id": 4,
+            "ok": true,
+            "pid": 30389,
+            "type": "Tab",
+            "private": 0,
+            "residentSet": 148664,
+            "workingSetSize": 148664,
+            "peakWorkingSetSize": 148664
+          },
+          {
+            "id": 5,
+            "ok": true,
+            "pid": 30586,
+            "type": "Tab",
+            "private": 0,
+            "residentSet": 98124,
+            "workingSetSize": 98124,
+            "peakWorkingSetSize": 98620
+          },
+          {
+            "id": 6,
+            "ok": true,
+            "pid": 30431,
+            "type": "Tab",
+            "private": 0,
+            "residentSet": 106584,
+            "workingSetSize": 106584,
+            "peakWorkingSetSize": 106584
+          },
+          {
+            "id": 7,
+            "ok": true,
+            "pid": 30460,
+            "type": "Tab",
+            "private": 0,
+            "residentSet": 114328,
+            "workingSetSize": 114328,
+            "peakWorkingSetSize": 114328
+          },
+          {
+            "id": 8,
+            "ok": true,
+            "pid": 30613,
+            "type": "Tab",
+            "private": 0,
+            "residentSet": 97936,
+            "workingSetSize": 97936,
+            "peakWorkingSetSize": 98460
+          },
+          {
+            "id": 9,
+            "ok": true,
+            "pid": 30488,
+            "type": "Tab",
+            "private": 0,
+            "residentSet": 106580,
+            "workingSetSize": 106580,
+            "peakWorkingSetSize": 106580
+          },
+          {
+            "id": 10,
+            "ok": true,
+            "pid": 30504,
+            "type": "Tab",
+            "private": 0,
+            "residentSet": 104028,
+            "workingSetSize": 104028,
+            "peakWorkingSetSize": 106684
+          },
+          {
+            "id": 11,
+            "ok": true,
+            "pid": 30595,
+            "type": "Tab",
+            "private": 0,
+            "residentSet": 97728,
+            "workingSetSize": 97728,
+            "peakWorkingSetSize": 98372
+          },
+          {
+            "id": 12,
+            "ok": true,
+            "pid": 30544,
+            "type": "Tab",
+            "private": 0,
+            "residentSet": 106452,
+            "workingSetSize": 106452,
+            "peakWorkingSetSize": 106452
+          },
+          {
+            "id": 13,
+            "ok": true,
+            "pid": 30555,
+            "type": "Tab",
+            "private": 0,
+            "residentSet": 104244,
+            "workingSetSize": 104244,
+            "peakWorkingSetSize": 106752
+          }
+        ]
+      },
+      "totalResidentSetKiB": 1451020,
+      "switchMs": {
+        "min": 78.39999999850988,
+        "avg": 108.95833333333333,
+        "max": 134.80000000074506
+      }
+    }
+  ],
+  "caveat": "当前应用目录只有 3 个真实应用，因此 6/12 标签阶段使用同等独立 WebView 性能探针复现多标签资源压力，不改变生产应用列表。"
+}
