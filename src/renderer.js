@@ -14,6 +14,14 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.28': {
+    summary: '新增安全诊断中心和用户确认式风险隔离，优先检测、告警和保护数据安全。',
+    items: [
+      '新增远程调试参数、WebView 隔离策略、更新来源和核心文件完整性检查。',
+      '应用数据目录发现可疑脚本或二进制文件时，仅展示证据并等待用户逐项确认。',
+      '确认后只会将应用自身数据目录中的文件移动到专属隔离目录，不自动删除系统文件、注册表或 WMI 项目。'
+    ]
+  },
   '1.0.27': {
     summary: '加入翻译缓存、离线回退、WebView 崩溃恢复和远程页面安全加固。',
     items: [
