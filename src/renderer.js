@@ -14,6 +14,14 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.13': {
+    summary: '自动检测更新和托盘设置开关已修复。',
+    items: [
+      '修复自动检查更新开关被重复监听、点击后状态不同步的问题。',
+      '启用关闭时最小化到托盘开关，现在可以正常点击并保存设置。',
+      '优化设置页开关状态与本地配置的同步。'
+    ]
+  },
   '1.0.12': {
     summary: '应用中心通讯应用已升级为应用内标签页。',
     items: [
@@ -85,7 +93,8 @@ const DEFAULT_SETTINGS = {
   accent: 'cyber',
   motion: true,
   grid: true,
-  autoUpdate: true
+  autoUpdate: true,
+  minimizeToTray: false
 };
 
 const PAGE_TITLES = {
@@ -161,6 +170,8 @@ function applyTheme() {
   $('#motionSwitch').setAttribute('aria-checked', String(settings.motion));
   $('#autoUpdateSwitch').classList.toggle('is-on', settings.autoUpdate);
   $('#autoUpdateSwitch').setAttribute('aria-checked', String(settings.autoUpdate));
+  $('#traySwitch').classList.toggle('is-on', settings.minimizeToTray);
+  $('#traySwitch').setAttribute('aria-checked', String(settings.minimizeToTray));
 
   if (api.setNativeTheme) {
     Promise.resolve(api.setNativeTheme(settings.theme)).catch(() => {});
@@ -733,6 +744,13 @@ function bindEvents() {
     toast(settings.autoUpdate ? '自动检查更新已开启' : '自动检查更新已关闭', settings.autoUpdate ? 'success' : 'warn');
   });
 
+  $('#traySwitch').addEventListener('click', () => {
+    settings.minimizeToTray = !settings.minimizeToTray;
+    saveSettings();
+    applyTheme();
+    toast(settings.minimizeToTray ? '关闭时最小化到托盘已开启' : '关闭时最小化到托盘已关闭', settings.minimizeToTray ? 'success' : 'warn');
+  });
+
   $('#btnReset').addEventListener('click', () => {
     settings = { ...DEFAULT_SETTINGS };
     saveSettings();
@@ -762,7 +780,7 @@ function bindEvents() {
 
   // 组件页示例开关
   $$('.switch:not(:disabled)').forEach((sw) => {
-    if (sw.id === 'motionSwitch' || sw.id === 'gridSwitch') return;
+    if (sw.id === 'motionSwitch' || sw.id === 'gridSwitch' || sw.id === 'autoUpdateSwitch' || sw.id === 'traySwitch') return;
     sw.addEventListener('click', () => {
       const on = !sw.classList.contains('is-on');
       sw.classList.toggle('is-on', on);
