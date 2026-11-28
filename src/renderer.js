@@ -323,6 +323,22 @@ function simulateInstall(app, card) {
   installTimers.set(app.id, timer);
 }
 
+function openEmbeddedApp(name, url) {
+  const panel = $('#embeddedAppPanel');
+  const view = $('#embeddedAppView');
+  $('#embeddedAppName').textContent = name;
+  panel.hidden = false;
+  if (view.getAttribute('src') !== url) view.setAttribute('src', url);
+}
+
+function closeEmbeddedApp() {
+  const panel = $('#embeddedAppPanel');
+  const view = $('#embeddedAppView');
+  panel.hidden = true;
+  view.stop?.();
+  view.removeAttribute('src');
+}
+
 function bindAppCenter() {
   $('#appFilters').addEventListener('click', (e) => {
     const chip = e.target.closest('.chip');
@@ -350,10 +366,11 @@ function bindAppCenter() {
           const result = await api.simulateOpen(app.id);
           if (result?.ok) {
             const launched = await api.launchCommunication?.(app.id);
-            if (launched?.ok) {
-              toast(`已打开 ${app.name} Web · IPC 已响应`, 'success');
+            if (launched?.ok && launched.embedded) {
+              openEmbeddedApp(app.name, launched.url);
+              toast(`已在云端翻译内打开 ${app.name} · IPC 已响应`, 'success');
             } else {
-              toast(`模拟启动 ${app.name} 成功，但外部页面未打开`, 'warn');
+              toast(`模拟启动 ${app.name} 成功，但应用内页面未打开`, 'warn');
             }
           } else {
             toast(`${app.name} 模拟启动未通过`, 'warn');
@@ -368,6 +385,10 @@ function bindAppCenter() {
     }
     simulateInstall(app, card);
   });
+
+  $('#embeddedBack').addEventListener('click', () => $('#embeddedAppView').goBack?.());
+  $('#embeddedReload').addEventListener('click', () => $('#embeddedAppView').reload?.());
+  $('#embeddedClose').addEventListener('click', closeEmbeddedApp);
 
 }
 

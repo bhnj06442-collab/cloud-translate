@@ -45,6 +45,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      webviewTag: true,
       spellcheck: false
     }
   });
@@ -137,12 +138,7 @@ ipcMain.handle('app:launch-communication', async (_event, appId) => {
   };
   const url = urls[appId];
   if (!url) return { ok: false, appId };
-  try {
-    await shell.openExternal(url);
-    return { ok: true, appId, url };
-  } catch {
-    return { ok: false, appId, url };
-  }
+  return { ok: true, appId, url, embedded: true };
 });
 
 function fetchJson(url) {

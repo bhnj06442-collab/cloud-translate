@@ -13,7 +13,7 @@
 - **应用中心**：搜索 + 分类筛选（含独立的“通讯”分类）、3 个通讯应用卡片（WhatsApp、Signal、Telegram）、安装进度模拟与已安装计数；默认开启模拟测试模式，点击已安装应用的“打开”会通过主进程 IPC 返回模拟启动结果
 - **自动更新提示**：设置中的“自动检查更新”默认开启；版本号变化后启动自动显示更新提示，点击“立即更新”从 GitHub Releases 下载并启动新版安装程序
 - **GitHub Releases 更新**：客户端连接 `bhnj06442-collab/cloud-translate` 的 GitHub Releases API，自动读取最新版本，下载 `CloudTranslate-Setup-x.y.z.exe` 并启动安装程序
-- **通讯应用打开**：安装完成后点击“打开”会通过主进程 IPC 请求打开 WhatsApp Web、Telegram Web 或 Signal 官方下载页；应用中心的安装本身仍为本地模拟
+- **通讯应用打开**：安装完成后点击“打开”会通过主进程 IPC 在云端翻译窗口内嵌 WhatsApp Web、Telegram Web 或 Signal 官方页面，不再跳转系统浏览器；应用中心的安装本身仍为本地模拟
 - **主题系统**：赛博深色 / 冰川浅色 / 跟随系统，5 种霓虹主题色，背景网格与动效开关，偏好本地持久化
 - **安全隔离**：开启 `contextIsolation`，渲染进程只能通过 `preload.js` 暴露的白名单接口调用系统能力
 
@@ -59,8 +59,8 @@ npm run dist:win
 
 | 文件 | 说明 |
 | --- | --- |
-| `CloudTranslate-Setup-1.0.3.exe` | 安装包，安装到 `C:\Program Files\CloudTranslate`，创建桌面 / 开始菜单快捷方式，可从「应用和功能」卸载 |
-| `CloudTranslate-1.0.3-win64-portable.zip` | 免安装版，解压后双击 `CloudTranslate.exe` 直接运行 |
+| `CloudTranslate-Setup-1.0.4.exe` | 安装包，安装到 `C:\Program Files\CloudTranslate`，创建桌面 / 开始菜单快捷方式，可从「应用和功能」卸载 |
+| `CloudTranslate-1.0.4-win64-portable.zip` | 免安装版，解压后双击 `CloudTranslate.exe` 直接运行 |
 
 > 构建依赖：Node.js 18+、`makensis`（Linux 上 `apt install nsis`）、`unzip` / `zip`。GitHub Releases 更新需要联网；离线时应用仍可正常启动。
 

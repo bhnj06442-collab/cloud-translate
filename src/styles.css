@@ -1142,6 +1142,32 @@ input[type="range"]::-webkit-slider-thumb {
   white-space: pre;
 }
 
+/* ---------------------------- 应用内通讯窗口 ---------------------------- */
+.embedded-app-panel {
+  position: fixed;
+  inset: var(--titlebar-h) 0 0 var(--sidebar-w);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border-left: 1px solid var(--line-strong);
+  box-shadow: -18px 0 48px rgba(0, 0, 0, 0.36);
+}
+.embedded-toolbar {
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 14px;
+  background: var(--panel-solid);
+  border-bottom: 1px solid var(--line);
+}
+.embedded-title, .embedded-actions { display: flex; align-items: center; gap: 9px; }
+.embedded-title strong { font-size: 13px; }
+.embedded-title .mono-label { margin-left: 4px; }
+#embeddedAppView { display: flex; flex: 1; width: 100%; border: 0; background: #fff; }
+
 /* ---------------------------- 自动更新提示 ---------------------------- */
 .update-overlay {
   position: fixed;
