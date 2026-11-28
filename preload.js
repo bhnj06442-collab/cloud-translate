@@ -1,0 +1,27 @@
+'use strict';
+
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('hello', {
+  platform: process.platform,
+  versions: {
+    electron: process.versions.electron,
+    chrome: process.versions.chrome,
+    node: process.versions.node
+  },
+  minimize: () => ipcRenderer.send('win:minimize'),
+  toggleMaximize: () => ipcRenderer.send('win:toggle-maximize'),
+  close: () => ipcRenderer.send('win:close'),
+  isMaximized: () => ipcRenderer.invoke('win:is-maximized'),
+  onMaximizedChange: (cb) => {
+    const handler = (_e, value) => cb(value);
+    ipcRenderer.on('win:maximized-changed', handler);
+    return () => ipcRenderer.removeListener('win:maximized-changed', handler);
+  },
+  getInfo: () => ipcRenderer.invoke('app:info'),
+  setNativeTheme: (theme) => ipcRenderer.invoke('theme:set', theme),
+  openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
+  simulateOpen: (appId) => ipcRenderer.invoke('app:simulate-open', appId),
+  launchCommunication: (appId) => ipcRenderer.invoke('app:launch-communication', appId),
+  applyUpdate: (version) => ipcRenderer.invoke('app:apply-update', version)
+});

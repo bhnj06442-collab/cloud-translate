@@ -1,0 +1,21 @@
+{
+  "name": "cloudtranslate",
+  "productName": "云端翻译",
+  "version": "1.0.3",
+  "description": "云端翻译 - 赛博科技蓝风格的多语言翻译工作台",
+  "main": "main.js",
+  "author": {
+    "name": "Cloud Translate Studio",
+    "email": "hello@cloudtranslate.app"
+  },
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "node build/build-win.js"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "resedit": "^2.0.3"
+  }
+}

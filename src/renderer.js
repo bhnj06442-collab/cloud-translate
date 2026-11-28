@@ -1,0 +1,574 @@
+'use strict';
+
+/* ============================================================
+   云端翻译 · 渲染进程
+   ============================================================ */
+
+const api = window.hello || {};
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+const STORE_KEY = 'cloudtranslate.settings.v1';
+const UPDATE_STORE_KEY = 'cloudtranslate.update.version';
+const UPDATE_BASELINE_VERSION = '1.0.0';
+
+const DEFAULT_SETTINGS = {
+  theme: 'dark',       // light | dark | system
+  accent: 'cyber',
+  motion: true,
+  grid: true,
+  autoUpdate: true
+};
+
+const PAGE_TITLES = {
+  home: '概览',
+  appcenter: '应用中心',
+  components: '组件',
+  settings: '设置',
+  about: '关于'
+};
+
+const THEME_LABELS = { dark: '赛博深色', light: '冰川浅色' };
+
+let settings = loadSettings();
+const startedAt = Date.now();
+
+/* ---------------------------- 设置存取 ---------------------------- */
+
+function loadSettings() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (!raw) return { ...DEFAULT_SETTINGS };
+    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+function saveSettings() {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(settings));
+  } catch {
+    /* 忽略存储异常 */
+  }
+}
+
+/* ---------------------------- 主题 ---------------------------- */
+
+function resolvedTheme() {
+  if (settings.theme === 'system') {
+    return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  }
+  return settings.theme;
+}
+
+function applyTheme() {
+  const theme = resolvedTheme();
+  const root = document.documentElement;
+  root.dataset.theme = theme;
+  root.dataset.accent = settings.accent;
+  root.dataset.motion = settings.motion ? 'on' : 'off';
+  root.dataset.grid = settings.grid ? 'on' : 'off';
+  if (api.platform) root.dataset.platform = api.platform;
+
+  const label = THEME_LABELS[theme];
+  $('#themeLabel').textContent = label;
+  $('#statTheme').textContent = label;
+  $('[data-theme-icon="dark"]').hidden = theme === 'light';
+  $('[data-theme-icon="light"]').hidden = theme !== 'light';
+
+  $$('#themeSegment button').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.themeValue === settings.theme);
+  });
+  $$('#swatches button').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.accent === settings.accent);
+  });
+  $('#gridSwitch').classList.toggle('is-on', settings.grid);
+  $('#gridSwitch').setAttribute('aria-checked', String(settings.grid));
+  $('#motionSwitch').classList.toggle('is-on', settings.motion);
+  $('#motionSwitch').setAttribute('aria-checked', String(settings.motion));
+  $('#autoUpdateSwitch').classList.toggle('is-on', settings.autoUpdate);
+  $('#autoUpdateSwitch').setAttribute('aria-checked', String(settings.autoUpdate));
+
+  if (api.setNativeTheme) {
+    Promise.resolve(api.setNativeTheme(settings.theme)).catch(() => {});
+  }
+}
+
+window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
+  if (settings.theme === 'system') applyTheme();
+});
+
+/* ---------------------------- 路由 ---------------------------- */
+
+function goTo(page) {
+  if (!PAGE_TITLES[page]) return;
+  $$('.page').forEach((el) => el.classList.toggle('is-active', el.id === `page-${page}`));
+  $$('.nav-item').forEach((el) => el.classList.toggle('is-active', el.dataset.page === page));
+  $('#pageTitle').textContent = PAGE_TITLES[page];
+  $('#content').scrollTop = 0;
+}
+
+/* ---------------------------- 时钟 ---------------------------- */
+
+const WEEKDAYS = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+
+function greetingByHour(hour) {
+  if (hour < 5) return '夜深了';
+  if (hour < 9) return '早上好';
+  if (hour < 12) return '上午好';
+  if (hour < 14) return '中午好';
+  if (hour < 18) return '下午好';
+  return '晚上好';
+}
+
+function tickClock() {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  $('#clockTime').textContent = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+  $('#clockDate').textContent =
+    `${now.getFullYear()}.${pad(now.getMonth() + 1)}.${pad(now.getDate())} · ${WEEKDAYS[now.getDay()]}`;
+  $('#greetingText').textContent = greetingByHour(now.getHours());
+
+  const sec = Math.floor((Date.now() - startedAt) / 1000);
+  const mins = Math.floor(sec / 60);
+  const hours = Math.floor(mins / 60);
+  $('#statUptime').textContent = hours > 0
+    ? `${hours}h ${mins % 60}m`
+    : mins > 0 ? `${mins}m ${sec % 60}s` : `${sec}s`;
+}
+
+/* ---------------------------- Toast ---------------------------- */
+
+function toast(message, type = '') {
+  const el = document.createElement('div');
+  el.className = `toast ${type}`.trim();
+  el.textContent = message;
+  $('#toastWrap').appendChild(el);
+  setTimeout(() => {
+    el.classList.add('is-out');
+    setTimeout(() => el.remove(), 220);
+  }, 2400);
+}
+
+/* ---------------------------- 翻译演示 ---------------------------- */
+
+const LANG_NAMES = { auto: '自动检测', zh: '中文', en: 'English', ja: '日本語', ko: '한국어', fr: 'Français' };
+
+// 演示用固定译文；接入真实引擎后替换 translate() 即可
+const DEMO_RESULT = {
+  en: 'Hello, world! Nice to meet you.',
+  zh: '你好，世界！很高兴见到你。',
+  ja: 'こんにちは、世界！はじめまして。',
+  ko: '안녕하세요, 세상! 만나서 반갑습니다.',
+  fr: 'Bonjour le monde ! Ravi de vous rencontrer.'
+};
+
+function updateCharCount() {
+  const len = $('#sourceText').value.length;
+  $('#charCount').textContent = `${len} / 2000`;
+}
+
+function translate() {
+  const text = $('#sourceText').value.trim();
+  if (!text) {
+    toast('请先输入需要翻译的内容', 'warn');
+    return;
+  }
+  const target = $('#targetLang').value;
+  const output = $('#outputText');
+  output.textContent = '正在翻译…';
+  output.classList.remove('has-result');
+
+  setTimeout(() => {
+    output.textContent = DEMO_RESULT[target] || DEMO_RESULT.en;
+    output.classList.add('has-result');
+    toast(`已翻译为${LANG_NAMES[target]}（演示结果）`, 'success');
+  }, 420);
+}
+
+function swapLanguages() {
+  const source = $('#sourceLang');
+  const target = $('#targetLang');
+  const srcVal = source.value === 'auto' ? 'zh' : source.value;
+  source.value = target.value;
+  target.value = srcVal;
+  toast('已交换源语言与目标语言');
+}
+
+async function copyResult() {
+  const text = $('#outputText').textContent.trim();
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('译文已复制到剪贴板', 'success');
+  } catch {
+    toast('复制失败，请手动选择文本', 'warn');
+  }
+}
+
+/* ---------------------------- 应用中心 ---------------------------- */
+
+// 默认开启：打开通讯应用时只走模拟 IPC，不启动真实第三方程序。
+const SIMULATION_MODE = true;
+
+const GLYPHS = {
+  engine: '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2.6v3M12 18.4v3M2.6 12h3M18.4 12h3M5 5l2 2M19 19l-2-2M19 5l-2 2M5 19l2-2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  doc: '<svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M14 3v4h4M9 12h6M9 16h6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  voice: '<svg viewBox="0 0 24 24"><path d="M12 3.5a2.6 2.6 0 0 1 2.6 2.6v5.4a2.6 2.6 0 0 1-5.2 0V6.1A2.6 2.6 0 0 1 12 3.5Z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M6.5 11.5a5.5 5.5 0 0 0 11 0M12 17v3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  book: '<svg viewBox="0 0 24 24"><path d="M4 5.5A2 2 0 0 1 6 3.5h5v17H6a2 2 0 0 0-2 2z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M20 5.5a2 2 0 0 0-2-2h-5v17h5a2 2 0 0 1 2 2z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>',
+  scan: '<svg viewBox="0 0 24 24"><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M7 12h10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
+  globe: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" stroke-width="1.6"/><ellipse cx="12" cy="12" rx="3.6" ry="8.4" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M3.8 12h16.4M5.4 8h13.2M5.4 16h13.2" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>',
+  code: '<svg viewBox="0 0 24 24"><path d="m8.5 8-4 4 4 4M15.5 8l4 4-4 4M13.5 5l-3 14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  film: '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 5v14M16 5v14M3.5 12h17" fill="none" stroke="currentColor" stroke-width="1.2" opacity="0.8"/></svg>',
+  whatsapp: '<svg viewBox="0 0 24 24"><path d="M20.4 11.4a8.4 8.4 0 0 1-12.3 7.4L4 20l1.2-3.9a8.4 8.4 0 1 1 15.2-4.7Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M8.5 8.6c.2-.4.4-.4.7-.4h.5c.2 0 .4.1.5.4l.6 1.4c.1.2.1.4-.1.6l-.5.6c.5 1 1.3 1.7 2.4 2.2l.6-.6c.2-.2.4-.2.6-.1l1.4.7c.2.1.3.3.2.6-.2.7-.7 1.1-1.3 1.2-2.8.1-5.9-2.9-6.2-5.8-.1-.3.2-.6.6-.8Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  signal: '<svg viewBox="0 0 24 24"><path d="M12 3.4a8.6 8.6 0 0 0-6.8 13.9L4 20.5l3.8-1.2A8.6 8.6 0 1 0 12 3.4Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M8.5 12h.1M12 12h.1M15.5 12h.1" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  telegram: '<svg viewBox="0 0 24 24"><path d="m21 4-3.1 16.2c-.2 1.1-.8 1.3-1.6.8l-4.6-3.4-2.2 2.1c-.2.2-.4.4-.8.4l.3-4.7 8.5-7.7c.4-.4-.1-.6-.6-.2L6.4 14.2l-4.5-1.4c-1-.3-1-1 .2-1.5L19.7 4c.8-.3 1.5.2 1.3 1.4Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>'
+};
+
+const APPS = [
+  {
+    id: 'whatsapp', name: 'WhatsApp', version: 'v2.26', category: 'communication',
+    desc: '连接 WhatsApp 桌面端，集中处理消息、文件与跨语言沟通。',
+    tags: ['通讯', '消息'], rating: 4.8, size: '118 MB', glyph: 'whatsapp', status: 'install'
+  },
+  {
+    id: 'signal', name: 'Signal', version: 'v7.4', category: 'communication',
+    desc: '以隐私为先的安全通讯工具，支持端到端加密消息与通话。',
+    tags: ['隐私', '安全'], rating: 4.8, size: '96 MB', glyph: 'signal', status: 'install'
+  },
+  {
+    id: 'telegram', name: 'Telegram', version: 'v5.10', category: 'communication',
+    desc: '快速连接 Telegram，管理频道、群组与多设备消息内容。',
+    tags: ['频道', '群组'], rating: 4.7, size: '104 MB', glyph: 'telegram', status: 'install'
+  }
+];
+
+const STATUS_TEXT = { installed: '已安装', install: '安装', update: '更新' };
+let appFilter = 'all';
+let appQuery = '';
+const installTimers = new Map();
+
+function appCardHtml(app) {
+  const tagHtml = app.tags.map((t) => `<span class="tag tag-muted">${t}</span>`).join('');
+  const statusTag = app.status === 'installed'
+    ? '<span class="tag tag-success">已安装</span>'
+    : app.status === 'update'
+      ? '<span class="tag tag-warn">可更新</span>'
+      : '';
+  return `
+    <article class="app-card" data-id="${app.id}">
+      <div class="app-card-top">
+        <div class="app-icon">${GLYPHS[app.glyph] || GLYPHS.engine}</div>
+        <div class="app-title">
+          <strong>${app.name}</strong>
+          <span class="mono-label">${app.version} · ${app.category.toUpperCase()}</span>
+        </div>
+        ${statusTag}
+      </div>
+      <p class="app-desc">${app.desc}</p>
+      <div class="app-tags">${tagHtml}</div>
+      <div class="app-foot">
+        <span class="app-stat">★ ${app.rating} · ${app.size}</span>
+        <button class="btn btn-sm ${app.status === 'installed' ? 'btn-secondary' : 'btn-primary'}" data-action="${app.status}">
+          ${app.status === 'installed' ? '打开' : STATUS_TEXT[app.status]}
+        </button>
+      </div>
+    </article>`;
+}
+
+function renderApps() {
+  const q = appQuery.trim().toLowerCase();
+  const list = APPS.filter((app) => {
+    const matchFilter = appFilter === 'all' || app.category === appFilter;
+    const matchQuery = !q || app.name.toLowerCase().includes(q)
+      || app.desc.toLowerCase().includes(q)
+      || app.tags.some((t) => t.toLowerCase().includes(q));
+    return matchFilter && matchQuery;
+  });
+
+  $('#appGrid').innerHTML = list.map(appCardHtml).join('');
+  $('#appEmpty').hidden = list.length > 0;
+  updateInstalledCount();
+}
+
+function updateInstalledCount() {
+  const count = APPS.filter((a) => a.status === 'installed').length;
+  $('#installedCount').textContent = `已安装 ${count} / ${APPS.length}`;
+}
+
+function setAppStatus(app, status) {
+  app.status = status;
+  renderApps();
+}
+
+function simulateInstall(app, card) {
+  if (installTimers.has(app.id)) return;
+  card.classList.add('is-installing');
+  const btn = card.querySelector('button[data-action]');
+  const label = app.status === 'update' ? '更新中' : '安装中';
+  let pct = 0;
+  btn.textContent = `${label} 0%`;
+
+  const timer = setInterval(() => {
+    pct = Math.min(100, pct + 12 + Math.round(Math.random() * 10));
+    btn.textContent = `${label} ${pct}%`;
+    if (pct >= 100) {
+      clearInterval(timer);
+      installTimers.delete(app.id);
+      setAppStatus(app, 'installed');
+      toast(`${app.name} ${label === '更新中' ? '已更新' : '已安装'}`, 'success');
+    }
+  }, 110);
+  installTimers.set(app.id, timer);
+}
+
+function bindAppCenter() {
+  $('#appFilters').addEventListener('click', (e) => {
+    const chip = e.target.closest('.chip');
+    if (!chip) return;
+    appFilter = chip.dataset.filter;
+    $$('#appFilters .chip').forEach((c) => c.classList.toggle('is-active', c === chip));
+    renderApps();
+  });
+
+  $('#appSearch').addEventListener('input', (e) => {
+    appQuery = e.target.value;
+    renderApps();
+  });
+
+  $('#appGrid').addEventListener('click', async (e) => {
+    const btn = e.target.closest('button[data-action]');
+    if (!btn) return;
+    const card = btn.closest('.app-card');
+    const app = APPS.find((a) => a.id === card.dataset.id);
+    if (!app) return;
+
+    if (app.status === 'installed') {
+      if (SIMULATION_MODE && api.simulateOpen) {
+        try {
+          const result = await api.simulateOpen(app.id);
+          if (result?.ok) {
+            const launched = await api.launchCommunication?.(app.id);
+            if (launched?.ok) {
+              toast(`已打开 ${app.name} Web · IPC 已响应`, 'success');
+            } else {
+              toast(`模拟启动 ${app.name} 成功，但外部页面未打开`, 'warn');
+            }
+          } else {
+            toast(`${app.name} 模拟启动未通过`, 'warn');
+          }
+        } catch {
+          toast(`${app.name} 模拟启动 IPC 失败`, 'warn');
+        }
+      } else {
+        toast(`正在启动 ${app.name}（示例）`);
+      }
+      return;
+    }
+    simulateInstall(app, card);
+  });
+
+}
+
+/* ---------------------------- 窗口控制 ---------------------------- */
+
+function bindWindowControls() {
+  $('#btnMinimize')?.addEventListener('click', () => api.minimize?.());
+  $('#btnMaximize')?.addEventListener('click', () => api.toggleMaximize?.());
+  $('#btnClose')?.addEventListener('click', () => api.close?.());
+
+  $('#titlebarDrag')?.addEventListener('dblclick', () => api.toggleMaximize?.());
+
+  api.onMaximizedChange?.((isMax) => {
+    $('.icon-max').hidden = isMax;
+    $('.icon-restore').hidden = !isMax;
+  });
+}
+
+/* ---------------------------- 版本信息 ---------------------------- */
+
+async function fillAppInfo() {
+  let info = {};
+  try {
+    info = (await api.getInfo?.()) || {};
+  } catch {
+    info = {};
+  }
+  const version = info.version || '1.0.1';
+  const platformMap = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' };
+  const platformText = `${platformMap[info.platform] || '未知系统'} · ${info.arch || '—'}`;
+
+  $('#statVersion').textContent = `v${version}`;
+  $('#sideVersion').textContent = `v${version}`;
+  $('#kvAppVersion').textContent = `v${version}`;
+  $('#kvElectron').textContent = info.electron || api.versions?.electron || '—';
+  $('#kvChrome').textContent = info.chrome || api.versions?.chrome || '—';
+  $('#kvNode').textContent = info.node || api.versions?.node || '—';
+  $('#kvLocale').textContent = info.locale || '—';
+  $('#envPlatform').textContent = platformText;
+
+  $('#aboutAppVersion').textContent = `v${version}`;
+  $('#aboutVersionTag').textContent = `v${version}`;
+  $('#aboutElectron').textContent = info.electron || api.versions?.electron || '—';
+  $('#aboutChrome').textContent = info.chrome || api.versions?.chrome || '—';
+  $('#aboutNode').textContent = info.node || api.versions?.node || '—';
+  $('#aboutPlatform').textContent = platformText;
+  $('#aboutLocale').textContent = info.locale || '—';
+  return info;
+}
+
+function compareVersions(a, b) {
+  const left = String(a || '0').split('.').map(Number);
+  const right = String(b || '0').split('.').map(Number);
+  for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
+    const diff = (left[i] || 0) - (right[i] || 0);
+    if (diff) return diff;
+  }
+  return 0;
+}
+
+function checkForUpdate(info) {
+  const current = info.version || '1.0.1';
+  if (!settings.autoUpdate) return;
+  let lastSeen = UPDATE_BASELINE_VERSION;
+  try { lastSeen = localStorage.getItem(UPDATE_STORE_KEY) || UPDATE_BASELINE_VERSION; } catch { /* 忽略存储异常 */ }
+  if (compareVersions(current, lastSeen) <= 0) return;
+
+  $('#updateCurrentVersion').textContent = `v${lastSeen}`;
+  $('#updateNextVersion').textContent = `v${current}`;
+  $('#updateOverlay').hidden = false;
+  $('#btnUpdateLater').onclick = () => { $('#updateOverlay').hidden = true; };
+  $('#btnApplyUpdate').onclick = async () => {
+    const btn = $('#btnApplyUpdate');
+    btn.disabled = true;
+    btn.textContent = '更新中…';
+    const result = await api.applyUpdate?.(current).catch?.(() => null);
+    if (result?.ok || !api.applyUpdate) {
+      try { localStorage.setItem(UPDATE_STORE_KEY, current); } catch { /* 忽略存储异常 */ }
+      $('#updateOverlay').hidden = true;
+      toast(`已更新到 v${current}`, 'success');
+      setTimeout(() => window.location.reload(), 650);
+    } else {
+      btn.disabled = false;
+      btn.textContent = '立即更新';
+      toast('更新 IPC 未响应，请稍后重试', 'warn');
+    }
+  };
+}
+
+/* ---------------------------- 事件绑定 ---------------------------- */
+
+function bindEvents() {
+  $('#nav').addEventListener('click', (e) => {
+    const item = e.target.closest('.nav-item');
+    if (item) goTo(item.dataset.page);
+  });
+
+  $('#themeToggle').addEventListener('click', () => {
+    settings.theme = resolvedTheme() === 'dark' ? 'light' : 'dark';
+    saveSettings();
+    applyTheme();
+    toast(`已切换为${THEME_LABELS[settings.theme]}`);
+  });
+
+  $('#themeSegment').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-theme-value]');
+    if (!btn) return;
+    settings.theme = btn.dataset.themeValue;
+    saveSettings();
+    applyTheme();
+  });
+
+  $('#swatches').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-accent]');
+    if (!btn) return;
+    settings.accent = btn.dataset.accent;
+    saveSettings();
+    applyTheme();
+    toast('霓虹主题色已更新');
+  });
+
+  $('#gridSwitch').addEventListener('click', () => {
+    settings.grid = !settings.grid;
+    saveSettings();
+    applyTheme();
+  });
+
+  $('#motionSwitch').addEventListener('click', () => {
+    settings.motion = !settings.motion;
+    saveSettings();
+    applyTheme();
+  });
+
+  $('#autoUpdateSwitch').addEventListener('click', () => {
+    settings.autoUpdate = !settings.autoUpdate;
+    saveSettings();
+    applyTheme();
+    toast(settings.autoUpdate ? '自动检查更新已开启' : '自动检查更新已关闭', settings.autoUpdate ? 'success' : 'warn');
+  });
+
+  $('#btnReset').addEventListener('click', () => {
+    settings = { ...DEFAULT_SETTINGS };
+    saveSettings();
+    applyTheme();
+    appFilter = 'all';
+    appQuery = '';
+    $('#appSearch').value = '';
+    $$('#appFilters .chip').forEach((c) => c.classList.toggle('is-active', c.dataset.filter === 'all'));
+    renderApps();
+    toast('已恢复默认设置', 'success');
+  });
+
+  // 翻译
+  $('#btnTranslate').addEventListener('click', translate);
+  $('#btnSwap').addEventListener('click', swapLanguages);
+  $('#btnCopy').addEventListener('click', copyResult);
+  $('#sourceText').addEventListener('input', updateCharCount);
+  $('#sourceText').addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') translate();
+  });
+
+  $('#btnGoTranslate').addEventListener('click', () => {
+    $('#translateCard').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    $('#sourceText').focus();
+  });
+  $('#btnGoAppCenter').addEventListener('click', () => goTo('appcenter'));
+
+  // 组件页示例开关
+  $$('.switch:not(:disabled)').forEach((sw) => {
+    if (sw.id === 'motionSwitch' || sw.id === 'gridSwitch') return;
+    sw.addEventListener('click', () => {
+      const on = !sw.classList.contains('is-on');
+      sw.classList.toggle('is-on', on);
+      sw.setAttribute('aria-checked', String(on));
+    });
+  });
+
+  // 关于页
+  $('#btnCheckUpdate').addEventListener('click', async () => {
+    const info = (await api.getInfo?.().catch?.(() => null)) || {};
+    toast(`当前版本 v${info.version || '1.0.1'}，更新检查已完成`, 'success');
+  });
+  $('#btnOpenDocs').addEventListener('click', () => {
+    goTo('components');
+    toast('已跳转到组件示例');
+  });
+}
+
+/* ---------------------------- 启动 ---------------------------- */
+
+function init() {
+  applyTheme();
+  bindWindowControls();
+  bindEvents();
+  bindAppCenter();
+  renderApps();
+  fillAppInfo().then(checkForUpdate);
+  updateCharCount();
+  tickClock();
+  setInterval(tickClock, 1000);
+  goTo('home');
+}
+
+document.addEventListener('DOMContentLoaded', init);
