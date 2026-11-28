@@ -14,6 +14,14 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.27': {
+    summary: '加入翻译缓存、离线回退、WebView 崩溃恢复和远程页面安全加固。',
+    items: [
+      '最近 500 条翻译结果保存在本地，断网时优先返回已有缓存。',
+      '单个 WebView 渲染进程异常退出时自动恢复，不影响主翻译器和其他标签。',
+      '远程 WebView 仅允许白名单 HTTPS 域名，并强制关闭 Node.js 能力和页面权限。'
+    ]
+  },
   '1.0.25': {
     summary: '新增自适应性能保护，系统内存紧张时自动降低后台 WebView 并发。',
     items: [
@@ -354,6 +362,8 @@ function toast(message, type = '') {
 /* ---------------------------- 翻译演示 ---------------------------- */
 
 const LANG_NAMES = { auto: '自动检测', zh: '中文', en: 'English', ja: '日本語', ko: '한국어', fr: 'Français' };
+const TRANSLATION_CACHE_KEY = 'cloudtranslate.translation-cache.v1';
+const TRANSLATION_CACHE_LIMIT = 500;
 
 // 演示用固定译文；接入真实引擎后替换 translate() 即可
 const DEMO_RESULT = {
@@ -365,6 +375,28 @@ const DEMO_RESULT = {
 };
 let translationRequestId = 0;
 let embeddedTranslationRequestId = 0;
+
+function loadTranslationCache() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TRANSLATION_CACHE_KEY) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch { return {}; }
+}
+function saveTranslationCache(cache) {
+  try { localStorage.setItem(TRANSLATION_CACHE_KEY, JSON.stringify(cache)); } catch { /* 缓存空间不足时不影响翻译 */ }
+}
+function translationCacheKey(text, source, target) {
+  return `${source}\u0000${target}\u0000${text}`;
+}
+function readCachedTranslation(text, source, target) {
+  return loadTranslationCache()[translationCacheKey(text, source, target)]?.result || '';
+}
+function writeCachedTranslation(text, source, target, result) {
+  const cache = loadTranslationCache();
+  cache[translationCacheKey(text, source, target)] = { result, updatedAt: Date.now() };
+  const entries = Object.entries(cache).sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0)).slice(0, TRANSLATION_CACHE_LIMIT);
+  saveTranslationCache(Object.fromEntries(entries));
+}
 
 function updateCharCount() {
   const len = $('#sourceText').value.length;
@@ -378,6 +410,7 @@ function translate() {
     return;
   }
   const target = $('#targetLang').value;
+  const source = $('#sourceLang').value;
   const output = $('#outputText');
   const requestId = ++translationRequestId;
   const sourceSnapshot = text;
@@ -385,9 +418,25 @@ function translate() {
   output.textContent = '正在翻译…';
   output.classList.remove('has-result');
 
+  const cached = readCachedTranslation(sourceSnapshot, source, target);
+  if (cached) {
+    output.textContent = cached;
+    output.classList.add('has-result');
+    toast(navigator.onLine === false ? '已使用离线缓存译文' : '已使用本地缓存译文', 'success');
+    return;
+  }
+  if (navigator.onLine === false) {
+    output.textContent = '当前处于离线状态，暂无该内容的缓存译文。';
+    output.classList.add('has-result');
+    toast('当前离线，未找到可用缓存', 'warn');
+    return;
+  }
+
   setTimeout(() => {
     if (requestId !== translationRequestId) return;
-    output.textContent = DEMO_RESULT[targetSnapshot] || DEMO_RESULT.en;
+    const result = DEMO_RESULT[targetSnapshot] || DEMO_RESULT.en;
+    writeCachedTranslation(sourceSnapshot, source, targetSnapshot, result);
+    output.textContent = result;
     output.classList.add('has-result');
     if (sourceSnapshot === $('#sourceText').value.trim()) toast(`已翻译为${LANG_NAMES[targetSnapshot]}（演示结果）`, 'success');
   }, 420);
@@ -586,6 +635,22 @@ function bindEmbeddedNetworkEvents(tab, view) {
     } else {
       setTabNetworkState(tab.id, 'error');
     }
+  });
+  view.addEventListener('render-process-gone', (event) => {
+    clearReconnect(tab.id);
+    if (embeddedViews.get(tab.id) === view) {
+      embeddedViews.delete(tab.id);
+      view.remove();
+    }
+    tab.suspended = true;
+    setTabNetworkState(tab.id, 'retrying');
+    if (activeEmbeddedTab === tab.id) {
+      setTimeout(() => {
+        if (embeddedTabs.has(tab.id) && !embeddedViews.has(tab.id)) activateEmbeddedTab(tab.id);
+      }, 1000);
+    }
+    toast(`${tab.customName || tab.name} 页面进程已恢复`, 'warn');
+    if (event?.reason === 'crashed') toast('应用页面异常退出，正在重新加载', 'warn');
   });
 }
 

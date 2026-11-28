@@ -21,6 +21,15 @@ let minimizeToTray = false;
 let isQuitting = false;
 let isInstallingUpdate = false;
 
+function isAllowedEmbeddedUrl(value) {
+  try {
+    const url = new URL(String(value || ''));
+    return url.protocol === 'https:' && /^(web\.whatsapp\.com|web\.telegram\.org|signal\.org)$/i.test(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
 // Windows 任务栏分组与图标依赖 AppUserModelID
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.cloudtranslate.app');
@@ -62,6 +71,19 @@ function createWindow() {
 
   mainWindow.loadFile(path.join(__dirname, 'src', 'index.html'));
 
+  // WebView 是不可信远程内容：仅允许白名单 HTTPS 域名，并强制关闭 Node 能力。
+  mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+    if (!isAllowedEmbeddedUrl(params?.src)) {
+      event.preventDefault();
+      return;
+    }
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.webSecurity = true;
+  });
+  mainWindow.webContents.session.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
+
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
   });
@@ -96,9 +118,8 @@ app.whenReady().then(() => {
   if (!isMac) Menu.setApplicationMenu(null);
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() !== 'webview') return;
-    const allowed = (url) => /^https:\/\/(web\.whatsapp\.com|web\.telegram\.org|signal\.org)(\/|$)/i.test(url);
     contents.on('will-navigate', (event, url) => {
-      if (!allowed(url)) { event.preventDefault(); shell.openExternal(url); }
+      if (!isAllowedEmbeddedUrl(url)) { event.preventDefault(); shell.openExternal(url); }
     });
     contents.setWindowOpenHandler(({ url }) => {
       if (/^https?:/i.test(url)) shell.openExternal(url);
