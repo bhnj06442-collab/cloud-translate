@@ -29,20 +29,25 @@ const rmrf = (p) => fs.rmSync(p, { recursive: true, force: true });
 
 function download(url, dest) {
   return new Promise((resolve, reject) => {
-    const file = fs.createWriteStream(dest);
-    const get = (u) => {
+    const partial = `${dest}.part`;
+    try { fs.rmSync(partial, { force: true }); } catch { /* ignore */ }
+    const get = (u, redirects = 0) => {
+      if (redirects > 5) return reject(new Error('下载重定向次数过多'));
       https.get(u, { headers: { 'User-Agent': 'helloworld-build' } }, (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           res.resume();
-          return get(res.headers.location);
+          return get(new URL(res.headers.location, u).toString(), redirects + 1);
         }
         if (res.statusCode !== 200) {
           res.resume();
+          try { fs.rmSync(partial, { force: true }); } catch { /* ignore */ }
           return reject(new Error(`下载失败 ${res.statusCode}: ${u}`));
         }
+        const file = fs.createWriteStream(partial);
         res.pipe(file);
-        file.on('finish', () => file.close(resolve));
-      }).on('error', reject);
+        file.on('finish', () => file.close(() => { fs.renameSync(partial, dest); resolve(); }));
+        file.on('error', (error) => { try { fs.rmSync(partial, { force: true }); } catch { /* ignore */ } reject(error); });
+      }).on('error', (error) => { try { fs.rmSync(partial, { force: true }); } catch { /* ignore */ } reject(error); });
     };
     get(url);
   });
@@ -147,7 +152,12 @@ function sha256(file) {
   // 1. Electron Windows 运行时
   const zipName = `electron-v${electronVersion}-win32-x64.zip`;
   const zipPath = path.join(CACHE, zipName);
-  if (!fs.existsSync(zipPath)) {
+  let cacheValid = fs.existsSync(zipPath);
+  if (cacheValid) {
+    try { execFileSync('unzip', ['-tq', zipPath], { stdio: 'ignore' }); }
+    catch { cacheValid = false; rmrf(zipPath); }
+  }
+  if (!cacheValid) {
     const url = `https://github.com/electron/electron/releases/download/v${electronVersion}/${zipName}`;
     log('下载 Electron 运行时', url);
     await download(url, zipPath);

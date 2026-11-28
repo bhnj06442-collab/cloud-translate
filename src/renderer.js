@@ -14,6 +14,15 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.19': {
+    summary: '本次版本集中修复状态、更新、安全和通讯工作区问题。',
+    items: [
+      '应用中心安装状态持久化，翻译请求和更新下载状态按请求/版本隔离。',
+      '通讯应用使用独立 WebView 标签，支持更可靠的切换、关闭和刷新。',
+      '更新安装退出流程、下载完整性校验、临时文件和网络超时机制已优化。',
+      '收紧远程 WebView 导航、弹窗和更新资产来源，增加窄窗口布局支持。'
+    ]
+  },
   '1.0.18': {
     summary: '更新提示和安装流程已进一步优化。',
     items: [
@@ -154,6 +163,8 @@ const startedAt = Date.now();
 let currentAppInfo = null;
 let updateCheckInFlight = false;
 let promptedUpdateVersion = '';
+const updateStates = new Map();
+let activeUpdateVersion = '';
 const UPDATE_CHECK_INTERVAL_MS = 60 * 1000;
 
 /* ---------------------------- 设置存取 ---------------------------- */
@@ -225,6 +236,9 @@ function applyTheme() {
   if (api.setNativeTheme) {
     Promise.resolve(api.setNativeTheme(settings.theme)).catch(() => {});
   }
+}
+
+function syncNativeSettings() {
   if (api.setMinimizeToTray) {
     Promise.resolve(api.setMinimizeToTray(settings.minimizeToTray)).catch(() => {});
   }
@@ -301,6 +315,8 @@ const DEMO_RESULT = {
   ko: '안녕하세요, 세상! 만나서 반갑습니다.',
   fr: 'Bonjour le monde ! Ravi de vous rencontrer.'
 };
+let translationRequestId = 0;
+let embeddedTranslationRequestId = 0;
 
 function updateCharCount() {
   const len = $('#sourceText').value.length;
@@ -315,13 +331,17 @@ function translate() {
   }
   const target = $('#targetLang').value;
   const output = $('#outputText');
+  const requestId = ++translationRequestId;
+  const sourceSnapshot = text;
+  const targetSnapshot = target;
   output.textContent = '正在翻译…';
   output.classList.remove('has-result');
 
   setTimeout(() => {
-    output.textContent = DEMO_RESULT[target] || DEMO_RESULT.en;
+    if (requestId !== translationRequestId) return;
+    output.textContent = DEMO_RESULT[targetSnapshot] || DEMO_RESULT.en;
     output.classList.add('has-result');
-    toast(`已翻译为${LANG_NAMES[target]}（演示结果）`, 'success');
+    if (sourceSnapshot === $('#sourceText').value.trim()) toast(`已翻译为${LANG_NAMES[targetSnapshot]}（演示结果）`, 'success');
   }, 420);
 }
 
@@ -382,12 +402,30 @@ const APPS = [
   }
 ];
 
-const STATUS_TEXT = { installed: '已安装', install: '安装', update: '更新' };
+const APP_STORE_KEY = 'cloudtranslate.apps.v1';
+const STATUS_TEXT = { installed: '已安装', install: '安装', update: '更新', installing: '安装中' };
 let appFilter = 'all';
 let appQuery = '';
 const installTimers = new Map();
+const openingApps = new Set();
 const embeddedTabs = new Map();
+const embeddedViews = new Map();
 let activeEmbeddedTab = null;
+
+function loadAppStatuses() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(APP_STORE_KEY) || '{}');
+    APPS.forEach((app) => {
+      if (saved[app.id] === 'installed' || saved[app.id] === 'update') app.status = saved[app.id];
+    });
+  } catch { /* 使用默认状态 */ }
+}
+
+function saveAppStatuses() {
+  try {
+    localStorage.setItem(APP_STORE_KEY, JSON.stringify(Object.fromEntries(APPS.map((app) => [app.id, app.status]))));
+  } catch { /* 忽略存储异常 */ }
+}
 
 function appCardHtml(app) {
   const tagHtml = app.tags.map((t) => `<span class="tag tag-muted">${t}</span>`).join('');
@@ -410,8 +448,8 @@ function appCardHtml(app) {
       <div class="app-tags">${tagHtml}</div>
       <div class="app-foot">
         <span class="app-stat">★ ${app.rating} · ${app.size}</span>
-        <button class="btn btn-sm ${app.status === 'installed' ? 'btn-secondary' : 'btn-primary'}" data-action="${app.status}">
-          ${app.status === 'installed' ? '打开' : STATUS_TEXT[app.status]}
+        <button class="btn btn-sm ${app.status === 'installed' ? 'btn-secondary' : 'btn-primary'}" data-action="${app.status}" ${app.status === 'installing' ? 'disabled' : ''}>
+          ${app.status === 'installed' ? '打开' : app.status === 'installing' ? `${STATUS_TEXT[app.status]} ${app.progress || 0}%` : STATUS_TEXT[app.status]}
         </button>
       </div>
     </article>`;
@@ -439,20 +477,23 @@ function updateInstalledCount() {
 
 function setAppStatus(app, status) {
   app.status = status;
+  if (status !== 'installing') app.progress = 0;
+  saveAppStatuses();
   renderApps();
 }
 
-function simulateInstall(app, card) {
+function simulateInstall(app) {
   if (installTimers.has(app.id)) return;
-  card.classList.add('is-installing');
-  const btn = card.querySelector('button[data-action]');
   const label = app.status === 'update' ? '更新中' : '安装中';
   let pct = 0;
-  btn.textContent = `${label} 0%`;
+  app.status = 'installing';
+  app.progress = 0;
+  renderApps();
 
   const timer = setInterval(() => {
     pct = Math.min(100, pct + 12 + Math.round(Math.random() * 10));
-    btn.textContent = `${label} ${pct}%`;
+    app.progress = pct;
+    renderApps();
     if (pct >= 100) {
       clearInterval(timer);
       installTimers.delete(app.id);
@@ -471,56 +512,88 @@ function renderEmbeddedTabs() {
     </button>`).join('');
 }
 
+function getActiveEmbeddedView() {
+  return activeEmbeddedTab ? embeddedViews.get(activeEmbeddedTab) : null;
+}
+
+function createEmbeddedView(tab) {
+  const view = document.createElement('webview');
+  view.id = `embeddedView-${tab.id}`;
+  view.setAttribute('partition', 'persist:cloudtranslate-web');
+  view.setAttribute('useragent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36');
+  view.setAttribute('src', tab.url);
+  view.addEventListener('did-fail-load', (event) => {
+    if (event.errorCode !== -3) toast(`${tab.name} 页面加载失败（${event.errorCode}），请点击“刷新”重试`, 'warn');
+  });
+  $('#embeddedViewHost').appendChild(view);
+  embeddedViews.set(tab.id, view);
+  return view;
+}
+
 function activateEmbeddedTab(id) {
   const panel = $('#embeddedAppPanel');
-  const view = $('#embeddedAppView');
   const tab = embeddedTabs.get(id);
   if (!tab) return;
   activeEmbeddedTab = id;
   panel.hidden = false;
-  // WhatsApp Web 会拒绝带 Electron 标识的用户代理，使用标准 Chrome UA 避免 4xx。
-  const chromeUserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
-  view.setAttribute('useragent', chromeUserAgent);
-  if (view.getAttribute('src') !== tab.url) view.setAttribute('src', tab.url);
+  if (!embeddedViews.has(id)) createEmbeddedView(tab);
+  embeddedViews.forEach((view, viewId) => { view.hidden = viewId !== id; });
   renderEmbeddedTabs();
 }
 
 function openEmbeddedApp(name, url) {
   const id = name.toLowerCase();
+  if (!/^https:\/\/(web\.whatsapp\.com|web\.telegram\.org|signal\.org)(\/|$)/i.test(url)) {
+    toast('通讯应用地址不受信任', 'warn');
+    return;
+  }
   if (!embeddedTabs.has(id)) embeddedTabs.set(id, { id, name, url });
   activateEmbeddedTab(id);
 }
 
 function closeEmbeddedApp() {
   const panel = $('#embeddedAppPanel');
-  const view = $('#embeddedAppView');
-  if (activeEmbeddedTab) embeddedTabs.delete(activeEmbeddedTab);
-  const next = Array.from(embeddedTabs.keys()).pop();
+  const closingId = activeEmbeddedTab;
+  const keys = Array.from(embeddedTabs.keys());
+  const closingIndex = keys.indexOf(closingId);
+  if (closingId) {
+    embeddedTabs.delete(closingId);
+    embeddedViews.get(closingId)?.remove();
+    embeddedViews.delete(closingId);
+  }
+  const remaining = Array.from(embeddedTabs.keys());
+  const next = remaining[Math.min(Math.max(closingIndex, 0), remaining.length - 1)];
   if (next) {
     activateEmbeddedTab(next);
   } else {
     activeEmbeddedTab = null;
     panel.hidden = true;
-    view.stop?.();
-    view.removeAttribute('src');
     renderEmbeddedTabs();
   }
 }
 
 function translateEmbeddedMessage() {
   const input = $('#embeddedSourceText').value.trim();
+  const source = $('#embeddedSourceLang').value;
   const target = $('#embeddedTargetLang').value;
   const output = $('#embeddedOutputText');
   if (!input) {
     toast('请先输入需要翻译的消息', 'warn');
     return;
   }
+  const requestId = ++embeddedTranslationRequestId;
+  const sourceSnapshot = input;
+  const sourceLangSnapshot = source;
+  const targetSnapshot = target;
   output.classList.remove('has-result');
   output.textContent = '正在翻译…';
   setTimeout(() => {
-    output.textContent = DEMO_RESULT[target] || input;
+    if (requestId !== embeddedTranslationRequestId) return;
+    output.textContent = DEMO_RESULT[targetSnapshot] || input;
     output.classList.add('has-result');
-    toast('消息翻译完成', 'success');
+    if (sourceSnapshot === $('#embeddedSourceText').value.trim()) {
+      toast(`消息翻译完成（${LANG_NAMES[sourceLangSnapshot]} → ${LANG_NAMES[targetSnapshot]}）`, 'success');
+    }
   }, 280);
 }
 
@@ -546,6 +619,9 @@ function bindAppCenter() {
     if (!app) return;
 
     if (app.status === 'installed') {
+      if (openingApps.has(app.id)) return;
+      openingApps.add(app.id);
+      btn.disabled = true;
       if (SIMULATION_MODE && api.simulateOpen) {
         try {
           const result = await api.simulateOpen(app.id);
@@ -566,13 +642,15 @@ function bindAppCenter() {
       } else {
         toast(`正在启动 ${app.name}（示例）`);
       }
+      openingApps.delete(app.id);
+      btn.disabled = false;
       return;
     }
-    simulateInstall(app, card);
+    simulateInstall(app);
   });
 
-  $('#embeddedBack').addEventListener('click', () => $('#embeddedAppView').goBack?.());
-  $('#embeddedReload').addEventListener('click', () => $('#embeddedAppView').reload?.());
+  $('#embeddedBack').addEventListener('click', () => getActiveEmbeddedView()?.goBack?.());
+  $('#embeddedReload').addEventListener('click', () => getActiveEmbeddedView()?.reload?.());
   $('#embeddedClose').addEventListener('click', closeEmbeddedApp);
   $('#embeddedTranslateButton').addEventListener('click', translateEmbeddedMessage);
   $('#embeddedTabs').addEventListener('click', (event) => {
@@ -585,11 +663,6 @@ function bindAppCenter() {
     const tab = event.target.closest('[data-tab-id]');
     if (tab) activateEmbeddedTab(tab.dataset.tabId);
   });
-  $('#embeddedAppView').addEventListener('did-fail-load', (event) => {
-    if (event.errorCode === -3) return;
-    toast(`应用内页面加载失败（${event.errorCode}），请点击“刷新”重试`, 'warn');
-  });
-
 }
 
 /* ---------------------------- 窗口控制 ---------------------------- */
@@ -650,13 +723,34 @@ function compareVersions(a, b) {
 }
 
 function showUpdatePrompt(current, next, downloadUrl = '') {
-  if (promptedUpdateVersion === String(next) && !$('#updateOverlay').hidden) return;
-  promptedUpdateVersion = String(next);
+  const version = String(next);
+  if (promptedUpdateVersion === version && !$('#updateOverlay').hidden) return;
+  promptedUpdateVersion = version;
+  activeUpdateVersion = version;
+  const state = updateStates.get(version) || { status: 'idle', downloadUrl: '' };
+  state.downloadUrl = downloadUrl || state.downloadUrl;
+  updateStates.set(version, state);
   $('#updateCurrentVersion').textContent = `v${current}`;
-  $('#updateNextVersion').textContent = `v${next}`;
+  $('#updateNextVersion').textContent = `v${version}`;
   $('#updateOverlay').hidden = false;
   $('#btnUpdateLater').onclick = () => { $('#updateOverlay').hidden = true; };
-  let downloaded = false;
+  const renderState = () => {
+    const btn = $('#btnApplyUpdate');
+    const progress = $('#updateProgress');
+    const status = $('#updateStatus');
+    if (state.status === 'downloaded') {
+      progress.hidden = false;
+      btn.disabled = false;
+      btn.textContent = '确认安装';
+      status.textContent = `v${version} 已下载完成。确认后启动安装程序，期间不会影响你继续使用翻译器。`;
+    } else if (state.status === 'downloading') {
+      progress.hidden = false;
+      btn.disabled = true;
+      btn.textContent = '下载中…';
+      status.textContent = '正在后台下载更新包，你仍可正常使用翻译器…';
+    }
+  };
+  renderState();
   $('#btnApplyUpdate').onclick = async () => {
     const btn = $('#btnApplyUpdate');
     const status = $('#updateStatus');
@@ -664,15 +758,17 @@ function showUpdatePrompt(current, next, downloadUrl = '') {
     const progressText = $('#updateProgressText');
     const progressBar = $('#updateProgressBar');
     btn.disabled = true;
-    if (downloaded && api.installUpdate) {
+    if (state.status === 'downloaded' && api.installUpdate) {
+      state.status = 'installing';
       btn.textContent = '安装中…';
-      status.textContent = `正在启动 v${next} 安装程序，请确认 Windows 系统权限。`;
-      const installResult = await api.installUpdate({ version: next }).catch?.(() => null);
+      status.textContent = `正在启动 v${version} 安装程序，请确认 Windows 系统权限。`;
+      const installResult = await api.installUpdate({ version }).catch?.(() => null);
       if (installResult?.ok) {
         btn.textContent = '安装程序已启动';
         status.textContent = '安装程序已启动，云端翻译正在安全退出以释放旧版文件。安装完成后重新打开即可使用新版本。';
-        toast(`已确认安装 v${next}`, 'success');
+        toast(`已确认安装 v${version}`, 'success');
       } else {
+        state.status = 'downloaded';
         btn.disabled = false;
         btn.textContent = '确认安装';
         status.textContent = `启动安装失败：${installResult?.error || '请稍后重试'}`;
@@ -680,23 +776,25 @@ function showUpdatePrompt(current, next, downloadUrl = '') {
       }
       return;
     }
-    $('#btnUpdateLater').disabled = false;
+    if (state.status === 'downloading') return;
+    state.status = 'downloading';
     btn.textContent = '下载中…';
     progress.hidden = false;
     status.textContent = '正在后台下载更新包，你仍可正常使用翻译器…';
-    if (downloadUrl && api.downloadUpdate) {
-      const result = await api.downloadUpdate({ version: next, url: downloadUrl }).catch?.(() => null);
+    if (state.downloadUrl && api.downloadUpdate) {
+      const result = await api.downloadUpdate({ version, url: state.downloadUrl }).catch?.(() => null);
       if (result?.ok) {
-        try { localStorage.setItem(UPDATE_STORE_KEY, next); } catch { /* 忽略存储异常 */ }
+        try { localStorage.setItem(UPDATE_STORE_KEY, version); } catch { /* 忽略存储异常 */ }
         progressText.textContent = '100%';
         progressBar.style.width = '100%';
-        downloaded = true;
+        state.status = 'downloaded';
         btn.disabled = false;
         btn.textContent = '确认安装';
-        status.textContent = `v${next} 已下载完成。确认后启动安装程序，期间不会影响你继续使用翻译器。`;
-        toast(`v${next} 更新包已下载完成`, 'success');
+        status.textContent = `v${version} 已下载完成。确认后启动安装程序，期间不会影响你继续使用翻译器。`;
+        toast(`v${version} 更新包已下载完成`, 'success');
         return;
       }
+      state.status = 'failed';
       btn.disabled = false;
       $('#btnUpdateLater').disabled = false;
       btn.textContent = '立即更新';
@@ -705,13 +803,14 @@ function showUpdatePrompt(current, next, downloadUrl = '') {
       toast(`更新下载失败：${result?.error || '网络错误'}`, 'warn');
       return;
     }
-    const result = await api.applyUpdate?.(next).catch?.(() => null);
+    const result = await api.applyUpdate?.(version).catch?.(() => null);
     if (result?.ok || !api.applyUpdate) {
-      try { localStorage.setItem(UPDATE_STORE_KEY, next); } catch { /* 忽略存储异常 */ }
+      try { localStorage.setItem(UPDATE_STORE_KEY, version); } catch { /* 忽略存储异常 */ }
       $('#updateOverlay').hidden = true;
-      toast(`已更新到 v${next}`, 'success');
+      toast(`已更新到 v${version}`, 'success');
       setTimeout(() => window.location.reload(), 650);
     } else {
+      state.status = 'failed';
       btn.disabled = false;
       $('#btnUpdateLater').disabled = false;
       btn.textContent = '立即更新';
@@ -721,7 +820,6 @@ function showUpdatePrompt(current, next, downloadUrl = '') {
     }
   };
 }
-
 async function checkForUpdate(info, { manual = false, announce = true } = {}) {
   const current = info.version || '1.0.3';
   settings.autoUpdate = true;
@@ -733,7 +831,6 @@ async function checkForUpdate(info, { manual = false, announce = true } = {}) {
       showUpdatePrompt(current, remote.version, remote.downloadUrl);
       return { update: true, remote };
     }
-    if (announce) showReleaseAnnouncement(current);
     if (manual) {
       if (remote?.ok) toast(`当前已是最新版本 v${current}`, 'success');
       else toast(`更新检查失败：${remote?.error || '网络不可用'}`, 'warn');
@@ -741,7 +838,11 @@ async function checkForUpdate(info, { manual = false, announce = true } = {}) {
     // GitHub 暂时不可用时保留本地版本记忆，不阻塞应用启动。
     let lastSeen = UPDATE_BASELINE_VERSION;
     try { lastSeen = localStorage.getItem(UPDATE_STORE_KEY) || UPDATE_BASELINE_VERSION; } catch { /* 忽略存储异常 */ }
-    if (!remote?.ok && compareVersions(current, lastSeen) > 0) showUpdatePrompt(lastSeen, current);
+    if (!remote?.ok && compareVersions(current, lastSeen) > 0) {
+      showUpdatePrompt(lastSeen, current);
+    } else if (announce) {
+      showReleaseAnnouncement(current);
+    }
     return { update: false, remote };
   } finally {
     updateCheckInFlight = false;
@@ -821,6 +922,7 @@ function bindEvents() {
     settings.minimizeToTray = !settings.minimizeToTray;
     saveSettings();
     applyTheme();
+    syncNativeSettings();
     toast(settings.minimizeToTray ? '关闭时最小化到托盘已开启' : '关闭时最小化到托盘已关闭', settings.minimizeToTray ? 'success' : 'warn');
   });
 
@@ -835,7 +937,7 @@ function bindEvents() {
     settings.autoStart = !settings.autoStart;
     saveSettings();
     applyTheme();
-    api.setAutoStart?.(settings.autoStart).catch?.(() => {});
+    syncNativeSettings();
     toast(settings.autoStart ? '开机自启动已开启' : '开机自启动已关闭', settings.autoStart ? 'success' : 'warn');
   });
 
@@ -843,6 +945,7 @@ function bindEvents() {
     settings = { ...DEFAULT_SETTINGS };
     saveSettings();
     applyTheme();
+    syncNativeSettings();
     appFilter = 'all';
     appQuery = '';
     $('#appSearch').value = '';
@@ -889,7 +992,8 @@ function bindEvents() {
 }
 
 function bindUpdateProgress() {
-  api.onUpdateProgress?.(({ percent = 0 } = {}) => {
+  api.onUpdateProgress?.(({ version, percent = 0 } = {}) => {
+    if (!version || String(version) !== activeUpdateVersion) return;
     const value = Math.max(0, Math.min(100, Number(percent) || 0));
     const text = $('#updateProgressText');
     const bar = $('#updateProgressBar');
@@ -902,10 +1006,12 @@ function bindUpdateProgress() {
 
 function init() {
   applyTheme();
+  syncNativeSettings();
   bindWindowControls();
   bindEvents();
   bindUpdateProgress();
   bindAppCenter();
+  loadAppStatuses();
   renderApps();
   fillAppInfo().then((info) => {
     currentAppInfo = info;

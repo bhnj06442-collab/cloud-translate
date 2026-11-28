@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('hello', {
   setAutoStart: (enabled) => ipcRenderer.invoke('app:set-auto-start', enabled),
   isMaximized: () => ipcRenderer.invoke('win:is-maximized'),
   onMaximizedChange: (cb) => {
+    if (typeof cb !== 'function') return () => {};
     const handler = (_e, value) => cb(value);
     ipcRenderer.on('win:maximized-changed', handler);
     return () => ipcRenderer.removeListener('win:maximized-changed', handler);
@@ -29,6 +30,7 @@ contextBridge.exposeInMainWorld('hello', {
   downloadUpdate: (payload) => ipcRenderer.invoke('app:download-update', payload),
   installUpdate: (payload) => ipcRenderer.invoke('app:install-update', payload),
   onUpdateProgress: (cb) => {
+    if (typeof cb !== 'function') return () => {};
     const handler = (_event, progress) => cb(progress);
     ipcRenderer.on('app:update-progress', handler);
     return () => ipcRenderer.removeListener('app:update-progress', handler);

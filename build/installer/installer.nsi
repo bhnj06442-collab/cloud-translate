@@ -82,9 +82,7 @@ VIAddVersionKey /LANG=2052 "ProductVersion"  "${APP_VERSION4}"
 ; ---------- 初始化 ----------
 Function .onInit
   SetShellVarContext all
-  ; 更新安装可能由旧版应用启动，先结束残留进程，避免覆盖文件时出现“无法打开要写入的文件”。
-  nsExec::ExecToLog '"$SYSDIR\\taskkill.exe" /IM "${APP_EXE}" /F /T'
-  Sleep 800
+  ; 更新流程会在启动本安装器前主动退出目标版本，不再按进程名误杀其他安装目录或免安装版实例。
   ReadRegStr $0 HKLM "${APP_UNINST_KEY}" "UninstallString"
   ${If} $0 != ""
     MessageBox MB_ICONQUESTION|MB_YESNO "检测到 ${APP_NAME} 已安装。是否先卸载旧版本再继续？" IDYES uninst IDNO cont

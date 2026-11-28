@@ -4,6 +4,7 @@ const { app, BrowserWindow, ipcMain, shell, nativeTheme, Menu, Tray } = require(
 const path = require('path');
 const https = require('https');
 const fs = require('fs');
+const crypto = require('crypto');
 const { spawn } = require('child_process');
 const APP_VERSION = require(path.join(__dirname, 'package.json')).version;
 const RELEASE_REPO = 'bhnj06442-collab/cloud-translate';
@@ -12,9 +13,12 @@ const isMac = process.platform === 'darwin';
 const APP_NAME = '云端翻译';
 let mainWindow = null;
 const downloadedUpdates = new Map();
+const updateDownloads = new Map();
+const trustedUpdateAssets = new Map();
 let tray = null;
 let minimizeToTray = false;
 let isQuitting = false;
+let isInstallingUpdate = false;
 
 // Windows 任务栏分组与图标依赖 AppUserModelID
 if (process.platform === 'win32') {
@@ -74,7 +78,7 @@ function createWindow() {
   });
 
   mainWindow.on('close', (event) => {
-    if (!minimizeToTray || isQuitting) return;
+    if (isQuitting || isInstallingUpdate || !minimizeToTray) return;
     event.preventDefault();
     mainWindow.hide();
     ensureTray();
@@ -89,6 +93,17 @@ function createWindow() {
 
 app.whenReady().then(() => {
   if (!isMac) Menu.setApplicationMenu(null);
+  app.on('web-contents-created', (_event, contents) => {
+    if (contents.getType() !== 'webview') return;
+    const allowed = (url) => /^https:\/\/(web\.whatsapp\.com|web\.telegram\.org|signal\.org)(\/|$)/i.test(url);
+    contents.on('will-navigate', (event, url) => {
+      if (!allowed(url)) { event.preventDefault(); shell.openExternal(url); }
+    });
+    contents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:/i.test(url)) shell.openExternal(url);
+      return { action: 'deny' };
+    });
+  });
   createWindow();
 
   app.on('activate', () => {
@@ -128,17 +143,19 @@ function ensureTray() {
 }
 
 ipcMain.handle('app:set-minimize-to-tray', (_event, enabled) => {
-  minimizeToTray = Boolean(enabled);
+  if (typeof enabled !== 'boolean') return { ok: false, error: '开关参数必须是布尔值' };
+  minimizeToTray = enabled;
   if (minimizeToTray) ensureTray();
   else if (tray) { tray.destroy(); tray = null; }
   return { ok: true, enabled: minimizeToTray };
 });
 
 ipcMain.handle('app:set-auto-start', (_event, enabled) => {
+  if (typeof enabled !== 'boolean') return { ok: false, error: '开关参数必须是布尔值' };
   if (process.platform === 'win32' || process.platform === 'darwin' || process.platform === 'linux') {
-    app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
+    app.setLoginItemSettings({ openAtLogin: enabled });
   }
-  return { ok: true, enabled: Boolean(enabled) };
+  return { ok: true, enabled };
 });
 
 ipcMain.handle('win:is-maximized', () => (mainWindow ? mainWindow.isMaximized() : false));
@@ -161,7 +178,7 @@ ipcMain.handle('theme:set', (_event, theme) => {
 });
 
 ipcMain.handle('app:open-external', (_event, url) => {
-  if (/^https?:/i.test(url)) return shell.openExternal(url);
+  if (typeof url === 'string' && /^https?:/i.test(url)) return shell.openExternal(url);
   return false;
 });
 
@@ -183,49 +200,67 @@ ipcMain.handle('app:launch-communication', async (_event, appId) => {
   return { ok: true, appId, url, embedded: true };
 });
 
-function fetchJson(url) {
+const UPDATE_HOSTS = new Set(['github.com', 'api.github.com']);
+function isAllowedUpdateUrl(value) {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' && (UPDATE_HOSTS.has(parsed.hostname) || parsed.hostname.endsWith('.githubusercontent.com'));
+  } catch { return false; }
+}
+
+function fetchJson(url, redirects = 0) {
   return new Promise((resolve, reject) => {
-    https.get(url, { headers: { 'User-Agent': 'CloudTranslate-Updater', Accept: 'application/vnd.github+json' } }, (res) => {
+    if (!isAllowedUpdateUrl(url) || redirects > 5) return reject(new Error('更新地址或重定向不受信任'));
+    const request = https.get(url, { headers: { 'User-Agent': 'CloudTranslate-Updater', Accept: 'application/vnd.github+json' } }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
-        return fetchJson(res.headers.location).then(resolve, reject);
+        const next = new URL(res.headers.location, url).toString();
+        return fetchJson(next, redirects + 1).then(resolve, reject);
       }
+      if (res.statusCode !== 200) { res.resume(); return reject(new Error(`GitHub Releases 返回 ${res.statusCode}`)); }
       let body = '';
+      let size = 0;
       res.setEncoding('utf8');
-      res.on('data', (chunk) => { body += chunk; });
-      res.on('end', () => {
-        if (res.statusCode !== 200) return reject(new Error(`GitHub Releases 返回 ${res.statusCode}`));
-        try { resolve(JSON.parse(body)); } catch (error) { reject(error); }
-      });
-    }).on('error', reject);
+      res.on('data', (chunk) => { size += Buffer.byteLength(chunk); if (size > 2 * 1024 * 1024) { res.destroy(new Error('更新信息响应过大')); return; } body += chunk; });
+      res.on('error', reject);
+      res.on('end', () => { try { resolve(JSON.parse(body)); } catch (error) { reject(error); } });
+    });
+    request.setTimeout(15000, () => { request.destroy(new Error('更新检查超时')); });
+    request.on('error', reject);
   });
 }
 
-function downloadFile(url, destination, onProgress) {
+function downloadFile(url, destination, onProgress, redirects = 0) {
   return new Promise((resolve, reject) => {
-    https.get(url, { headers: { 'User-Agent': 'CloudTranslate-Updater', Accept: 'application/octet-stream' } }, (res) => {
+    if (!isAllowedUpdateUrl(url) || redirects > 5) return reject(new Error('更新下载地址或重定向不受信任'));
+    const request = https.get(url, { headers: { 'User-Agent': 'CloudTranslate-Updater', Accept: 'application/octet-stream' } }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
-        return downloadFile(res.headers.location, destination, onProgress).then(resolve, reject);
+        const next = new URL(res.headers.location, url).toString();
+        return downloadFile(next, destination, onProgress, redirects + 1).then(resolve, reject);
       }
-      if (res.statusCode !== 200) {
-        res.resume();
-        return reject(new Error(`更新包下载失败 ${res.statusCode}`));
-      }
+      if (res.statusCode !== 200) { res.resume(); return reject(new Error(`更新包下载失败 ${res.statusCode}`)); }
       const file = fs.createWriteStream(destination);
       const total = Number(res.headers['content-length']) || 0;
       let received = 0;
-      res.on('data', (chunk) => {
-        received += chunk.length;
-        if (total && typeof onProgress === 'function') onProgress(Math.min(100, Math.round(received / total * 100)), received, total);
-      });
-      res.pipe(file);
-      file.on('finish', () => file.close(() => {
-        if (typeof onProgress === 'function') onProgress(100, received, total);
-        resolve(destination);
-      }));
+      res.on('data', (chunk) => { received += chunk.length; if (total && typeof onProgress === 'function') onProgress(Math.min(100, Math.round(received / total * 100)), received, total); });
+      res.on('error', (error) => { file.destroy(); reject(error); });
       file.on('error', (error) => { file.destroy(); reject(error); });
-    }).on('error', reject);
+      file.on('finish', () => file.close(() => { if (typeof onProgress === 'function') onProgress(100, received, total); resolve(destination); }));
+      res.pipe(file);
+    });
+    request.setTimeout(10 * 60 * 1000, () => { request.destroy(new Error('更新下载超时')); });
+    request.on('error', reject);
+  });
+}
+
+function sha256File(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(hash.digest('hex')));
   });
 }
 
@@ -234,6 +269,12 @@ ipcMain.handle('app:check-update', async () => {
     const release = await fetchJson(`https://api.github.com/repos/${RELEASE_REPO}/releases/latest?ts=${Date.now()}`);
     const version = String(release.tag_name || '').replace(/^v/i, '');
     const asset = (release.assets || []).find((item) => /^CloudTranslate-Setup-\d+\.\d+\.\d+\.exe$/i.test(item.name));
+    if (version && asset) {
+      trustedUpdateAssets.set(version, {
+        url: asset.browser_download_url || '',
+        digest: String(asset.digest || '').replace(/^sha256:/i, '').toLowerCase()
+      });
+    }
     return {
       ok: Boolean(version && asset),
       version,
@@ -241,27 +282,44 @@ ipcMain.handle('app:check-update', async () => {
       notes: release.body || '',
       publishedAt: release.published_at || '',
       downloadUrl: asset?.browser_download_url || '',
-      assetName: asset?.name || ''
+      assetName: asset?.name || '',
+      digest: asset?.digest || ''
     };
   } catch (error) {
     return { ok: false, offline: true, error: error.message };
   }
 });
 
-ipcMain.handle('app:download-update', async (_event, { version, url } = {}) => {
+ipcMain.handle('app:download-update', async (_event, payload = {}) => {
   try {
-    const parsed = new URL(String(url || ''));
-    const allowedHost = parsed.hostname === 'github.com' || parsed.hostname.endsWith('.githubusercontent.com');
-    if (!allowedHost || !/^\d+\.\d+\.\d+$/.test(String(version || ''))) return { ok: false, error: '更新地址不受信任' };
-    const destination = path.join(app.getPath('temp'), `CloudTranslate-Setup-${version}.exe`);
-    await downloadFile(parsed.toString(), destination, (percent, received, total) => {
+    if (!payload || typeof payload !== 'object') return { ok: false, error: '更新参数无效' };
+    const version = String(payload.version || '');
+    const url = String(payload.url || '');
+    if (!/^\d+\.\d+\.\d+$/.test(version) || !isAllowedUpdateUrl(url)) return { ok: false, error: '更新地址不受信任' };
+    const trusted = trustedUpdateAssets.get(version);
+    if (!trusted || trusted.url !== url) return { ok: false, error: '更新资产未通过版本校验，请重新检查更新' };
+    if (updateDownloads.has(version)) return updateDownloads.get(version);
+    const task = (async () => {
+      const destination = path.join(app.getPath('temp'), `CloudTranslate-Setup-${version}.exe`);
+      const partial = `${destination}.part`;
+      try { fs.rmSync(partial, { force: true }); } catch { /* ignore */ }
+      await downloadFile(url, partial, (percent, received, total) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('app:update-progress', { version, percent, received, total });
       }
-    });
-    downloadedUpdates.set(String(version), destination);
-    return { ok: true, version, path: destination, readyToInstall: true };
+      });
+      if (trusted.digest) {
+        const actual = await sha256File(partial);
+        if (actual !== trusted.digest) throw new Error('更新包完整性校验失败');
+      }
+      fs.renameSync(partial, destination);
+      downloadedUpdates.set(version, destination);
+      return { ok: true, version, path: destination, readyToInstall: true };
+    })();
+    updateDownloads.set(version, task);
+    try { return await task; } finally { updateDownloads.delete(version); }
   } catch (error) {
+    updateDownloads.delete(String(payload?.version || ''));
     return { ok: false, error: error.message };
   }
 });
@@ -287,12 +345,15 @@ ipcMain.handle('app:install-update', async (_event, { version } = {}) => {
       }).then(() => { launchError = ''; }).catch((error) => { launchError = error.message; });
     }
     if (launchError) return { ok: false, error: `安装器启动失败：${launchError}` };
+    isInstallingUpdate = true;
+    isQuitting = true;
+    if (tray) { tray.destroy(); tray = null; }
     if (windowToClose && !windowToClose.isDestroyed()) {
-      setTimeout(() => {
-        if (windowToClose && !windowToClose.isDestroyed()) windowToClose.close();
-      }, 250);
+      windowToClose.close();
+      app.quit();
       return { ok: true, version: normalizedVersion, path: destination, installerStarted: true, appClosing: true };
     }
+    app.quit();
     return { ok: true, version: normalizedVersion, path: destination, installerStarted: true };
   } catch (error) {
     return { ok: false, error: error.message };
