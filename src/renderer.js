@@ -14,6 +14,14 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.8': {
+    summary: '通讯应用窗口和 WhatsApp WebView 已完成优化。',
+    items: [
+      '通讯应用现在会在云端翻译主窗口顶部的应用内窗口中打开，不再独占外部窗口。',
+      'WhatsApp WebView 改用标准 Chrome 用户代理，修复部分环境下出现 4xx Client Error 的问题。',
+      '新增应用内页面加载失败提示，可通过刷新按钮重新加载。'
+    ]
+  },
   '1.0.7': {
     summary: '欢迎使用云端翻译 v1.0.7，以下是本次更新的主要改动。',
     items: [
@@ -356,6 +364,9 @@ function openEmbeddedApp(name, url) {
   const view = $('#embeddedAppView');
   $('#embeddedAppName').textContent = name;
   panel.hidden = false;
+  // WhatsApp Web 会拒绝带 Electron 标识的用户代理，使用标准 Chrome UA 避免 4xx。
+  const chromeUserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+  view.setAttribute('useragent', chromeUserAgent);
   if (view.getAttribute('src') !== url) view.setAttribute('src', url);
 }
 
@@ -417,6 +428,10 @@ function bindAppCenter() {
   $('#embeddedBack').addEventListener('click', () => $('#embeddedAppView').goBack?.());
   $('#embeddedReload').addEventListener('click', () => $('#embeddedAppView').reload?.());
   $('#embeddedClose').addEventListener('click', closeEmbeddedApp);
+  $('#embeddedAppView').addEventListener('did-fail-load', (event) => {
+    if (event.errorCode === -3) return;
+    toast(`应用内页面加载失败（${event.errorCode}），请点击“刷新”重试`, 'warn');
+  });
 
 }
 
