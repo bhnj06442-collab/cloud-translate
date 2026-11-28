@@ -242,6 +242,30 @@ ipcMain.handle('app:info', () => ({
 ipcMain.handle('security:scan', () => securityScan());
 ipcMain.handle('security:quarantine', (_event, filePath) => quarantineUserDataFile(filePath));
 
+ipcMain.handle('translation:request', async (_event, payload = {}) => {
+  const endpoint = String(payload.endpoint || '').trim();
+  const apiKey = String(payload.apiKey || '').trim();
+  const model = String(payload.model || '').trim();
+  const text = String(payload.text || '').trim();
+  const source = String(payload.source || 'auto');
+  const target = String(payload.target || 'en');
+  if (!endpoint || !apiKey || !model || !text) return { ok: false, error: '翻译服务配置或文本不完整' };
+  let url;
+  try { url = new URL(endpoint); } catch { return { ok: false, error: '翻译服务地址无效' }; }
+  if (url.protocol !== 'https:' || ['localhost', '127.0.0.1', '::1'].includes(url.hostname)) return { ok: false, error: '翻译服务地址必须是 HTTPS 公网地址' };
+  const body = JSON.stringify({ model, temperature: 0.2, messages: [{ role: 'system', content: `You are a translation engine. Translate from ${source} to ${target}. Return only the translation.` }, { role: 'user', content: text }] });
+  return new Promise((resolve) => {
+    const request = https.request(url, { method: 'POST', timeout: 30000, headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), Authorization: `Bearer ${apiKey}`, 'User-Agent': 'CloudTranslate/1.0.29' } }, (response) => {
+      let raw = ''; response.setEncoding('utf8');
+      response.on('data', (chunk) => { if (raw.length < 2 * 1024 * 1024) raw += chunk; });
+      response.on('end', () => { try { const data = JSON.parse(raw); const result = data?.choices?.[0]?.message?.content?.trim(); resolve(response.statusCode >= 200 && response.statusCode < 300 && result ? { ok: true, result } : { ok: false, error: data?.error?.message || `翻译服务返回 ${response.statusCode}` }); } catch { resolve({ ok: false, error: '翻译服务响应不是有效 JSON' }); } });
+    });
+    request.on('timeout', () => request.destroy(new Error('翻译服务请求超时')));
+    request.on('error', (error) => resolve({ ok: false, error: error.message }));
+    request.write(body); request.end();
+  });
+});
+
 ipcMain.handle('app:system-memory', () => app.getSystemMemoryInfo());
 
 ipcMain.handle('theme:set', (_event, theme) => {

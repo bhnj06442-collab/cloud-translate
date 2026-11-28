@@ -47,4 +47,5 @@ contextBridge.exposeInMainWorld('hello', {
   applyUpdate: (version) => ipcRenderer.invoke('app:apply-update', version),
   securityScan: () => ipcRenderer.invoke('security:scan'),
   quarantineSecurityFile: (filePath) => ipcRenderer.invoke('security:quarantine', filePath)
+  ,translateWithProvider: (payload) => ipcRenderer.invoke('translation:request', payload)
 });

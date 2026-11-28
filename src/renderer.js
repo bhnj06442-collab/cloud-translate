@@ -14,6 +14,14 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.29': {
+    summary: '翻译工作区、真实 Provider 接入、历史管理和 WebView 连续崩溃保护已上线。',
+    items: [
+      '新增独立翻译工作区，支持语言交换、快捷键、复制译文、字符计数和翻译历史回填。',
+      '支持 OpenAI-compatible HTTPS 翻译服务；未配置或请求失败时自动回退到演示译文和本地缓存。',
+      'WebView 连续异常退出达到阈值后暂停自动恢复，手动重连可解除熔断，避免无限重启。'
+    ]
+  },
   '1.0.28': {
     summary: '新增安全诊断中心和用户确认式风险隔离，优先检测、告警和保护数据安全。',
     items: [
@@ -211,11 +219,16 @@ const DEFAULT_SETTINGS = {
   autoUpdate: true,
   minimizeToTray: false,
   notifications: true,
-  autoStart: false
+  autoStart: false,
+  translationProvider: 'demo',
+  translationEndpoint: '',
+  translationModel: '',
+  translationApiKey: ''
 };
 
 const PAGE_TITLES = {
   home: '首页',
+  translate: '翻译工作区',
   appcenter: '应用中心',
   settings: '设置',
   security: '安全诊断',
@@ -373,6 +386,8 @@ function toast(message, type = '') {
 const LANG_NAMES = { auto: '自动检测', zh: '中文', en: 'English', ja: '日本語', ko: '한국어', fr: 'Français' };
 const TRANSLATION_CACHE_KEY = 'cloudtranslate.translation-cache.v1';
 const TRANSLATION_CACHE_LIMIT = 500;
+const TRANSLATION_HISTORY_KEY = 'cloudtranslate.translation-history.v1';
+const TRANSLATION_HISTORY_LIMIT = 200;
 
 // 演示用固定译文；接入真实引擎后替换 translate() 即可
 const DEMO_RESULT = {
@@ -407,12 +422,32 @@ function writeCachedTranslation(text, source, target, result) {
   saveTranslationCache(Object.fromEntries(entries));
 }
 
+function loadTranslationHistory() { try { const raw = JSON.parse(localStorage.getItem(TRANSLATION_HISTORY_KEY) || '[]'); return Array.isArray(raw) ? raw : []; } catch { return []; } }
+function saveTranslationHistory(history) { try { localStorage.setItem(TRANSLATION_HISTORY_KEY, JSON.stringify(history.slice(0, TRANSLATION_HISTORY_LIMIT))); } catch { /* 忽略存储异常 */ } }
+function addTranslationHistory(entry) { const history = loadTranslationHistory().filter((item) => !(item.text === entry.text && item.source === entry.source && item.target === entry.target)); history.unshift({ ...entry, createdAt: Date.now() }); saveTranslationHistory(history); renderTranslationHistory(); }
+function renderTranslationHistory() {
+  const root = $('#translationHistory'); if (!root) return;
+  const history = loadTranslationHistory();
+  if (!history.length) { root.innerHTML = '<span class="muted">暂无翻译记录。</span>'; return; }
+  root.innerHTML = history.slice(0, 20).map((item, index) => `<button class="history-item" data-history-index="${index}"><span><b>${String(item.text).slice(0, 80)}</b><small>${LANG_NAMES[item.source] || item.source} → ${LANG_NAMES[item.target] || item.target} · ${item.provider === 'online' ? '在线' : '缓存/演示'}</small></span><em>${new Date(item.createdAt).toLocaleString()}</em></button>`).join('');
+  $$('.history-item', root).forEach((button) => button.addEventListener('click', () => { const item = history[Number(button.dataset.historyIndex)]; if (!item) return; $('#sourceText').value = item.text; $('#sourceLang').value = item.source; $('#targetLang').value = item.target; $('#outputText').textContent = item.result; $('#outputText').classList.add('has-result'); updateCharCount(); goTo('translate'); }));
+}
+function updateTranslationProviderStatus() {
+  const status = $('#translationProviderStatus'); const select = $('#translationProvider');
+  if (!status || !select) return;
+  select.value = settings.translationProvider || 'demo';
+  $('#translationEndpoint').value = settings.translationEndpoint || '';
+  $('#translationModel').value = settings.translationModel || '';
+  $('#translationApiKey').value = settings.translationApiKey || '';
+  status.textContent = settings.translationProvider === 'openai' ? '真实 HTTPS Provider' : '本地演示 Provider';
+}
+
 function updateCharCount() {
   const len = $('#sourceText').value.length;
   $('#charCount').textContent = `${len} / 2000`;
 }
 
-function translate() {
+async function translate() {
   const text = $('#sourceText').value.trim();
   if (!text) {
     toast('请先输入需要翻译的内容', 'warn');
@@ -432,6 +467,7 @@ function translate() {
     output.textContent = cached;
     output.classList.add('has-result');
     toast(navigator.onLine === false ? '已使用离线缓存译文' : '已使用本地缓存译文', 'success');
+    addTranslationHistory({ text: sourceSnapshot, source, target, result: cached, provider: 'cache' });
     return;
   }
   if (navigator.onLine === false) {
@@ -441,14 +477,20 @@ function translate() {
     return;
   }
 
-  setTimeout(() => {
-    if (requestId !== translationRequestId) return;
-    const result = DEMO_RESULT[targetSnapshot] || DEMO_RESULT.en;
-    writeCachedTranslation(sourceSnapshot, source, targetSnapshot, result);
-    output.textContent = result;
-    output.classList.add('has-result');
-    if (sourceSnapshot === $('#sourceText').value.trim()) toast(`已翻译为${LANG_NAMES[targetSnapshot]}（演示结果）`, 'success');
-  }, 420);
+  let result = '';
+  let provider = 'demo';
+  if (settings.translationProvider === 'openai' && api.translateWithProvider) {
+    const response = await api.translateWithProvider({ endpoint: settings.translationEndpoint, apiKey: settings.translationApiKey, model: settings.translationModel, text: sourceSnapshot, source, target }).catch?.(() => null);
+    if (response?.ok) { result = response.result; provider = 'online'; }
+    else if (response?.error) toast(`真实翻译服务失败，已回退演示结果：${response.error}`, 'warn');
+  }
+  if (!result) result = DEMO_RESULT[targetSnapshot] || DEMO_RESULT.en;
+  if (requestId !== translationRequestId) return;
+  writeCachedTranslation(sourceSnapshot, source, targetSnapshot, result);
+  output.textContent = result;
+  output.classList.add('has-result');
+  addTranslationHistory({ text: sourceSnapshot, source, target: targetSnapshot, result, provider });
+  if (sourceSnapshot === $('#sourceText').value.trim()) toast(`已翻译为${LANG_NAMES[targetSnapshot]}${provider === 'online' ? '' : '（演示结果）'}`, 'success');
 }
 
 function swapLanguages() {
@@ -517,6 +559,9 @@ const embeddedViews = new Map();
 let activeEmbeddedTab = null;
 const reconnectTimers = new Map();
 const reconnectAttempts = new Map();
+const webviewCrashHistory = new Map();
+const WEBVIEW_CRASH_WINDOW_MS = 5 * 60 * 1000;
+const WEBVIEW_CRASH_LIMIT = 3;
 const RETRYABLE_WEBVIEW_ERRORS = new Set([-106, -105, -21, -101, -118, -7]);
 const NETWORK_STATE_LABELS = { online: '在线', connecting: '连接中', retrying: '重连中', offline: '离线', error: '失败' };
 
@@ -620,6 +665,7 @@ function reconnectEmbeddedTab(id, immediate = false) {
   const tab = embeddedTabs.get(id);
   const view = embeddedViews.get(id);
   if (!tab || !view) return;
+  if (immediate) { tab.crashGuardOpen = false; webviewCrashHistory.delete(id); }
   clearReconnect(id);
   if (navigator.onLine === false) { setTabNetworkState(id, 'offline'); return; }
   setTabNetworkState(id, 'connecting');
@@ -651,7 +697,16 @@ function bindEmbeddedNetworkEvents(tab, view) {
       embeddedViews.delete(tab.id);
       view.remove();
     }
+    const now = Date.now();
+    const crashes = (webviewCrashHistory.get(tab.id) || []).filter((time) => now - time < WEBVIEW_CRASH_WINDOW_MS);
+    crashes.push(now); webviewCrashHistory.set(tab.id, crashes);
     tab.suspended = true;
+    tab.crashGuardOpen = crashes.length >= WEBVIEW_CRASH_LIMIT;
+    if (tab.crashGuardOpen) {
+      setTabNetworkState(tab.id, 'error');
+      toast(`${tab.customName || tab.name} 连续异常退出，已暂停自动恢复，请手动重连`, 'warn');
+      return;
+    }
     setTabNetworkState(tab.id, 'retrying');
     if (activeEmbeddedTab === tab.id) {
       setTimeout(() => {
@@ -803,7 +858,7 @@ function bindAppCenter() {
     openingApps.delete(app.id); btn.disabled = false;
   });
   $('#embeddedBack').addEventListener('click', () => getActiveEmbeddedView()?.goBack?.());
-  $('#embeddedReload').addEventListener('click', () => getActiveEmbeddedView()?.reload?.());
+  $('#embeddedReload').addEventListener('click', () => { if (activeEmbeddedTab && !embeddedViews.has(activeEmbeddedTab)) { activateEmbeddedTab(activeEmbeddedTab); reconnectEmbeddedTab(activeEmbeddedTab, true); } else getActiveEmbeddedView()?.reload?.(); });
   $('#embeddedClose').addEventListener('click', closeEmbeddedApp);
   $('#embeddedAdd').addEventListener('click', (event) => { event.stopPropagation(); showEmbeddedPicker(); });
   $('#embeddedPicker').addEventListener('click', async (event) => {
@@ -839,7 +894,7 @@ function bindAppCenter() {
     if (!event.target.closest('#embeddedTabMenu') && !event.target.closest('[data-tab-id]')) $('#embeddedTabMenu').hidden = true;
   });
   $('#embeddedTranslateButton').addEventListener('click', translateEmbeddedMessage);
-  $('#embeddedNetworkRetry').addEventListener('click', () => { if (activeEmbeddedTab) reconnectEmbeddedTab(activeEmbeddedTab, true); });
+  $('#embeddedNetworkRetry').addEventListener('click', () => { if (activeEmbeddedTab) { if (!embeddedViews.has(activeEmbeddedTab)) activateEmbeddedTab(activeEmbeddedTab); reconnectEmbeddedTab(activeEmbeddedTab, true); } });
 }
 
 window.addEventListener('offline', () => {
@@ -1180,6 +1235,16 @@ function bindEvents() {
 
   $('#btnGoAppCenter').addEventListener('click', () => goTo('appcenter'));
   $('#btnSecurityScan').addEventListener('click', runSecurityScan);
+  $('#sourceText').addEventListener('input', updateCharCount);
+  $('#translateButton').addEventListener('click', translate);
+  $('#sourceText').addEventListener('keydown', (event) => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') translate(); });
+  $('#swapLanguages').addEventListener('click', swapLanguages);
+  $('#copyTranslation').addEventListener('click', copyResult);
+  $('#clearTranslationHistory').addEventListener('click', () => { if (window.confirm('确认清空全部翻译历史吗？此操作只清理云端翻译自己的历史记录。')) { localStorage.removeItem(TRANSLATION_HISTORY_KEY); renderTranslationHistory(); toast('翻译历史已清空', 'success'); } });
+  $('#translationProvider').addEventListener('change', (event) => { settings.translationProvider = event.target.value; saveSettings(); updateTranslationProviderStatus(); });
+  $('#saveTranslationProvider').addEventListener('click', () => { settings.translationProvider = $('#translationProvider').value; settings.translationEndpoint = $('#translationEndpoint').value.trim(); settings.translationModel = $('#translationModel').value.trim(); settings.translationApiKey = $('#translationApiKey').value.trim(); saveSettings(); updateTranslationProviderStatus(); toast('翻译服务配置已保存', 'success'); });
+  updateTranslationProviderStatus();
+  renderTranslationHistory();
 
   // 其他示例开关
   $$('.switch:not(:disabled)').forEach((sw) => {
