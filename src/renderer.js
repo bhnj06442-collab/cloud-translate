@@ -14,6 +14,14 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.18': {
+    summary: '更新提示和安装流程已进一步优化。',
+    items: [
+      '缩小发现新版本提示栏，减少对翻译工作的占用。',
+      '确认安装时先通过 Windows 系统 Shell 启动安装器，再安全关闭旧版窗口。',
+      '安装器启动失败时保留窗口并显示明确错误，不再出现窗口关闭但没有反应。'
+    ]
+  },
   '1.0.17': {
     summary: '通讯应用打开界面已改为翻译器式工作台。',
     items: [

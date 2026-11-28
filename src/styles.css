@@ -1194,11 +1194,11 @@ input[type="range"]::-webkit-slider-thumb {
   position: fixed;
   left: 0;
   right: 0;
-  bottom: 18px;
+  bottom: 12px;
   z-index: 120;
   display: flex;
   justify-content: center;
-  padding: 0 22px;
+  padding: 0 12px;
   pointer-events: none;
 }
 .update-dialog {
@@ -1206,9 +1206,9 @@ input[type="range"]::-webkit-slider-thumb {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 12px 14px;
-  width: min(620px, 100%);
-  padding: 9px 13px;
+  gap: 8px 10px;
+  width: min(500px, 100%);
+  padding: 7px 10px;
   pointer-events: auto;
   border: 1px solid var(--accent-line);
   border-radius: var(--radius-lg);
@@ -1217,26 +1217,27 @@ input[type="range"]::-webkit-slider-thumb {
   animation: updateIn 0.28s var(--ease);
 }
 .update-mark {
-  width: 32px;
-  height: 32px;
+  width: 26px;
+  height: 26px;
   display: grid;
   place-items: center;
   border: 1px solid var(--accent-line);
   border-radius: 10px;
   color: var(--accent);
-  font-size: 19px;
+  font-size: 16px;
   text-shadow: 0 0 12px var(--glow);
   background: var(--accent-soft);
 }
-.update-copy h2 { margin: 1px 0 3px; font-size: 15px; letter-spacing: 0.3px; }
-.update-copy p { color: var(--text-soft); font-size: 11px; }
-.update-copy strong { color: var(--accent); font-family: var(--mono); font-size: 11px; }
-.update-note { margin-top: 3px; color: var(--text-mute) !important; }
+.update-copy h2 { margin: 0 0 2px; font-size: 13px; letter-spacing: 0.2px; }
+.update-copy p { color: var(--text-soft); font-size: 10px; }
+.update-copy strong { color: var(--accent); font-family: var(--mono); font-size: 10px; }
+.update-note { margin-top: 2px; color: var(--text-mute) !important; }
 .update-progress { grid-column: 1 / -1; margin-top: 2px; }
-.update-progress-head { display: flex; justify-content: space-between; gap: 12px; color: var(--text-soft); font-size: 11px; }
-.update-progress-head strong { color: var(--accent); font-family: var(--mono); font-size: 11px; }
-.update-progress .bar { margin: 7px 0 0; height: 7px; }
-.update-actions { grid-column: 3; display: flex; justify-content: flex-end; gap: 9px; margin-top: 2px; }
+.update-progress-head { display: flex; justify-content: space-between; gap: 10px; color: var(--text-soft); font-size: 10px; }
+.update-progress-head strong { color: var(--accent); font-family: var(--mono); font-size: 10px; }
+.update-progress .bar { margin: 5px 0 0; height: 5px; }
+.update-actions { grid-column: 3; display: flex; justify-content: flex-end; gap: 6px; margin-top: 0; }
+.update-actions .btn { min-height: 28px; padding: 0 9px; font-size: 10px; }
 @keyframes updateIn { from { opacity: 0; transform: translateY(10px) scale(0.97); } to { opacity: 1; transform: none; } }
 
 /* ---------------------------- 版本更新公告 ---------------------------- */

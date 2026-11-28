@@ -273,11 +273,24 @@ ipcMain.handle('app:install-update', async (_event, { version } = {}) => {
     const destination = downloadedUpdates.get(normalizedVersion);
     if (!destination || !fs.existsSync(destination)) return { ok: false, error: '更新包尚未下载完成' };
     const windowToClose = mainWindow;
-    // 先脱离当前 Electron 进程启动安装器，再关闭旧窗口，避免 close 事件导致安装器没有启动。
-    const installer = spawn(destination, [], { detached: true, stdio: 'ignore', windowsHide: false });
-    installer.unref();
+    // 先交给系统 Shell 启动安装器，再关闭旧窗口，避免窗口退出时安装器也被中断。
+    // shell.openPath 在 Windows 上会使用系统默认执行方式，比直接 spawn .exe 更可靠。
+    let launchError = await shell.openPath(destination);
+    if (launchError) {
+      // 保留直接脱离启动作为兼容回退，兼容部分系统 Shell 配置异常的情况。
+      await new Promise((resolve, reject) => {
+        const installer = spawn(destination, [], { detached: true, stdio: 'ignore', windowsHide: false });
+        const onError = (error) => { installer.removeListener('spawn', onSpawn); reject(error); };
+        const onSpawn = () => { installer.removeListener('error', onError); installer.unref(); resolve(); };
+        installer.once('error', onError);
+        installer.once('spawn', onSpawn);
+      }).then(() => { launchError = ''; }).catch((error) => { launchError = error.message; });
+    }
+    if (launchError) return { ok: false, error: `安装器启动失败：${launchError}` };
     if (windowToClose && !windowToClose.isDestroyed()) {
-      windowToClose.close();
+      setTimeout(() => {
+        if (windowToClose && !windowToClose.isDestroyed()) windowToClose.close();
+      }, 250);
       return { ok: true, version: normalizedVersion, path: destination, installerStarted: true, appClosing: true };
     }
     return { ok: true, version: normalizedVersion, path: destination, installerStarted: true };
