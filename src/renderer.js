@@ -14,6 +14,14 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.10': {
+    summary: '更新流程已改为底部非阻塞更新栏。',
+    items: [
+      '更新提示固定显示在软件底部，不会遮挡翻译器和其他功能。',
+      '点击更新后后台下载，下载期间仍可正常使用云端翻译。',
+      '下载完成后需要用户点击“确认安装”才会启动新版安装程序。'
+    ]
+  },
   '1.0.9': {
     summary: '自动更新机制已全面优化。',
     items: [
@@ -511,6 +519,7 @@ function showUpdatePrompt(current, next, downloadUrl = '') {
   $('#updateNextVersion').textContent = `v${next}`;
   $('#updateOverlay').hidden = false;
   $('#btnUpdateLater').onclick = () => { $('#updateOverlay').hidden = true; };
+  let downloaded = false;
   $('#btnApplyUpdate').onclick = async () => {
     const btn = $('#btnApplyUpdate');
     const status = $('#updateStatus');
@@ -518,19 +527,37 @@ function showUpdatePrompt(current, next, downloadUrl = '') {
     const progressText = $('#updateProgressText');
     const progressBar = $('#updateProgressBar');
     btn.disabled = true;
-    $('#btnUpdateLater').disabled = true;
+    if (downloaded && api.installUpdate) {
+      btn.textContent = '安装中…';
+      status.textContent = `正在启动 v${next} 安装程序，请确认 Windows 系统权限。`;
+      const installResult = await api.installUpdate({ version: next }).catch?.(() => null);
+      if (installResult?.ok) {
+        btn.textContent = '安装程序已启动';
+        status.textContent = '安装程序已启动。你可以继续使用云端翻译，确认安装完成后重新打开即可使用新版本。';
+        toast(`已确认安装 v${next}`, 'success');
+      } else {
+        btn.disabled = false;
+        btn.textContent = '确认安装';
+        status.textContent = `启动安装失败：${installResult?.error || '请稍后重试'}`;
+        toast(status.textContent, 'warn');
+      }
+      return;
+    }
+    $('#btnUpdateLater').disabled = false;
     btn.textContent = '下载中…';
     progress.hidden = false;
-    status.textContent = '正在云端翻译内下载更新包，请保持应用运行…';
+    status.textContent = '正在后台下载更新包，你仍可正常使用翻译器…';
     if (downloadUrl && api.downloadUpdate) {
       const result = await api.downloadUpdate({ version: next, url: downloadUrl }).catch?.(() => null);
       if (result?.ok) {
         try { localStorage.setItem(UPDATE_STORE_KEY, next); } catch { /* 忽略存储异常 */ }
         progressText.textContent = '100%';
         progressBar.style.width = '100%';
-        status.textContent = `安装程序已启动，请确认系统权限以安装 v${next}。安装完成后重新打开云端翻译即可使用新功能。`;
-        btn.textContent = '安装程序已启动';
-        toast(`v${next} 安装程序已在云端翻译内启动`, 'success');
+        downloaded = true;
+        btn.disabled = false;
+        btn.textContent = '确认安装';
+        status.textContent = `v${next} 已下载完成。确认后启动安装程序，期间不会影响你继续使用翻译器。`;
+        toast(`v${next} 更新包已下载完成`, 'success');
         return;
       }
       btn.disabled = false;

@@ -1171,21 +1171,24 @@ input[type="range"]::-webkit-slider-thumb {
 /* ---------------------------- 自动更新提示 ---------------------------- */
 .update-overlay {
   position: fixed;
-  inset: 0;
+  left: 0;
+  right: 0;
+  bottom: 18px;
   z-index: 120;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: rgba(2, 6, 14, 0.68);
-  backdrop-filter: blur(8px);
+  display: flex;
+  justify-content: center;
+  padding: 0 22px;
+  pointer-events: none;
 }
 .update-dialog {
   position: relative;
   display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 16px 14px;
-  width: min(500px, 100%);
-  padding: 24px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px 14px;
+  width: min(820px, 100%);
+  padding: 14px 18px;
+  pointer-events: auto;
   border: 1px solid var(--accent-line);
   border-radius: var(--radius-lg);
   background: var(--panel-solid);
@@ -1212,7 +1215,7 @@ input[type="range"]::-webkit-slider-thumb {
 .update-progress-head { display: flex; justify-content: space-between; gap: 12px; color: var(--text-soft); font-size: 11px; }
 .update-progress-head strong { color: var(--accent); font-family: var(--mono); font-size: 11px; }
 .update-progress .bar { margin: 7px 0 0; height: 7px; }
-.update-actions { grid-column: 2; display: flex; justify-content: flex-end; gap: 9px; margin-top: 2px; }
+.update-actions { grid-column: 3; display: flex; justify-content: flex-end; gap: 9px; margin-top: 2px; }
 @keyframes updateIn { from { opacity: 0; transform: translateY(10px) scale(0.97); } to { opacity: 1; transform: none; } }
 
 /* ---------------------------- 版本更新公告 ---------------------------- */

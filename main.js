@@ -10,6 +10,7 @@ const RELEASE_REPO = 'bhnj06442-collab/cloud-translate';
 const isMac = process.platform === 'darwin';
 const APP_NAME = '云端翻译';
 let mainWindow = null;
+const downloadedUpdates = new Map();
 
 // Windows 任务栏分组与图标依赖 AppUserModelID
 if (process.platform === 'win32') {
@@ -217,9 +218,22 @@ ipcMain.handle('app:download-update', async (_event, { version, url } = {}) => {
         mainWindow.webContents.send('app:update-progress', { version, percent, received, total });
       }
     });
+    downloadedUpdates.set(String(version), destination);
+    return { ok: true, version, path: destination, readyToInstall: true };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+});
+
+ipcMain.handle('app:install-update', async (_event, { version } = {}) => {
+  try {
+    const normalizedVersion = String(version || '');
+    if (!/^\d+\.\d+\.\d+$/.test(normalizedVersion)) return { ok: false, error: '更新版本号无效' };
+    const destination = downloadedUpdates.get(normalizedVersion);
+    if (!destination || !fs.existsSync(destination)) return { ok: false, error: '更新包尚未下载完成' };
     const launchError = await shell.openPath(destination);
     if (launchError) return { ok: false, error: launchError };
-    return { ok: true, version, path: destination };
+    return { ok: true, version: normalizedVersion, path: destination, installerStarted: true };
   } catch (error) {
     return { ok: false, error: error.message };
   }

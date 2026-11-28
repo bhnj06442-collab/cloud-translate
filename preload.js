@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('hello', {
   launchCommunication: (appId) => ipcRenderer.invoke('app:launch-communication', appId),
   checkUpdate: () => ipcRenderer.invoke('app:check-update'),
   downloadUpdate: (payload) => ipcRenderer.invoke('app:download-update', payload),
+  installUpdate: (payload) => ipcRenderer.invoke('app:install-update', payload),
   onUpdateProgress: (cb) => {
     const handler = (_event, progress) => cb(progress);
     ipcRenderer.on('app:update-progress', handler);
