@@ -1213,8 +1213,6 @@ input[type="range"]::-webkit-slider-thumb {
 .tab-network-state.connecting::before, .tab-network-state.retrying::before { background: var(--warn); box-shadow: 0 0 7px var(--warn); animation: networkPulse 1s ease-in-out infinite; }
 .tab-network-state.offline, .tab-network-state.error { color: var(--danger); }
 .tab-network-state.offline::before, .tab-network-state.error::before { background: var(--danger); box-shadow: 0 0 7px var(--danger); }
-.tab-network-state.sleeping { color: var(--text-mute); }
-.tab-network-state.sleeping::before { background: var(--text-mute); box-shadow: none; }
 @keyframes networkPulse { 50% { opacity: .35; transform: scale(.75); } }
 .embedded-tab:hover, .embedded-tab.is-active { border-color: var(--accent-line); color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 12px rgba(0, 212, 255, 0.12); }
 .embedded-tab i:hover { color: #fff; background: var(--danger); box-shadow: 0 0 10px rgba(255, 77, 109, 0.35); }
@@ -1472,7 +1470,7 @@ input[type="range"]::-webkit-slider-thumb {
 .embedded-app-panel[data-tab-theme="light"] #embeddedViewHost { background: #fff; }
 
 .embedded-tab.is-suspended { opacity: .62; border-style: dashed; }
-.embedded-tab.is-suspended::after { content: "休眠"; margin-left: 3px; font-size: 9px; color: var(--text-mute); }
+.embedded-tab.is-suspended::after { content: "恢复中"; margin-left: 3px; font-size: 9px; color: var(--text-mute); }
 
 /* ---------------------------- 安全诊断中心 ---------------------------- */
 .security-summary { display: flex; align-items: center; justify-content: space-between; gap: 18px; }

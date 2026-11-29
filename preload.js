@@ -91,4 +91,12 @@ contextBridge.exposeInMainWorld('hello', {
     ipcRenderer.on('quota:changed', handler);
     return () => ipcRenderer.removeListener('quota:changed', handler);
   }
+  ,showChatNotification: (payload) => ipcRenderer.invoke('chat:notify', payload)
+  ,setUnreadBadge: (payload) => ipcRenderer.invoke('chat:unread', payload)
+  ,onChatNotifyClick: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const handler = (_event, payload) => cb(payload);
+    ipcRenderer.on('chat-notify:click', handler);
+    return () => ipcRenderer.removeListener('chat-notify:click', handler);
+  }
 });

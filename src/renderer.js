@@ -15,6 +15,7 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { v: 2, separate: false, enterTranslate: true, confirm: true, blockChinese: true, noPunctuation: false, stripPeriod: false, sendTarget: 'en-US', boxStyle: 'compact-back', autoTranslate: true, history: true, ownMessage: true, receiveSource: 'auto', readTarget: 'zh-CN', showActions: true, divider: true, fontFamily: '', fontSize: 15, color: '', bold: false, italic: false };
 
 const RELEASE_NOTES = {
+  '1.0.50': { summary: '取消账号休眠：所有打开的账号一直在后台实时运行，新增系统消息通知、未读角标和托盘常驻。', items: ['删除“最多 3 个活跃账号”和长时间不用自动休眠删除的机制，启动后所有账号自动在后台上线，切换账号不再重新加载。', '每条新消息都会弹出 Windows 系统通知，标题显示“账号名 · 联系人”，开启接收翻译时附带中文译文；点击通知直接打开对应账号和聊天。', '网页没有发出通知但未读数增加时，3 秒后自动补发提醒，确保不漏消息；正在查看的账号不重复弹窗。', '任务栏图标显示未读总数红色角标，窗口不在前台时收到消息会闪烁提醒，托盘提示显示未读条数。', '“关闭时最小化到托盘”默认开启，点关闭后缩到托盘继续收消息；后台账号页面异常退出时自动在后台重建。'] },
   '1.0.49': { summary: '应用标签栏重做：删除“应用标签页”标题，账号多了也不用横向滚动查找。', items: ['标签按窗口宽度自动排布，不再出现横向滚动条；放不下的账号收进“更多 N”按钮，当前账号始终显示在标签栏上。', '新增“全部账号”面板：按 WhatsApp、Telegram、Signal 分组列出所有账号，显示在线状态、未读消息和当前账号，可搜索名称快速打开。', '支持快捷键 Ctrl+K 打开全部账号，↑↓ 选择、回车打开、Esc 关闭；面板内可直接关闭账号或添加新账号，右键可重命名。', '“更多”和“全部账号”按钮在有未读消息时显示红点；每个标签前加入应用图标，混排时一眼区分。', '窗口缩放时实时重新计算，左侧账号列布局下仍完整列出所有账号。'] },
   '1.0.48': { summary: '每位新用户赠送 10 万字符额度；翻译通道默认改为 AI 大模型翻译。', items: ['新用户注册后自动获得 10 万永久字符额度，额度变动记录中可查看赠送明细。', '翻译通道默认使用 AI 大模型翻译，在“设置 → AI 翻译设置”中填写服务地址、模型和密钥即可启用。', '未配置或 AI 服务暂时不可用时，自动由智能高速通道（Google 神经网络翻译）接替，聊天翻译不中断，界面会标明当前实际使用的通道。', 'AI 回落期间的译文不会写入 AI 缓存，服务恢复后自动重新使用 AI 翻译。'] },
   '1.0.47': { summary: 'WhatsApp / Telegram 聊天内实时翻译上线，翻译设置全面重做并真正生效，新增字符额度明细页面。', items: ['接收的外文消息会在原文下方画一条实线，实线下方显示中文译文，可一键刷新或复制；打开会话时自动翻译屏幕上的历史记录。', '输入框输入中文后按回车自动翻译成目标语言，并弹出含回翻中文的二次确认；确认无误后再按一次回车发送，Esc 取消。', '英语区分美式、英式和通用三种，美式与英式会自动统一拼写（如 color / colour）。', '翻译设置按市面翻译器重做：发送消息、接收与阅读、账号布局、译文字体四个分区，点开即可看到全部选项，字体、字号、颜色、加粗、斜体实时作用到聊天译文。', '左侧栏新增“字符额度”：显示总额度、累计消耗、余额，按发送翻译、回翻校对、接收翻译、历史记录分类统计，每日消耗和每一笔明细都可筛选查询。', '设置页新增 AI 翻译通道，可选接入兼容 OpenAI 的大模型进一步提升译文质量；相同内容命中本地缓存时不重复扣额度。'] },
@@ -268,8 +269,9 @@ const DEFAULT_SETTINGS = {
   motion: true,
   grid: true,
   autoUpdate: true,
-  minimizeToTray: false,
+  minimizeToTray: true,
   notifications: true,
+  bgRunV1: true,
   autoStart: false,
   language: 'zh-CN',
   translationProvider: 'demo',
@@ -310,6 +312,12 @@ function loadSettings() {
     const raw = localStorage.getItem(STORE_KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
     const parsed = JSON.parse(raw);
+    // v1.0.50：所有账号改为后台常驻，旧用户一次性开启“关闭时缩到托盘”，之后尊重用户的选择。
+    if (!parsed.bgRunV1) {
+      parsed.minimizeToTray = true;
+      parsed.bgRunV1 = true;
+      try { localStorage.setItem(STORE_KEY, JSON.stringify(parsed)); } catch { /* 忽略存储异常 */ }
+    }
     return { ...DEFAULT_SETTINGS, ...parsed, language: parsed.language === 'en-US' ? 'en-US' : 'zh-CN', autoUpdate: true };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -339,7 +347,7 @@ function setAuthMode(mode) {
 function setAuthGate(authenticated, username = '') {
   const gate = $('#authGate'); if (!gate) return;
   gate.hidden = Boolean(authenticated);
-  if (authenticated) { $('#currentUsername').textContent = username || '本地用户'; $('#authPassword').value = ''; }
+  if (authenticated) { $('#currentUsername').textContent = username || '本地用户'; $('#authPassword').value = ''; if (typeof scheduleEmbeddedWarmup === 'function') scheduleEmbeddedWarmup(); }
 }
 async function initializeAuth() {
   const state = await api.authStatus?.().catch?.(() => null);
@@ -738,8 +746,7 @@ const APPS = [
 ];
 
 const APP_TAB_META_KEY = 'cloudtranslate.embedded-tabs.v1';
-const MAX_ACTIVE_EMBEDDED_VIEWS = 3;
-let activeEmbeddedViewBudget = MAX_ACTIVE_EMBEDDED_VIEWS;
+// v1.0.50：取消休眠预算，所有已打开账号常驻后台实时收消息。
 let contextTabId = null;
 let embeddedUsageClock = 0;
 let appQuery = '';
@@ -755,7 +762,7 @@ const webviewCrashHistory = new Map();
 const WEBVIEW_CRASH_WINDOW_MS = 5 * 60 * 1000;
 const WEBVIEW_CRASH_LIMIT = 3;
 const RETRYABLE_WEBVIEW_ERRORS = new Set([-106, -105, -21, -101, -118, -7]);
-const NETWORK_STATE_LABELS = { online: '在线', connecting: '连接中', retrying: '重连中', offline: '离线', error: '失败', sleeping: '休眠' };
+const NETWORK_STATE_LABELS = { online: '在线', connecting: '连接中', retrying: '重连中', offline: '离线', error: '失败' };
 
 function appCardHtml(app) {
   const tagHtml = app.tags.map((t) => `<span class="tag tag-muted">${t}</span>`).join('');
@@ -818,7 +825,7 @@ function renderEmbeddedTabs() {
     button.setAttribute('role', 'tab');
     button.setAttribute('aria-selected', String(tab.id === activeEmbeddedTab));
     // 尚未加载或因内存预算休眠的网页标签没有 WebView，显示“休眠”，点击后立即恢复，避免误显示为“连接中”。
-    const state = !tab.native && !embeddedViews.has(tab.id) ? 'sleeping' : (tab.networkState || 'connecting');
+    const state = tab.networkState || 'connecting';
     button.title = `${tab.customName || tab.name} · ${NETWORK_STATE_LABELS[state] || '未知'}`;
     button.innerHTML = `<s class="tab-app tab-app-${tabAppId(tab)}" aria-hidden="true">${(CT_APP_NAMES[tabAppId(tab)] || tab.name || '?').slice(0, 1)}</s><span>${ctEscape(tab.customName || tab.name)}</span>${tab.unread ? `<em class="tab-unread" title="${tab.unread} 条未读">${tab.unread > 99 ? '99+' : tab.unread}</em>` : ''}<b class="tab-network-state ${state}" title="${NETWORK_STATE_LABELS[state] || '未知'}">${NETWORK_STATE_LABELS[state] || '未知'}</b><i data-tab-close="${tab.id}" title="关闭标签">×</i>`;
     tabs.insertBefore(button, $('#embeddedMore') || add);
@@ -1004,11 +1011,8 @@ function bindEmbeddedNetworkEvents(tab, view) {
       return;
     }
     setTabNetworkState(tab.id, 'retrying');
-    if (activeEmbeddedTab === tab.id) {
-      setTimeout(() => {
-        if (embeddedTabs.has(tab.id) && !embeddedViews.has(tab.id)) activateEmbeddedTab(tab.id);
-      }, 1000);
-    }
+    // 当前账号和后台账号都会自动重建，保证后台账号也不会因进程退出而漏收消息。
+    setTimeout(() => rebuildEmbeddedTabInBackground(tab.id), activeEmbeddedTab === tab.id ? 1000 : 1500);
     toast(`${tab.customName || tab.name} 页面进程已恢复`, 'warn');
     if (event?.reason === 'crashed') toast('应用页面异常退出，正在重新加载', 'warn');
   });
@@ -1189,34 +1193,31 @@ function createEmbeddedView(tab) {
   view.addEventListener('did-fail-load', (event) => { if (event.errorCode !== -3 && event.isMainFrame !== false) toast(`${tab.customName || tab.name} 页面加载失败（${event.errorCode}），请点击“刷新”重试`, 'warn'); });
   $('#embeddedViewHost').appendChild(view); embeddedViews.set(tab.id, view); tab.suspended = false; tab.networkState = 'connecting'; return view;
 }
-function suspendEmbeddedTab(id) {
-  if (id === activeEmbeddedTab) return false;
-  const view = embeddedViews.get(id); const tab = embeddedTabs.get(id); if (!view || !tab) return false;
-  if (tab.native) return false; // Signal 运行在独立官方进程中，不占用云端翻译渲染进程内存，保持在线接收消息。
-  view.stop?.(); view.remove(); embeddedViews.delete(id); tab.suspended = true; return true;
+/* 后台常驻：启动（登录）后错峰为每个账号创建页面，未激活的账号隐藏在后台持续在线。 */
+let embeddedWarmTimer = 0;
+const EMBEDDED_WARM_GAP_MS = 1200;
+function isAuthLocked() { const gate = document.getElementById('authGate'); return Boolean(gate && !gate.hidden); }
+function warmNextEmbeddedTab() {
+  embeddedWarmTimer = 0;
+  if (isAuthLocked()) return;
+  const next = sortedEmbeddedTabs().find((tab) => !embeddedViews.has(tab.id) && !tab.crashGuardOpen);
+  if (!next) return;
+  const view = createEmbeddedView(next);
+  if (next.id !== activeEmbeddedTab) view.hidden = true;
+  renderEmbeddedTabs();
+  embeddedWarmTimer = setTimeout(warmNextEmbeddedTab, EMBEDDED_WARM_GAP_MS);
 }
-function enforceEmbeddedMemoryBudget() {
-  const active = sortedEmbeddedTabs().filter((tab) => !tab.native && embeddedViews.has(tab.id));
-  if (active.length <= activeEmbeddedViewBudget) return;
-  active.filter((tab) => tab.id !== activeEmbeddedTab).sort((a, b) => (a.lastUsedAt || 0) - (b.lastUsedAt || 0)).slice(0, active.length - activeEmbeddedViewBudget).forEach((tab) => suspendEmbeddedTab(tab.id));
-  saveEmbeddedMeta();
+function scheduleEmbeddedWarmup(delay = 600) {
+  if (embeddedWarmTimer) return;
+  embeddedWarmTimer = setTimeout(warmNextEmbeddedTab, delay);
 }
-async function refreshEmbeddedMemoryBudget() {
-  if (!api.getSystemMemoryInfo) return;
-  try {
-    const memory = await api.getSystemMemoryInfo();
-    const availableKiB = Number(memory?.free) || 0;
-    const nextBudget = availableKiB > 0 && availableKiB < 1024 * 1024
-      ? 1
-      : availableKiB > 0 && availableKiB < 2 * 1024 * 1024 ? 2 : MAX_ACTIVE_EMBEDDED_VIEWS;
-    if (nextBudget !== activeEmbeddedViewBudget) {
-      activeEmbeddedViewBudget = nextBudget;
-      enforceEmbeddedMemoryBudget();
-      renderEmbeddedTabs();
-    }
-  } catch {
-    // 某些平台不提供可用内存数据，继续使用默认预算。
-  }
+function rebuildEmbeddedTabInBackground(id) {
+  const tab = embeddedTabs.get(id);
+  if (!tab || embeddedViews.has(id) || tab.crashGuardOpen) return;
+  if (activeEmbeddedTab === id && !$('#embeddedAppPanel').hidden) { activateEmbeddedTab(id); return; }
+  const view = createEmbeddedView(tab);
+  view.hidden = id !== activeEmbeddedTab;
+  renderEmbeddedTabs();
 }
 function applyEmbeddedTheme(tab) {
   const panel = $('#embeddedAppPanel');
@@ -1227,7 +1228,7 @@ function activateEmbeddedTab(id) {
   const panel = $('#embeddedAppPanel'); const tab = embeddedTabs.get(id); if (!tab) return;
   activeEmbeddedTab = id; ctState.appFilter = tabAppId(tab); tab.lastUsedAt = ++embeddedUsageClock; panel.hidden = false; panel.classList.remove('app-center-mode'); applyEmbeddedTheme(tab); $('#signalLinkingNotice').hidden = true; const view = embeddedViews.get(id) || createEmbeddedView(tab);
   embeddedViews.forEach((item, viewId) => { item.hidden = viewId !== id; setEmbeddedBackgroundPolicy(item, viewId !== id); });
-  setEmbeddedBackgroundPolicy(view, false); scheduleNativeSync(); enforceEmbeddedMemoryBudget(); renderEmbeddedTabs(); updateEmbeddedNetworkBanner(); renderEmbeddedTranslationSettings();
+  setEmbeddedBackgroundPolicy(view, false); scheduleNativeSync(); renderEmbeddedTabs(); updateEmbeddedNetworkBanner(); renderEmbeddedTranslationSettings();
 }
 function nextEmbeddedTabName(name) {
   const used = new Set(Array.from(embeddedTabs.values()).filter((tab) => tab.name === name).map((tab) => tab.customName || tab.name));
@@ -1850,6 +1851,7 @@ function init() {
   renderApps();
   renderEmbeddedTabs();
   initChatTranslationUi();
+  scheduleEmbeddedWarmup(900);
   renderHomeRelease(currentAppInfo?.version || '1.0.21');
   fillAppInfo().then((info) => {
     currentAppInfo = info;
@@ -1864,9 +1866,8 @@ function init() {
 window.addEventListener('focus', () => scheduleUpdateCheck(150, true));
 document.addEventListener('visibilitychange', () => {
   embeddedViews.forEach((view) => setEmbeddedBackgroundPolicy(view, document.hidden || view !== getActiveEmbeddedView()));
-  if (!document.hidden) { refreshEmbeddedMemoryBudget(); scheduleUpdateCheck(150, true); }
+  if (!document.hidden) scheduleUpdateCheck(150, true);
 });
-setInterval(refreshEmbeddedMemoryBudget, 15000);
 document.addEventListener('pointerdown', () => scheduleUpdateCheck(1600));
 document.addEventListener('keydown', () => scheduleUpdateCheck(1600));
 document.addEventListener('DOMContentLoaded', init);

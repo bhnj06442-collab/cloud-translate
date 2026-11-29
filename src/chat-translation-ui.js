@@ -92,10 +92,76 @@ function setTranslationValue(key, value) {
 function updateEmbeddedTranslation(key, value) { setTranslationValue(key, value); }
 
 /* ---------------------------- WebView 桥接 ---------------------------- */
+/* ---------------------------- 后台消息提醒 ---------------------------- */
+const CT_FALLBACK_NOTIFY_MS = 3000;
+const CT_STARTUP_QUIET_MS = 10000;
+const ctNotifyState = { pageNotifyAt: new Map(), fallbackTimers: new Map(), badgeTotal: -1, sent: [] };
+function ctTabLabel(tab) { return tab.customName || tab.name || CT_APP_NAMES[tabAppId(tab)] || '账号'; }
+function ctShouldAlert(tab) {
+  if (settings.notifications === false) return false;
+  const panel = $('#embeddedAppPanel');
+  return document.hidden || !document.hasFocus() || activeEmbeddedTab !== tab.id || !panel || panel.hidden || panel.classList.contains('app-center-mode');
+}
+function ctSendNotification(tab, payload) {
+  const message = { tabId: tab.id, id: String(payload.id || ''), title: String(payload.title || '').slice(0, 120), body: String(payload.body || '').slice(0, 600) };
+  ctNotifyState.sent.push({ ...message, at: Date.now() }); if (ctNotifyState.sent.length > 50) ctNotifyState.sent.shift();
+  if (!api.showChatNotification) return;
+  Promise.resolve(api.showChatNotification(message)).catch(() => null);
+}
+function handlePageNotification(tab, data) {
+  if (!data || typeof data !== 'object') return;
+  ctNotifyState.pageNotifyAt.set(tab.id, Date.now());
+  if (!ctShouldAlert(tab)) return;
+  const title = String(data.title || '').trim() || '新消息';
+  const body = String(data.body || '').trim();
+  const translated = String(data.translated || '').trim();
+  ctSendNotification(tab, { id: data.id, title: `${ctTabLabel(tab)} · ${title}`, body: translated && translated !== body ? `${body}\n译：${translated}` : (body || '你收到一条新消息') });
+}
+function scheduleUnreadFallback(tab, unread, previous, createdAt) {
+  // 页面自身没有发出通知时（例如网页未开启通知、Telegram 静默模式），按未读数补发一条提醒，确保不漏消息。
+  if (unread <= previous || Date.now() - createdAt < CT_STARTUP_QUIET_MS) return;
+  const increasedAt = Date.now();
+  clearTimeout(ctNotifyState.fallbackTimers.get(tab.id));
+  ctNotifyState.fallbackTimers.set(tab.id, setTimeout(() => {
+    ctNotifyState.fallbackTimers.delete(tab.id);
+    if (!embeddedTabs.has(tab.id) || (tab.unread || 0) <= 0) return;
+    if ((ctNotifyState.pageNotifyAt.get(tab.id) || 0) >= increasedAt - 1500) return;
+    if (!ctShouldAlert(tab)) return;
+    ctSendNotification(tab, { id: '', title: `${ctTabLabel(tab)} · 收到新消息`, body: `当前有 ${tab.unread} 条未读消息，点击查看。` });
+  }, CT_FALLBACK_NOTIFY_MS));
+}
+function drawUnreadBadge(total) {
+  try {
+    const canvas = document.createElement('canvas'); canvas.width = 32; canvas.height = 32;
+    const g = canvas.getContext('2d');
+    g.fillStyle = '#ff3b5c'; g.beginPath(); g.arc(16, 16, 15, 0, Math.PI * 2); g.fill();
+    g.lineWidth = 2; g.strokeStyle = '#ffffff'; g.stroke();
+    const text = total > 99 ? '99+' : String(total);
+    g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = `bold ${text.length > 2 ? 12 : text.length > 1 ? 16 : 19}px "Segoe UI", Arial, sans-serif`;
+    g.fillText(text, 16, 17);
+    return canvas.toDataURL('image/png');
+  } catch { return ''; }
+}
+function updateUnreadBadge() {
+  const total = sortedEmbeddedTabs().reduce((sum, tab) => sum + (tab.unread || 0), 0);
+  if (total === ctNotifyState.badgeTotal) return;
+  ctNotifyState.badgeTotal = total;
+  if (api.setUnreadBadge) Promise.resolve(api.setUnreadBadge({ total, badge: total > 0 ? drawUnreadBadge(total) : '' })).catch(() => null);
+}
+function openTabFromNotification(payload) {
+  const tabId = String(payload?.tabId || '');
+  if (!embeddedTabs.has(tabId)) return;
+  activateEmbeddedTab(tabId);
+  const view = embeddedViews.get(tabId);
+  if (payload?.id && view?.tagName === 'WEBVIEW') { try { view.send('ct:notify-click', String(payload.id)); } catch { /* 页面正在重载 */ } }
+}
 function attachChatBridge(tab, view) {
+  const createdAt = Date.now();
   view.addEventListener('dom-ready', () => pushChatConfig(tab));
   view.addEventListener('ipc-message', (event) => {
     if (event.channel === 'ct:ready') pushChatConfig(tab);
+    else if (event.channel === 'ct:notify') handlePageNotification(tab, event.args?.[0]);
     else if (event.channel === 'ct:quota-empty') {
       if (Date.now() - ctState.quotaWarnAt > 60000) { ctState.quotaWarnAt = Date.now(); toast('字符额度不足，聊天翻译已暂停。请到“字符额度”页面申请增加额度。', 'warn'); }
     }
@@ -103,7 +169,8 @@ function attachChatBridge(tab, view) {
   view.addEventListener('page-title-updated', (event) => {
     const match = String(event.title || '').match(/\((\d{1,5})\)/);
     const unread = match ? Number(match[1]) : 0;
-    if (unread !== (tab.unread || 0)) { tab.unread = unread; renderEmbeddedTabs(); }
+    const previous = tab.unread || 0;
+    if (unread !== previous) { tab.unread = unread; renderEmbeddedTabs(); scheduleUnreadFallback(tab, unread, previous, createdAt); }
   });
 }
 
@@ -249,6 +316,7 @@ function fitEmbeddedTabs() {
   const count = $('#embeddedAllCount'); if (count) count.textContent = String(total);
   const unread = sortedEmbeddedTabs().reduce((sum, tab) => sum + (tab.unread || 0), 0);
   $('#embeddedAll')?.classList.toggle('has-unread', unread > 0);
+  updateUnreadBadge();
   if (settings.accountPosition === 'left' || !nodes.length || !tabs.clientWidth) { more.hidden = true; return; }
   const addWidth = ($('#embeddedAdd')?.offsetWidth || 28) + CT_TAB_GAP;
   const slots = (width) => Math.max(1, Math.floor((width + CT_TAB_GAP) / (CT_TAB_MIN_WIDTH + CT_TAB_GAP)));
@@ -270,7 +338,7 @@ function fitEmbeddedTabs() {
   more.title = hiddenUnread ? `还有 ${hidden} 个账号，${hiddenUnread} 条未读（Ctrl+K）` : `还有 ${hidden} 个账号（Ctrl+K）`;
 }
 function scheduleFitEmbeddedTabs() { cancelAnimationFrame(ctFitFrame); ctFitFrame = requestAnimationFrame(fitEmbeddedTabs); }
-function switcherState(tab) { return !tab.native && !embeddedViews.has(tab.id) ? 'sleeping' : (tab.networkState || 'connecting'); }
+function switcherState(tab) { return tab.networkState || 'connecting'; }
 function renderEmbeddedSwitcher() {
   const list = $('#embeddedSwitcherList'); if (!list) return;
   const query = ($('#embeddedSwitcherSearch')?.value || '').trim().toLowerCase();
@@ -484,6 +552,7 @@ function bindQuotaPage() {
 
 /* ---------------------------- 启动 ---------------------------- */
 async function initChatTranslationUi() {
+  api.onChatNotifyClick?.(openTabFromNotification);
   bindTranslationPanel(); bindAccountLayout(); bindAiSettings(); bindQuotaPage();
   const info = await Promise.resolve(api.translatorConfig?.()).catch(() => null);
   if (info) {

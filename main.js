@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, shell, nativeTheme, Menu, Tray, session, net, safeStorage, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, nativeTheme, Menu, Tray, session, net, safeStorage, clipboard, Notification, nativeImage } = require('electron');
 const path = require('path');
 const https = require('https');
 const fs = require('fs');
@@ -180,7 +180,9 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       webviewTag: true,
-      spellcheck: false
+      spellcheck: false,
+      // 最小化或缩到托盘时宿主页面也保持全速运行，确保所有账号实时收消息。
+      backgroundThrottling: false
     }
   });
 
@@ -213,6 +215,7 @@ function createWindow() {
     }
   };
   mainWindow.on('maximize', sendMaxState);
+  mainWindow.on('focus', () => { try { mainWindow.flashFrame(false); } catch { /* 部分平台不支持 */ } });
   mainWindow.on('unmaximize', sendMaxState);
 
   mainWindow.on('closed', () => {
@@ -357,6 +360,50 @@ app.on('before-quit', (event) => {
 
 app.on('window-all-closed', () => {
   if (!isMac) app.quit();
+});
+
+/* ------------------------------ 后台消息通知 ------------------------------ */
+const chatNotifications = new Set();
+let lastUnreadTotal = 0;
+function revealMainWindow() {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show(); mainWindow.focus();
+  try { mainWindow.flashFrame(false); } catch { /* 部分平台不支持 */ }
+}
+ipcMain.handle('chat:notify', (event, payload = {}) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) return { ok: false, error: '无效来源' };
+  if (!Notification.isSupported()) return { ok: false, error: '系统不支持通知' };
+  const title = String(payload.title || '云端翻译').slice(0, 120);
+  const body = String(payload.body || '').slice(0, 600);
+  const tabId = String(payload.tabId || '').slice(0, 100);
+  const id = String(payload.id || '').slice(0, 40);
+  const notification = new Notification({ title, body, icon: path.join(__dirname, 'assets', 'icon.png'), silent: Boolean(payload.silent) });
+  chatNotifications.add(notification);
+  if (chatNotifications.size > 30) { const first = chatNotifications.values().next().value; chatNotifications.delete(first); try { first.close(); } catch { /* 已关闭 */ } }
+  notification.on('click', () => {
+    revealMainWindow();
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('chat-notify:click', { tabId, id });
+    chatNotifications.delete(notification);
+  });
+  notification.on('close', () => chatNotifications.delete(notification));
+  notification.show();
+  if (!mainWindow.isFocused()) { try { mainWindow.flashFrame(true); } catch { /* 部分平台不支持 */ } }
+  return { ok: true };
+});
+ipcMain.handle('chat:unread', (event, payload = {}) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) return { ok: false };
+  const total = Math.max(0, Math.min(99999, Number(payload.total) || 0));
+  if (process.platform === 'win32') {
+    try {
+      if (total > 0 && typeof payload.badge === 'string' && payload.badge.startsWith('data:image/png;base64,') && payload.badge.length < 200000) mainWindow.setOverlayIcon(nativeImage.createFromDataURL(payload.badge), `${total} 条未读消息`);
+      else mainWindow.setOverlayIcon(null, '');
+    } catch { /* 任务栏不可用时忽略 */ }
+  } else if (typeof app.setBadgeCount === 'function') { try { app.setBadgeCount(total); } catch { /* 忽略 */ } }
+  if (tray) tray.setToolTip(total ? `云端翻译 · ${total} 条未读消息` : '云端翻译 · 所有账号后台在线');
+  if (total > lastUnreadTotal && !mainWindow.isFocused()) { try { mainWindow.flashFrame(true); } catch { /* 忽略 */ } }
+  lastUnreadTotal = total;
+  return { ok: true, total };
 });
 
 /* ------------------------------ IPC ------------------------------ */

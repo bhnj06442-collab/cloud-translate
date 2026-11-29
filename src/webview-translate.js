@@ -7,7 +7,7 @@
    - 只与云端翻译主进程通信，页面脚本无法访问本脚本的任何对象
    ============================================================ */
 
-const { ipcRenderer } = require('electron');
+const { ipcRenderer, webFrame } = require('electron');
 
 const state = {
   config: null,
@@ -514,6 +514,60 @@ ipcRenderer.on('ct:config', (_event, config) => {
   if (languageChanged || togglesChanged || (previous && !previous.enabled)) resetAll(); else scheduleScan(60);
   if (state.confirm) renderConfirm();
 });
+/* ---------------------------- 后台消息通知 ----------------------------
+ * 在页面主世界接管 Notification / ServiceWorkerRegistration.showNotification：
+ * 页面始终认为通知权限已开启，每条新消息通知交给云端翻译用系统通知弹出（附中文译文），
+ * 点击通知后回到对应账号并触发页面原本的点击行为（打开对应聊天）。 */
+const NOTIFY_HOOK = `(() => {
+  if (window.__ctNotifyHooked) return; window.__ctNotifyHooked = true;
+  let seq = 0; const live = new Map();
+  const post = (title, options) => { const o = options || {}; const id = 'n' + (++seq) + '-' + Date.now(); window.postMessage({ __ctNotify: 'show', id, title: String(title || ''), body: String(o.body || ''), tag: String(o.tag || '') }, '*'); return id; };
+  class CTNotification extends EventTarget {
+    constructor(title, options) {
+      super(); const o = options || {};
+      this.title = String(title || ''); this.body = String(o.body || ''); this.tag = String(o.tag || ''); this.data = o.data === undefined ? null : o.data; this.icon = o.icon || ''; this.silent = Boolean(o.silent);
+      this.onclick = null; this.onclose = null; this.onshow = null; this.onerror = null;
+      this.__ctId = post(title, o); live.set(this.__ctId, this); if (live.size > 60) live.delete(live.keys().next().value);
+      setTimeout(() => { const ev = new Event('show'); this.dispatchEvent(ev); if (typeof this.onshow === 'function') this.onshow(ev); }, 0);
+    }
+    close() { if (!live.delete(this.__ctId)) return; const ev = new Event('close'); this.dispatchEvent(ev); if (typeof this.onclose === 'function') this.onclose(ev); }
+    static get permission() { return 'granted'; }
+    static requestPermission(callback) { if (typeof callback === 'function') callback('granted'); return Promise.resolve('granted'); }
+    static get maxActions() { return 0; }
+  }
+  try { Object.defineProperty(window, 'Notification', { value: CTNotification, configurable: true, writable: true }); } catch {}
+  try { if (window.ServiceWorkerRegistration) ServiceWorkerRegistration.prototype.showNotification = function (title, options) { post(title, options); return Promise.resolve(); }; } catch {}
+  try { if (navigator.permissions && navigator.permissions.query) { const query = navigator.permissions.query.bind(navigator.permissions); navigator.permissions.query = (desc) => desc && desc.name === 'notifications' ? Promise.resolve({ state: 'granted', status: 'granted', name: 'notifications', onchange: null, addEventListener() {}, removeEventListener() {} }) : query(desc); } } catch {}
+  window.addEventListener('message', (e) => {
+    if (e.source !== window || !e.data || e.data.__ctNotify !== 'click') return;
+    const n = live.get(e.data.id); if (!n) return;
+    try { window.focus(); } catch {}
+    const ev = new Event('click', { cancelable: true }); n.dispatchEvent(ev); if (typeof n.onclick === 'function') n.onclick.call(n, ev);
+  });
+})();`;
+try { webFrame.executeJavaScript(NOTIFY_HOOK).catch(() => {}); } catch { /* 页面不支持时退回未读数提醒 */ }
+const notifyState = { lastAt: 0, burst: 0 };
+window.addEventListener('message', async (event) => {
+  if (event.source !== window || !event.data || event.data.__ctNotify !== 'show') return;
+  const now = Date.now();
+  if (now - notifyState.lastAt > 10000) notifyState.burst = 0;
+  notifyState.lastAt = now; notifyState.burst += 1;
+  if (notifyState.burst > 20) return; // 防止页面异常时短时间内刷屏
+  const id = String(event.data.id || '').slice(0, 40);
+  const title = String(event.data.title || '').slice(0, 120);
+  const body = String(event.data.body || '').slice(0, 400);
+  let translated = '';
+  const receive = state.config?.receive || {};
+  if (state.config?.enabled && receive.autoTranslate !== false && body && needsTranslation(body) && Date.now() > state.quotaBlockedUntil) {
+    const result = await Promise.race([
+      requestTranslation({ kind: 'receive', text: body, source: receive.source || 'auto', target: receive.target || 'zh-CN' }),
+      new Promise((resolve) => setTimeout(() => resolve(null), 2500))
+    ]);
+    if (result?.ok && result.text && !result.sameLanguage) translated = String(result.text).slice(0, 400);
+  }
+  ipcRenderer.sendToHost('ct:notify', { id, title, body, translated, tag: String(event.data.tag || '').slice(0, 80) });
+});
+ipcRenderer.on('ct:notify-click', (_event, id) => { window.postMessage({ __ctNotify: 'click', id: String(id || '') }, '*'); });
 ipcRenderer.on('ct:quota', (_event, payload) => { if (payload && payload.available > 0) state.quotaBlockedUntil = 0; });
 function ready() {
   ipcRenderer.sendToHost('ct:ready', { href: location.href });
