@@ -58,7 +58,7 @@
         <div class="status-strip">
           <span class="pulse-dot"></span>
           <span class="mono-label">ENGINE ONLINE</span>
-          <span class="status-ver" id="sideVersion">v1.0.34</span>
+          <span class="status-ver" id="sideVersion">v1.0.35</span>
         </div>
 
         <div class="user-chip">
@@ -130,7 +130,7 @@
             </div>
             <div class="card stat">
               <span class="stat-label">版本</span>
-              <strong class="stat-value" id="statVersion">v1.0.34</strong>
+              <strong class="stat-value" id="statVersion">v1.0.35</strong>
               <span class="stat-hint">Electron 桌面运行时</span>
             </div>
           </div>
@@ -160,7 +160,7 @@
         <section class="page" id="page-appcenter">
           <div class="page-head">
             <h1>应用中心</h1>
-            <p>选择应用后，直接在云端翻译内部打开独立工作窗口。</p>
+            <p>WhatsApp 和 Telegram 在云端翻译内部打开；Signal 使用官方桌面端显示真实二维码。</p>
           </div>
 
           <div class="appcenter-toolbar">
@@ -271,7 +271,7 @@
           <div class="card pad about-card">
             <div class="about-logo"><img src="../assets/icon.png" alt="云端翻译" /></div>
             <div class="about-text">
-              <h2>云端翻译 <span class="tag" id="aboutVersionTag">v1.0.34</span></h2>
+              <h2>云端翻译 <span class="tag" id="aboutVersionTag">v1.0.35</span></h2>
               <p>云端翻译是一款干净、安全、注重隐私的桌面翻译工具。应用采用本地安全隔离设计，界面简洁，更新来源可验证，让日常翻译更安心。</p>
               <div class="row wrap gap-sm">
                 <button class="btn btn-secondary" id="btnCheckUpdate">检查更新</button>
@@ -323,7 +323,7 @@
         <button class="btn btn-secondary btn-sm" id="embeddedClose">关闭</button>
       </div>
     </div>
-    <div class="signal-linking-notice" id="signalLinkingNotice" hidden role="note">Signal 官方不提供 Web 扫码登录页。请安装并打开官方 Signal Desktop，在桌面端显示二维码后，用手机 Signal → 设置 → 已连接设备 → 连接新设备进行扫描。</div>
+    <div class="signal-linking-notice" id="signalLinkingNotice" hidden role="note">Signal 官方不提供可嵌入的 Web 扫码登录页。请使用应用中心的“安装并打开”，由官方 Signal Desktop 显示真实二维码，再用手机 Signal → 设置 → 已连接设备 → 连接新设备进行扫描。</div>
     <div class="embedded-network-banner" id="embeddedNetworkBanner" hidden role="status" aria-live="polite">
       <span class="network-status-dot" id="embeddedNetworkDot"></span>
       <span id="embeddedNetworkMessage">正在连接应用…</span>
@@ -335,21 +335,42 @@
         <div id="embeddedViewHost"></div>
       </div>
       <aside class="embedded-translate-panel">
-        <div class="translation-settings-head"><div><span class="mono-label">WINDOW CONFIGURATION</span><h2>翻译设置</h2></div><span class="tag tag-neon">AI TRANSLATION</span></div>
-        <div class="translation-window-card"><span class="field-label">窗口标题</span><strong id="translationWindowTitle">—</strong><span class="field-label">应用名称</span><input id="translationAppName" type="text" maxlength="40" placeholder="使用原应用名称" /></div>
-        <div class="translation-settings-grid">
-          <label class="field"><span class="field-label">翻译服务</span><select id="embeddedProvider"><option value="google">谷歌翻译</option><option value="openai">OpenAI-compatible</option><option value="demo">本地演示</option></select></label>
-          <label class="field"><span class="field-label">翻译通道</span><select id="embeddedChannel"><option>标准通道</option><option>快速通道</option><option>隐私通道</option></select></label>
-          <label class="field"><span class="field-label">翻译类型</span><select id="embeddedTranslationType"><option>消息翻译</option><option>双向翻译</option><option>仅中文翻译</option></select></label>
-          <label class="field"><span class="field-label">默认标点符号</span><select id="embeddedPunctuation"><option value="default">保留默认标点</option><option value="none">不使用任何标点符号</option><option value="no-period">去掉句末句号</option></select></label>
+        <div class="compact-settings-top">
+          <div class="compact-window-title"><span class="mono-label">仅此窗口</span><strong id="translationWindowTitle">Signal</strong><small id="translationWindowHint">二合保洁发射 🙏</small></div>
+          <label class="inline-switch-label"><button class="switch is-on" id="embeddedSeparateSwitch" role="switch" aria-checked="true"><span></span></button><span>单独设置本窗口</span></label>
+          <button class="btn btn-ghost btn-sm" id="embeddedTranslateSettingsClose" type="button">×</button>
         </div>
-        <div class="translation-option-list">
-          <label><span><strong>发送消息</strong><small>允许翻译结果直接进入发送框</small></span><button class="switch" id="embeddedSendSwitch" role="switch" aria-checked="false"><span></span></button></label>
-          <label><span><strong>回车翻译中文</strong><small>按 Enter 时将输入内容翻译为中文</small></span><button class="switch is-on" id="embeddedEnterSwitch" role="switch" aria-checked="true"><span></span></button></label>
-          <label><span><strong>二次确认</strong><small>发送前再次确认译文</small></span><button class="switch is-on" id="embeddedConfirmSwitch" role="switch" aria-checked="true"><span></span></button></label>
-          <label><span><strong>禁止发送中文</strong><small>阻止中文译文直接发送</small></span><button class="switch" id="embeddedBlockChineseSwitch" role="switch" aria-checked="false"><span></span></button></label>
+        <div class="ai-translation-bar">
+          <strong>统一使用 AI 翻译</strong><span class="ai-model-separator">·</span>
+          <select id="embeddedProvider" aria-label="AI 翻译方案"><option value="fast">稳定高速 AI 翻译</option></select>
+          <span class="ai-shared-label">所有窗口共用</span>
+          <button class="btn btn-ghost btn-sm" id="embeddedAdvancedSettings" type="button">打开 AI 翻译设置</button>
         </div>
-        <p class="embedded-hint">设置按当前应用标签单独保存。关闭此面板不会影响通讯页面本身。</p>
+        <div class="compact-settings-grid">
+          <section class="compact-settings-card">
+            <h3>发送消息</h3>
+            <div class="compact-switch-row"><span>回车翻译中文</span><button class="switch is-on" id="embeddedEnterSwitch" role="switch" aria-checked="true"><span></span></button></div>
+            <div class="compact-switch-row"><span>二次确认</span><button class="switch is-on" id="embeddedConfirmSwitch" role="switch" aria-checked="true"><span></span></button></div>
+            <div class="compact-switch-row"><span>禁止中文发送</span><button class="switch is-on" id="embeddedBlockChineseSwitch" role="switch" aria-checked="true"><span></span></button></div>
+            <div class="compact-label-row"><span>默认标点</span><button class="switch" id="embeddedPunctuationSwitch" role="switch" aria-checked="false"><span></span></button></div>
+            <small class="compact-help">仅对输入译文生效，输出中文始终保留正常标点。</small>
+            <div class="compact-select-row"><label>发送语种</label><select id="embeddedSendLanguage"><option>英语</option><option>日语</option><option>韩语</option><option>自动检测</option></select></div>
+            <div class="compact-select-row"><label>翻译样式</label><select id="embeddedTranslationStyle"><option>简洁 · 回翻校对</option><option>简洁</option><option>正式</option></select></div>
+          </section>
+          <section class="compact-settings-card">
+            <h3>接收与阅读</h3>
+            <div class="compact-switch-row"><span>接收消息翻译</span><button class="switch is-on" id="embeddedAutoTranslateSwitch" role="switch" aria-checked="true"><span></span></button></div>
+            <div class="compact-switch-row"><span>翻译历史</span><button class="switch is-on" id="embeddedHistorySwitch" role="switch" aria-checked="true"><span></span></button></div>
+            <div class="compact-switch-row"><span>翻译我的消息</span><button class="switch is-on" id="embeddedOwnMessageSwitch" role="switch" aria-checked="true"><span></span></button></div>
+            <div class="compact-select-row"><label>接收语言</label><select id="embeddedReceiveLanguage"><option>自动检测</option><option>英语</option><option>日语</option><option>韩语</option></select></div>
+            <div class="compact-select-row"><label>阅读语言</label><select id="embeddedReadLanguage"><option>中文（简体）</option><option>中文（繁体）</option><option>英语</option></select></div>
+          </section>
+        </div>
+        <section class="compact-layout-card">
+          <h3>账号布局</h3>
+          <div class="compact-layout-fields"><label>账号窗口位置<select id="embeddedAccountPosition"><option>顶部</option><option>底部</option><option>左侧</option></select></label><label class="inline-switch-label"><button class="switch is-on" id="embeddedAccountGroupSwitch" role="switch" aria-checked="true"><span></span></button><span>开启账号分类</span></label><small>侧边选择应用，顶部显示该应用的账号；未读及在线状态在边栏汇总。</small></div>
+        </section>
+        <p class="embedded-hint">设置会自动保存，可随时打开或关闭。</p>
       </aside>
     </div>
   </section>
@@ -360,7 +381,7 @@
       <div class="update-copy">
         <span class="mono-label">SYSTEM UPDATE</span>
         <h2 id="updateTitle">发现云端翻译新版本</h2>
-        <p>当前版本 <strong id="updateCurrentVersion">v1.0.4</strong> 已准备好更新到 <strong id="updateNextVersion">v1.0.34</strong>。</p>
+        <p>当前版本 <strong id="updateCurrentVersion">v1.0.4</strong> 已准备好更新到 <strong id="updateNextVersion">v1.0.35</strong>。</p>
         <p class="update-note" id="updateStatus">点击“立即更新”后将在云端翻译内下载新版安装包，并进入安装流程。</p>
         <div class="update-progress" id="updateProgress" hidden>
           <div class="update-progress-head"><span>正在下载更新包</span><strong id="updateProgressText">0%</strong></div>

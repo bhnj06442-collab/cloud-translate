@@ -1,0 +1,94 @@
+{
+  "generatedAt": "2026-11-28T19:30:02.775Z",
+  "environment": {
+    "electron": "33.4.11",
+    "chromium": "130.0.6723.191",
+    "platform": "linux",
+    "arch": "arm64"
+  },
+  "scenario": "WhatsApp、Signal、Telegram 三个独立 WebView 顺序打开，等待稳定后采样",
+  "loads": [
+    {
+      "id": "whatsapp",
+      "elapsedMs": 901,
+      "tabCount": 1,
+      "webviewIds": [
+        2
+      ]
+    },
+    {
+      "id": "signal",
+      "elapsedMs": 900,
+      "tabCount": 2,
+      "webviewIds": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "telegram",
+      "elapsedMs": 900,
+      "tabCount": 3,
+      "webviewIds": [
+        2,
+        3,
+        4
+      ]
+    }
+  ],
+  "switchSamples": [
+    {
+      "id": "whatsapp",
+      "elapsedMs": 88.4
+    },
+    {
+      "id": "signal",
+      "elapsedMs": 111.7
+    },
+    {
+      "id": "telegram",
+      "elapsedMs": 110.4
+    }
+  ],
+  "memory": {
+    "ok": true,
+    "samples": [
+      {
+        "id": 2,
+        "ok": true,
+        "pid": 28235,
+        "type": "Tab",
+        "private": 0,
+        "residentSet": 229260,
+        "workingSetSize": 229260,
+        "peakWorkingSetSize": 240276
+      },
+      {
+        "id": 3,
+        "ok": true,
+        "pid": 28249,
+        "type": "Tab",
+        "private": 0,
+        "residentSet": 116328,
+        "workingSetSize": 116328,
+        "peakWorkingSetSize": 116776
+      },
+      {
+        "id": 4,
+        "ok": true,
+        "pid": 28297,
+        "type": "Tab",
+        "private": 0,
+        "residentSet": 105484,
+        "workingSetSize": 105484,
+        "peakWorkingSetSize": 105484
+      }
+    ]
+  },
+  "summary": {
+    "tabs": 3,
+    "totalPrivateBytes": 0,
+    "totalResidentSetBytes": 451072,
+    "maxSwitchMs": 111.7
+  }
+}

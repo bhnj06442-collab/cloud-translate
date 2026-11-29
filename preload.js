@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('hello', {
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   installCommunication: (appId) => ipcRenderer.invoke('app:install-communication', appId),
   launchCommunication: (appId) => ipcRenderer.invoke('app:launch-communication', appId),
+  launchNativeCommunication: (appId) => ipcRenderer.invoke('app:launch-native-communication', appId),
   getWebViewMemory: (webContentsIds) => ipcRenderer.invoke('webview:memory', webContentsIds),
   setWebViewBackgroundThrottling: (webContentsId, enabled) => ipcRenderer.invoke('webview:set-background-throttling', { webContentsId, enabled }),
   clearWebViewData: (partition) => ipcRenderer.invoke('webview:clear-data', partition),

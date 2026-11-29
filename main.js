@@ -24,6 +24,7 @@ let securityWatcher = null;
 let securityWatchTimer = null;
 let lastSecurityAlertKey = '';
 let securityMonitorStarted = false;
+const WHATSAPP_WEB_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
 
 function isAllowedEmbeddedUrl(value) {
   try {
@@ -143,6 +144,7 @@ function createWindow() {
     webPreferences.nodeIntegration = false;
     webPreferences.contextIsolation = true;
     webPreferences.webSecurity = true;
+    if (/^https:\/\/web\.whatsapp\.com\//i.test(params.src || '')) webPreferences.userAgent = WHATSAPP_WEB_USER_AGENT;
   });
   mainWindow.webContents.session.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
 
@@ -212,6 +214,7 @@ app.whenReady().then(() => {
   if (!isMac) Menu.setApplicationMenu(null);
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() !== 'webview') return;
+    if (typeof contents.setUserAgent === 'function' && /^https:\/\/web\.whatsapp\.com\//i.test(contents.getURL() || '')) contents.setUserAgent(WHATSAPP_WEB_USER_AGENT);
     contents.on('will-navigate', (event, url) => {
       if (!isAllowedEmbeddedUrl(url)) { event.preventDefault(); shell.openExternal(url); }
     });
@@ -372,10 +375,10 @@ ipcMain.handle('webview:memory', async (event, webContentsIds = []) => {
 ipcMain.handle('app:launch-communication', async (_event, appId) => {
   const urls = {
     whatsapp: 'https://web.whatsapp.com/',
-    // Signal 没有官方 Web 客户端；二维码只在官方 Signal Desktop 首次注册/重装流程中出现。
-    signal: 'https://signal.org/download/',
     telegram: 'https://web.telegram.org/'
   };
+  // Signal 没有官方 Web 客户端；二维码只由官方 Signal Desktop 生成。
+  if (appId === 'signal') return { ok: true, appId, embedded: false, nativeInstallRequired: true, officialPage: 'https://signal.org/download/' };
   const url = urls[appId];
   if (!url) return { ok: false, appId };
   return { ok: true, appId, url, embedded: true };
@@ -413,6 +416,43 @@ ipcMain.handle('app:install-communication', async (event, appId) => {
   });
   communicationInstalls.set(appId, task);
   try { return await task; } finally { communicationInstalls.delete(appId); }
+});
+
+function signalDesktopCandidates() {
+  if (process.platform !== 'win32') return [];
+  const localAppData = process.env.LOCALAPPDATA || '';
+  const programFiles = process.env.ProgramFiles || '';
+  const programFilesX86 = process.env['ProgramFiles(x86)'] || '';
+  return [
+    path.join(localAppData, 'Programs', 'signal-desktop', 'Signal.exe'),
+    path.join(localAppData, 'Signal', 'Signal.exe'),
+    path.join(programFiles, 'Signal', 'Signal.exe'),
+    path.join(programFilesX86, 'Signal', 'Signal.exe')
+  ].filter(Boolean);
+}
+
+function launchSignalDesktop() {
+  if (process.platform !== 'win32') return Promise.resolve({ ok: false, error: '官方 Signal Desktop 启动目前仅支持 Windows' });
+  const executable = signalDesktopCandidates().find((candidate) => fs.existsSync(candidate));
+  if (executable) {
+    return new Promise((resolve) => {
+      const child = spawn(executable, [], { detached: true, stdio: 'ignore', windowsHide: false });
+      child.once('error', (error) => resolve({ ok: false, error: `Signal Desktop 启动失败：${error.message}` }));
+      child.once('spawn', () => { child.unref(); resolve({ ok: true, native: true, executable }); });
+    });
+  }
+  // Microsoft Store 包的可执行文件路径可能被系统隐藏，使用 Start Apps 注册表入口启动。
+  return new Promise((resolve) => {
+    const command = '$app = Get-StartApps | Where-Object { $_.Name -match "Signal" } | Select-Object -First 1; if (-not $app) { exit 1 }; Start-Process ("shell:AppsFolder\\" + $app.AppID)';
+    const launcher = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command], { detached: true, stdio: 'ignore', windowsHide: true });
+    launcher.once('error', (error) => resolve({ ok: false, error: `无法启动 Signal Desktop：${error.message}` }));
+    launcher.once('close', (code) => resolve(code === 0 ? { ok: true, native: true, via: 'StartApps' } : { ok: false, error: '找不到已安装的 Signal Desktop，请先点击安装。', officialPage: 'https://signal.org/download/' }));
+  });
+}
+
+ipcMain.handle('app:launch-native-communication', async (_event, appId) => {
+  if (appId !== 'signal') return { ok: false, appId, error: '仅支持启动官方 Signal Desktop' };
+  return { appId, ...(await launchSignalDesktop()) };
 });
 
 const UPDATE_HOSTS = new Set(['github.com', 'api.github.com']);
