@@ -32,9 +32,16 @@ contextBridge.exposeInMainWorld('hello', {
   installCommunication: (appId) => ipcRenderer.invoke('app:install-communication', appId),
   launchCommunication: (appId) => ipcRenderer.invoke('app:launch-communication', appId),
   launchNativeCommunication: (appId) => ipcRenderer.invoke('app:launch-native-communication', appId),
-  embedNativeCommunication: (payload) => ipcRenderer.invoke('app:embed-native-communication', payload),
-  resizeNativeCommunication: (payload) => ipcRenderer.invoke('app:resize-native-communication', payload),
-  unembedNativeCommunication: (appId) => ipcRenderer.invoke('app:unembed-native-communication', appId),
+  openSignalAccount: (payload) => ipcRenderer.invoke('native:signal-open', payload),
+  placeSignalAccount: (payload) => ipcRenderer.invoke('native:signal-place', payload),
+  closeSignalAccount: (payload) => ipcRenderer.invoke('native:signal-close', payload),
+  signalStatus: () => ipcRenderer.invoke('native:signal-status'),
+  onNativeState: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const handler = (_event, payload) => cb(payload);
+    ipcRenderer.on('native:state', handler);
+    return () => ipcRenderer.removeListener('native:state', handler);
+  },
   getWebViewMemory: (webContentsIds) => ipcRenderer.invoke('webview:memory', webContentsIds),
   setWebViewBackgroundThrottling: (webContentsId, enabled) => ipcRenderer.invoke('webview:set-background-throttling', { webContentsId, enabled }),
   clearWebViewData: (partition) => ipcRenderer.invoke('webview:clear-data', partition),

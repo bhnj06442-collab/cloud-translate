@@ -24,7 +24,11 @@ let securityWatcher = null;
 let securityWatchTimer = null;
 let lastSecurityAlertKey = '';
 let securityMonitorStarted = false;
-const WHATSAPP_WEB_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+// WhatsApp Web 会校验浏览器标识：使用与内置 Chromium 主版本完全一致、且不含 Electron 字样的标准 Chrome UA。
+const CHROME_MAJOR_VERSION = String(process.versions.chrome || '130').split('.')[0];
+const WEB_PLATFORM_TOKEN = process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10_15_7' : process.platform === 'linux' ? 'X11; Linux x86_64' : 'Windows NT 10.0; Win64; x64';
+const WHATSAPP_WEB_USER_AGENT = `Mozilla/5.0 (${WEB_PLATFORM_TOKEN}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_MAJOR_VERSION}.0.0.0 Safari/537.36`;
+app.userAgentFallback = WHATSAPP_WEB_USER_AGENT;
 const AUTH_FILE_NAME = 'cloudtranslate-account.json';
 
 function authFilePath() { return path.join(app.getPath('userData'), AUTH_FILE_NAME); }
@@ -77,6 +81,8 @@ const SECURITY_WEBVIEW_HOSTS = ['web.whatsapp.com', 'web.telegram.org', 'signal.
 const SECURITY_SCAN_FILES = ['main.js', 'preload.js', 'src/index.html', 'src/renderer.js', 'package.json'];
 const SECURITY_QUARANTINE_DIR = 'security-quarantine';
 const SECURITY_SUSPICIOUS_EXTENSIONS = /\.(exe|dll|ps1|vbs|cmd|bat|scr|com|hta|js|jse|wsf)$/i;
+// Chromium 会话存储与 Signal 账号目录会在二维码生成、消息同步时高频写入，单独排除以免监控扫描阻塞主进程。
+const SECURITY_MONITOR_SKIP = /(^|[\\/])(Partitions|signal-accounts|Cache|Code Cache|GPUCache|DawnCache|DawnGraphiteCache|DawnWebGPUCache|Service Worker|IndexedDB|Local Storage|Session Storage|blob_storage|Crashpad|logs)([\\/]|$)/i;
 
 function isPathInside(parent, candidate) {
   const relative = path.relative(path.resolve(parent), path.resolve(candidate));
@@ -109,6 +115,7 @@ function securityScan() {
     for (const entry of entries) {
       const candidate = path.join(dir, entry.name);
       if (entry.name === SECURITY_QUARANTINE_DIR || isPathInside(path.join(userData, SECURITY_QUARANTINE_DIR), candidate)) continue;
+      if (entry.isDirectory() && SECURITY_MONITOR_SKIP.test(entry.name)) continue;
       if (entry.isDirectory()) collect(candidate, depth + 1);
       else if (entry.isFile() && SECURITY_SUSPICIOUS_EXTENSIONS.test(entry.name)) reviewFiles.push(candidate);
       if (reviewFiles.length >= 100) break;
@@ -182,7 +189,8 @@ function createWindow() {
     webPreferences.nodeIntegration = false;
     webPreferences.contextIsolation = true;
     webPreferences.webSecurity = true;
-    if (/^https:\/\/web\.whatsapp\.com\//i.test(params.src || '')) webPreferences.userAgent = WHATSAPP_WEB_USER_AGENT;
+    // 不覆盖 Referer，避免 WhatsApp 将首页导航识别为跨站请求（Sec-Fetch-Site）。
+    if (params) { delete params.httpreferrer; params.useragent = WHATSAPP_WEB_USER_AGENT; }
   });
   mainWindow.webContents.session.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
 
@@ -203,10 +211,23 @@ function createWindow() {
   });
 
   mainWindow.on('close', (event) => {
-    if (isQuitting || isInstallingUpdate || !minimizeToTray) return;
-    event.preventDefault();
-    mainWindow.hide();
-    ensureTray();
+    if (!isQuitting && !isInstallingUpdate && minimizeToTray) {
+      event.preventDefault();
+      mainWindow.hide();
+      ensureTray();
+      return;
+    }
+    // Signal 窗口是主窗口的子窗口：必须先让官方客户端正常保存并退出，再销毁主窗口。
+    if (nativeShutdownPending()) {
+      event.preventDefault();
+      const closingWindow = mainWindow;
+      closingWindow.hide();
+      if (nativeShutdownPromise) return;
+      shutdownNativeInstances().finally(() => {
+        nativeShutdownDone = true;
+        if (closingWindow && !closingWindow.isDestroyed()) closingWindow.close();
+      });
+    }
   });
 
   // 外部链接一律交给系统浏览器
@@ -235,7 +256,7 @@ function startSecurityMonitor() {
   const userData = app.getPath('userData');
   try {
     securityWatcher = fs.watch(userData, { recursive: true }, (_event, filename) => {
-      if (!filename || String(filename).includes(SECURITY_QUARANTINE_DIR)) return;
+      if (!filename || String(filename).includes(SECURITY_QUARANTINE_DIR) || SECURITY_MONITOR_SKIP.test(String(filename))) return;
       notifySecurityMonitor(`监控范围内文件发生变化：${filename}`);
     });
     securityWatcher.on('error', () => {});
@@ -252,7 +273,9 @@ app.whenReady().then(() => {
   if (!isMac) Menu.setApplicationMenu(null);
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() !== 'webview') return;
-    if (typeof contents.setUserAgent === 'function' && /^https:\/\/web\.whatsapp\.com\//i.test(contents.getURL() || '')) contents.setUserAgent(WHATSAPP_WEB_USER_AGENT);
+    if (typeof contents.setUserAgent === 'function') contents.setUserAgent(WHATSAPP_WEB_USER_AGENT);
+    // 通讯 WebView 需要持续维持 WebSocket 与二维码轮换，不允许 Chromium 后台节流计时器。
+    if (typeof contents.setBackgroundThrottling === 'function') contents.setBackgroundThrottling(false);
     contents.on('will-navigate', (event, url) => {
       if (!isAllowedEmbeddedUrl(url)) { event.preventDefault(); shell.openExternal(url); }
     });
@@ -269,8 +292,12 @@ app.whenReady().then(() => {
   });
 });
 
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
   isQuitting = true;
+  if (!nativeShutdownPending()) return;
+  event.preventDefault();
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
+  shutdownNativeInstances().finally(() => { nativeShutdownDone = true; app.quit(); });
 });
 
 app.on('window-all-closed', () => {
@@ -472,7 +499,6 @@ ipcMain.handle('app:launch-communication', async (_event, appId) => {
 });
 
 const COMMUNICATION_PACKAGES = {
-  whatsapp: { id: '9NKSQGP7F2NH', page: 'https://apps.microsoft.com/detail/9nksqgp7f2nh' },
   signal: { id: 'OpenWhisperSystems.Signal', storeId: 'XP89119P9F2PC', page: 'https://signal.org/download/windows/' },
   telegram: { id: '9NZTWSQNTD0S', page: 'https://apps.microsoft.com/detail/9nztwsqntd0s' }
 };
@@ -497,12 +523,9 @@ ipcMain.handle('app:install-communication', async (event, appId) => {
   if (process.platform !== 'win32') return { ok: false, appId, error: '真实安装目前仅支持 Windows', officialPage: packageInfo.page };
   if (communicationInstalls.has(appId)) return { ok: false, appId, error: '该应用正在安装中' };
   if (appId === 'signal') {
-    const alreadyRunning = await launchSignalDesktop();
-    if (alreadyRunning?.ok) return { ok: true, appId, installed: true, alreadyInstalled: true, method: alreadyRunning.via || 'Signal Desktop' };
-  }
-  if (appId === 'whatsapp') {
-    const alreadyRunning = await launchWhatsAppDesktop();
-    if (alreadyRunning?.ok) return { ok: true, appId, installed: true, alreadyInstalled: true, method: alreadyRunning.via || 'WhatsApp Desktop' };
+    // 已安装时只返回路径，由嵌入模块为当前标签启动独立账号实例，不再弹出默认账号的桌面窗口。
+    const executable = await findSignalExecutable();
+    if (executable) return { ok: true, appId, installed: true, alreadyInstalled: true, method: 'Signal Desktop', executable };
   }
   const sender = event.sender;
   const task = new Promise((resolve) => {
@@ -511,6 +534,7 @@ ipcMain.handle('app:install-communication', async (event, appId) => {
       if (!attempts[0].ok && appId === 'signal' && packageInfo.storeId) attempts.push(await runWingetInstall(packageInfo.storeId, 'msstore', sender, appId, 2, packageInfo.page));
       const successful = attempts.find((item) => item.ok);
       if (successful) {
+        if (appId === 'signal') cachedSignalExecutable = '';
         if (!sender.isDestroyed()) sender.send('app:install-progress', { appId, percent: 100, message: '安装完成' });
         resolve({ ok: true, appId, installed: true, method: successful.id === packageInfo.storeId ? 'Microsoft Store' : 'winget', attempts });
       } else {
@@ -523,135 +547,397 @@ ipcMain.handle('app:install-communication', async (event, appId) => {
 });
 
 function signalDesktopCandidates() {
+  if (process.env.CLOUDTRANSLATE_SIGNAL_TEST_EXE) return [process.env.CLOUDTRANSLATE_SIGNAL_TEST_EXE];
   if (process.platform !== 'win32') return [];
   const localAppData = process.env.LOCALAPPDATA || '';
   const programFiles = process.env.ProgramFiles || '';
   const programFilesX86 = process.env['ProgramFiles(x86)'] || '';
   return [
     path.join(localAppData, 'Programs', 'signal-desktop', 'Signal.exe'),
+    path.join(localAppData, 'Programs', 'Signal', 'Signal.exe'),
     path.join(localAppData, 'Signal', 'Signal.exe'),
     path.join(programFiles, 'Signal', 'Signal.exe'),
+    path.join(programFiles, 'signal-desktop', 'Signal.exe'),
     path.join(programFilesX86, 'Signal', 'Signal.exe')
   ].filter(Boolean);
 }
 
-function launchSignalDesktop() {
-  if (process.platform !== 'win32') return Promise.resolve({ ok: false, error: '官方 Signal Desktop 启动目前仅支持 Windows' });
-  const executable = signalDesktopCandidates().find((candidate) => fs.existsSync(candidate));
-  if (executable) {
-    return new Promise((resolve) => {
-      const child = spawn(executable, [], { detached: true, stdio: 'ignore', windowsHide: false });
-      child.once('error', (error) => resolve({ ok: false, error: `Signal Desktop 启动失败：${error.message}` }));
-      child.once('spawn', () => { child.unref(); resolve({ ok: true, native: true, executable }); });
-    });
-  }
-  // Microsoft Store 包的可执行文件路径可能被系统隐藏，使用精确的 Start Apps 注册表入口启动。
-  return new Promise((resolve) => {
-    const command = '$app = Get-StartApps | Where-Object { $_.Name -eq "Signal" -or $_.Name -eq "Signal Private Messenger" } | Select-Object -First 1; if (-not $app) { exit 1 }; Start-Process explorer.exe ("shell:AppsFolder\\" + $app.AppID)';
-    const launcher = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command], { detached: true, stdio: 'ignore', windowsHide: true });
-    launcher.once('error', (error) => resolve({ ok: false, error: `无法启动 Signal Desktop：${error.message}` }));
-    launcher.once('close', (code) => resolve(code === 0 ? { ok: true, native: true, via: 'StartApps' } : { ok: false, error: '找不到已安装的 Signal Desktop，请先点击安装。', officialPage: 'https://signal.org/download/' }));
-  });
-}
+/* ---------------- 官方 Signal Desktop 多账号嵌入（Windows 原生窗口） ---------------- */
+// 每个 Signal 标签使用独立的 --user-data-dir，因此可以同时登录多个账号，彼此数据隔离。
+// 窗口挂载由随安装包分发的 ct-window-host.exe 完成，它只操作云端翻译自己启动的 Signal 进程窗口。
+const NATIVE_TEST_HOST = process.env.CLOUDTRANSLATE_NATIVE_TEST_HOST || '';
+const NATIVE_EMBED_SUPPORTED = process.platform === 'win32' || Boolean(NATIVE_TEST_HOST);
+const NATIVE_HOST_EXE = path.join(__dirname, 'assets', 'native', 'ct-window-host.exe');
+const SIGNAL_ACCOUNTS_DIR = 'signal-accounts';
+const SIGNAL_WINDOW_SEARCH_MS = 90000;
+const signalInstances = new Map();
+let nativeHost = null;
+let nativeEnsureTimer = null;
+let nativeEnsureRunning = false;
+let nativeShutdownPromise = null;
+let nativeShutdownDone = false;
+let cachedSignalExecutable = '';
 
-function launchWhatsAppDesktop() {
-  if (process.platform !== 'win32') return Promise.resolve({ ok: false, error: '官方 WhatsApp Desktop 启动目前仅支持 Windows' });
-  const candidates = [
-    path.join(process.env.LOCALAPPDATA || '', 'WhatsApp', 'WhatsApp.exe'),
-    path.join(process.env.LOCALAPPDATA || '', 'Programs', 'WhatsApp', 'WhatsApp.exe'),
-    path.join(process.env.ProgramFiles || '', 'WindowsApps', 'WhatsApp', 'WhatsApp.exe')
-  ].filter(Boolean);
-  const executable = candidates.find((candidate) => fs.existsSync(candidate));
-  if (executable) {
-    return new Promise((resolve) => {
-      const child = spawn(executable, [], { detached: true, stdio: 'ignore', windowsHide: false });
-      child.once('error', (error) => resolve({ ok: false, error: `WhatsApp Desktop 启动失败：${error.message}` }));
-      child.once('spawn', () => { child.unref(); resolve({ ok: true, native: true, via: 'WhatsApp.exe' }); });
-    });
-  }
-  return new Promise((resolve) => {
-    const command = '$app = Get-StartApps | Where-Object { $_.Name -eq "WhatsApp" -or $_.Name -eq "WhatsApp Beta" } | Select-Object -First 1; if (-not $app) { exit 1 }; Start-Process explorer.exe ("shell:AppsFolder\\" + $app.AppID)';
-    const launcher = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command], { detached: true, stdio: 'ignore', windowsHide: true });
-    launcher.once('error', (error) => resolve({ ok: false, error: `无法启动 WhatsApp Desktop：${error.message}` }));
-    launcher.once('close', (code) => resolve(code === 0 ? { ok: true, native: true, via: 'StartApps' } : { ok: false, error: '找不到已安装的官方 WhatsApp Desktop，请先安装。', officialPage: 'https://apps.microsoft.com/detail/9nksqgp7f2nh' }));
-  });
+function sanitizeNativeTabId(value) {
+  const id = String(value || '');
+  return /^[a-z0-9][a-z0-9-]{2,96}$/i.test(id) ? id : '';
 }
-
-const nativeEmbeddings = new Map();
+function signalAccountsRoot() { return path.join(app.getPath('userData'), SIGNAL_ACCOUNTS_DIR); }
+function signalAccountDir(tabId) { return path.join(signalAccountsRoot(), tabId); }
+function signalPidFile(tabId) { return path.join(signalAccountsRoot(), `${tabId}.pid`); }
+function normalizeNativeBounds(bounds = {}) {
+  const clamp = (value, min, max) => Math.max(min, Math.min(max, Math.round(Number(value) || 0)));
+  return { x: clamp(bounds.x, 0, 32000), y: clamp(bounds.y, 0, 32000), width: clamp(bounds.width, 1, 32000), height: clamp(bounds.height, 1, 32000) };
+}
 function nativeParentHandle() {
-  if (!mainWindow || mainWindow.isDestroyed() || process.platform !== 'win32') return 0n;
-  try { return mainWindow.getNativeWindowHandle().readBigUInt64LE(0); } catch { return 0n; }
+  if (!mainWindow || mainWindow.isDestroyed()) return '';
+  try {
+    const buffer = mainWindow.getNativeWindowHandle();
+    return buffer.length >= 8 ? buffer.readBigUInt64LE(0).toString() : String(buffer.readUInt32LE(0));
+  } catch { return ''; }
 }
-function runNativeWindowCommand(appId, action, bounds = {}) {
-  if (process.platform !== 'win32') return Promise.resolve({ ok: false, error: '原生窗口嵌入仅支持 Windows' });
-  const parent = nativeParentHandle();
-  if (!parent) return Promise.resolve({ ok: false, error: '无法取得云端翻译主窗口句柄' });
-  const names = appId === 'signal' ? '@("Signal","Signal Private Messenger")' : '@("WhatsApp","WhatsApp Beta")';
-  const savedHandle = String(nativeEmbeddings.get(appId) || '');
-  const x = Math.max(0, Math.round(Number(bounds.x) || 0));
-  const y = Math.max(0, Math.round(Number(bounds.y) || 0));
-  const width = Math.max(320, Math.round(Number(bounds.width) || 800));
-  const height = Math.max(240, Math.round(Number(bounds.height) || 600));
-  const script = `
-Add-Type @'
-using System;
-using System.Runtime.InteropServices;
-public static class CloudTranslateNativeHost {
-  [DllImport("user32.dll")] public static extern IntPtr SetParent(IntPtr child, IntPtr parent);
-  [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
-  [DllImport("user32.dll")] public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
-  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+function mainWindowShowsContent() {
+  return Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized());
 }
-'@
-$parent = [IntPtr]::new([long]$env:CT_PARENT)
-$names = ${names}
-$child = [IntPtr]::Zero
-if ('${action}' -eq 'embed') {
-  for ($i=0; $i -lt 20 -and $child -eq [IntPtr]::Zero; $i++) {
-    foreach ($name in $names) { $p = Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1; if ($p) { $child = [IntPtr]$p.MainWindowHandle; break } }
-    if ($child -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 500 }
-  }
-  if ($child -eq [IntPtr]::Zero) { Write-Output 'NOT_FOUND'; exit 2 }
-  $style = [CloudTranslateNativeHost]::GetWindowLongPtr($child, -16).ToInt64()
-  $style = ($style -bor 0x40000000 -bor 0x10000000) -band (-bnot 0x00C00000) -band (-bnot 0x00080000) -band (-bnot 0x00040000)
-  [CloudTranslateNativeHost]::SetWindowLongPtr($child, -16, [IntPtr]$style) | Out-Null
-  [CloudTranslateNativeHost]::SetParent($child, $parent) | Out-Null
-  [CloudTranslateNativeHost]::SetWindowPos($child, [IntPtr]::Zero, ${x}, ${y}, ${width}, ${height}, 0x0040) | Out-Null
-  [CloudTranslateNativeHost]::ShowWindow($child, 5) | Out-Null
-  Write-Output $child.ToInt64()
-} elseif ('${action}' -eq 'resize') {
-  $childValue = '${savedHandle}'
-  if (-not $childValue) { Write-Output 'NO_HANDLE'; exit 2 }
-  $child = [IntPtr]::new([long]$childValue)
-  [CloudTranslateNativeHost]::SetWindowPos($child, [IntPtr]::Zero, ${x}, ${y}, ${width}, ${height}, 0x0040) | Out-Null
-  [CloudTranslateNativeHost]::ShowWindow($child, 5) | Out-Null
-  Write-Output $childValue
-} else {
-  $childValue = '${savedHandle}'
-  if ($childValue) { $child = [IntPtr]::new([long]$childValue); [CloudTranslateNativeHost]::SetParent($child, [IntPtr]::Zero) | Out-Null; [CloudTranslateNativeHost]::ShowWindow($child, 5) | Out-Null }
-  Write-Output 'UNEMBEDDED'
-}`;
+function sendNativeState(tabId, state, extra = {}) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('native:state', { tabId, appId: 'signal', state, ...extra });
+}
+
+function startNativeHost() {
+  if (!NATIVE_EMBED_SUPPORTED) return null;
+  if (nativeHost && !nativeHost.dead) return nativeHost;
+  const command = NATIVE_TEST_HOST ? process.execPath : NATIVE_HOST_EXE;
+  if (!NATIVE_TEST_HOST && !fs.existsSync(NATIVE_HOST_EXE)) return null;
+  let child;
+  try {
+    child = spawn(command, NATIVE_TEST_HOST ? [NATIVE_TEST_HOST] : [], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: NATIVE_TEST_HOST ? { ...process.env, ELECTRON_RUN_AS_NODE: '1' } : process.env });
+  } catch { return null; }
+  const host = { child, seq: 0, pending: new Map(), buffer: '', dead: false, markReady: () => {} };
+  host.ready = new Promise((resolve) => { host.markReady = resolve; setTimeout(() => resolve(false), 8000); });
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    host.buffer += chunk;
+    let index;
+    while ((index = host.buffer.indexOf('\n')) >= 0) {
+      const line = host.buffer.slice(0, index).replace(/\r$/, '');
+      host.buffer = host.buffer.slice(index + 1);
+      const [id, status, ...parts] = line.split(' ');
+      if (id === '0' && status === 'READY') { host.markReady(true); continue; }
+      const waiter = host.pending.get(id);
+      if (!waiter) continue;
+      host.pending.delete(id);
+      clearTimeout(waiter.timer);
+      waiter.resolve({ ok: status === 'OK', parts, raw: line });
+    }
+  });
+  const fail = () => {
+    if (host.dead) return;
+    host.dead = true;
+    host.markReady(false);
+    host.pending.forEach((waiter) => { clearTimeout(waiter.timer); waiter.resolve({ ok: false, parts: [], raw: 'host-exit' }); });
+    host.pending.clear();
+    if (nativeHost === host) nativeHost = null;
+  };
+  child.once('exit', fail);
+  child.once('error', fail);
+  child.stdin.on('error', () => {});
+  nativeHost = host;
+  return host;
+}
+
+async function nativeHostCommand(command, timeout = 5000) {
+  const host = startNativeHost();
+  if (!host) return { ok: false, parts: [], raw: 'no-host' };
+  if (!(await host.ready) || host.dead) return { ok: false, parts: [], raw: 'host-not-ready' };
+  const id = String(++host.seq);
   return new Promise((resolve) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true, timeout: 15000, env: { ...process.env, CT_PARENT: parent.toString() } }, (error, stdout, stderr) => {
-      const output = String(stdout || '').trim();
-      if (error) return resolve({ ok: false, error: `原生窗口${action === 'embed' ? '嵌入' : '解绑'}失败：${error.message}`, detail: `${output} ${String(stderr || '').trim()}`.trim() });
-      const handle = output.split(/\r?\n/).map((item) => item.trim()).find((item) => /^\d+$/.test(item));
-      if ((action === 'embed' || action === 'resize') && handle) nativeEmbeddings.set(appId, handle);
-      if (action === 'unembed') nativeEmbeddings.delete(appId);
-      resolve({ ok: true, appId, action, handle: handle || nativeEmbeddings.get(appId) || '' });
-    });
+    const timer = setTimeout(() => { host.pending.delete(id); resolve({ ok: false, parts: [], raw: 'timeout' }); }, timeout);
+    host.pending.set(id, { resolve, timer });
+    try { host.child.stdin.write(`${id} ${command}\n`); }
+    catch { clearTimeout(timer); host.pending.delete(id); resolve({ ok: false, parts: [], raw: 'write-failed' }); }
   });
 }
 
-ipcMain.handle('app:embed-native-communication', (_event, payload = {}) => runNativeWindowCommand(String(payload.appId || ''), 'embed', payload));
-ipcMain.handle('app:resize-native-communication', (_event, payload = {}) => runNativeWindowCommand(String(payload.appId || ''), 'resize', payload));
-ipcMain.handle('app:unembed-native-communication', (_event, appId) => runNativeWindowCommand(String(appId || ''), 'unembed'));
+function runPowerShell(script, env = {}, timeout = 12000) {
+  return new Promise((resolve) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true, timeout, maxBuffer: 1024 * 1024, env: { ...process.env, ...env } }, (error, stdout) => resolve(error ? '' : String(stdout || '').trim()));
+  });
+}
+
+async function findSignalExecutable() {
+  if (cachedSignalExecutable && fs.existsSync(cachedSignalExecutable)) return cachedSignalExecutable;
+  const direct = signalDesktopCandidates().find((candidate) => { try { return fs.existsSync(candidate); } catch { return false; } });
+  if (direct) { cachedSignalExecutable = direct; return direct; }
+  if (process.platform !== 'win32') return '';
+  // 官方安装器会写入卸载注册表；从 InstallLocation/DisplayIcon 读取 Signal.exe 的真实路径。
+  const output = await runPowerShell("$paths='HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'; $item=Get-ItemProperty $paths -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'Signal*' } | Select-Object -First 1; if ($item) { if ($item.InstallLocation) { Join-Path $item.InstallLocation 'Signal.exe' }; if ($item.DisplayIcon) { ($item.DisplayIcon -split ',')[0].Trim('\"') } }");
+  const found = output.split(/\r?\n/).map((item) => item.trim()).find((item) => /signal\.exe$/i.test(item) && fs.existsSync(item)) || '';
+  cachedSignalExecutable = found;
+  return found;
+}
+
+function prepareSignalProfile(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'ephemeral.json');
+  let data = {};
+  try { data = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch { data = {}; }
+  const windowConfig = data.window && typeof data.window === 'object' ? data.window : {};
+  // 嵌入前固定为普通窗口、自动隐藏菜单栏、不使用系统托盘，避免最大化覆盖翻译端和关闭后残留后台实例。
+  data.window = {
+    width: Number(windowConfig.width) >= 300 ? Math.round(windowConfig.width) : 960,
+    height: Number(windowConfig.height) >= 200 ? Math.round(windowConfig.height) : 720,
+    x: Number.isFinite(Number(windowConfig.x)) ? Math.round(windowConfig.x) : 80,
+    y: Number.isFinite(Number(windowConfig.y)) ? Math.round(windowConfig.y) : 80,
+    maximized: false,
+    fullscreen: false,
+    autoHideMenuBar: true
+  };
+  data['system-tray-setting'] = 'DoNotUseSystemTray';
+  fs.writeFileSync(file, JSON.stringify(data, null, 2));
+}
+
+function isProcessAlive(pid) {
+  const value = Number(pid);
+  if (!Number.isInteger(value) || value <= 0) return false;
+  try { process.kill(value, 0); return true; } catch (error) { return error?.code === 'EPERM'; }
+}
+async function waitForProcessExit(pid, timeout) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (!isProcessAlive(pid)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  return !isProcessAlive(pid);
+}
+function killProcessTree(pid) {
+  const value = Number(pid);
+  if (!Number.isInteger(value) || value <= 0) return Promise.resolve();
+  if (process.platform !== 'win32') { try { process.kill(value, 'SIGKILL'); } catch { /* 已退出 */ } return Promise.resolve(); }
+  return new Promise((resolve) => execFile('taskkill', ['/PID', String(value), '/T', '/F'], { windowsHide: true, timeout: 8000 }, () => resolve()));
+}
+function readSignalPid(tabId) {
+  try { return Number(fs.readFileSync(signalPidFile(tabId), 'utf8').trim()) || 0; } catch { return 0; }
+}
+function writeSignalPid(tabId, pid) {
+  try { fs.mkdirSync(signalAccountsRoot(), { recursive: true }); fs.writeFileSync(signalPidFile(tabId), String(pid)); } catch { /* pid 文件仅用于异常退出后的清理 */ }
+}
+function removeSignalPid(tabId) { try { fs.rmSync(signalPidFile(tabId), { force: true }); } catch { /* ignore */ } }
+
+async function isSignalProcess(pid) {
+  if (!isProcessAlive(pid)) return false;
+  if (process.platform !== 'win32') return true;
+  const output = await new Promise((resolve) => execFile('tasklist', ['/FI', `PID eq ${Number(pid)}`, '/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 6000 }, (error, stdout) => resolve(error ? '' : String(stdout || ''))));
+  return /"signal\.exe"/i.test(output);
+}
+async function findSignalPidByProfile(dir) {
+  if (process.platform !== 'win32') return 0;
+  const output = await runPowerShell("Get-CimInstance Win32_Process -Filter \"Name='Signal.exe'\" | Where-Object { $_.CommandLine -and $_.CommandLine -notmatch '--type=' -and $_.CommandLine.ToLower().Contains($env:CT_SIGNAL_DIR.ToLower()) } | Select-Object -First 1 -ExpandProperty ProcessId", { CT_SIGNAL_DIR: dir });
+  return Number(output.split(/\r?\n/).pop()) || 0;
+}
+
+async function placeSignalWindow(instance) {
+  if (!instance?.hwnd || instance.closing || instance.state !== 'embedded') return { ok: false };
+  const parent = nativeParentHandle();
+  if (!parent) return { ok: false };
+  const bounds = instance.bounds;
+  const visible = instance.visible && mainWindowShowsContent() ? 1 : 0;
+  const result = await nativeHostCommand(`ensure ${instance.hwnd} ${parent} ${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height} ${visible}`);
+  if (!result.ok && result.parts[0] === 'gone') handleSignalWindowGone(instance);
+  return result;
+}
+
+function startNativeEnsureLoop() {
+  if (nativeEnsureTimer) return;
+  // 官方客户端可能自行最大化、恢复样式或重新显示窗口；定时把它校正回标签区域。
+  nativeEnsureTimer = setInterval(async () => {
+    if (nativeEnsureRunning) return;
+    if (!signalInstances.size) { clearInterval(nativeEnsureTimer); nativeEnsureTimer = null; return; }
+    nativeEnsureRunning = true;
+    try { for (const instance of Array.from(signalInstances.values())) await placeSignalWindow(instance); }
+    finally { nativeEnsureRunning = false; }
+  }, 800);
+}
+
+async function embedSignalWindow(instance) {
+  const parent = nativeParentHandle();
+  if (!parent) { instance.state = 'error'; sendNativeState(instance.tabId, 'error', { message: '无法取得云端翻译主窗口句柄' }); return; }
+  const bounds = instance.bounds;
+  const visible = instance.visible && mainWindowShowsContent() ? 1 : 0;
+  const result = await nativeHostCommand(`embed ${instance.hwnd} ${parent} ${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height} ${visible}`);
+  if (instance.closing) return;
+  if (result.ok) {
+    instance.state = 'embedded';
+    instance.embeddedAt = Date.now();
+    sendNativeState(instance.tabId, 'embedded', { pid: instance.pid });
+    startNativeEnsureLoop();
+  } else {
+    instance.state = 'error';
+    sendNativeState(instance.tabId, 'error', { message: `Signal 窗口挂载失败（${result.raw || '未知错误'}）` });
+  }
+}
+
+function startSignalWindowSearch(instance) {
+  clearInterval(instance.searchTimer);
+  const startedAt = Date.now();
+  instance.state = 'starting';
+  instance.hwnd = '';
+  instance.searchTimer = setInterval(async () => {
+    if (instance.closing || signalInstances.get(instance.tabId) !== instance) { clearInterval(instance.searchTimer); return; }
+    if (instance.searching) return;
+    instance.searching = true;
+    try {
+      const result = await nativeHostCommand(`find ${instance.pid}`);
+      const [hwnd, , width, height, , main] = result.parts;
+      const elapsed = Date.now() - startedAt;
+      const usable = result.ok && hwnd && hwnd !== '0' && (main === '1' || (elapsed > 30000 && Number(width) >= 400 && Number(height) >= 300));
+      if (usable) {
+        clearInterval(instance.searchTimer);
+        instance.hwnd = hwnd;
+        await embedSignalWindow(instance);
+      } else if (elapsed > SIGNAL_WINDOW_SEARCH_MS) {
+        clearInterval(instance.searchTimer);
+        instance.state = 'error';
+        sendNativeState(instance.tabId, 'error', { message: 'Signal Desktop 启动超时，请点击“重新启动 Signal”' });
+      }
+    } finally { instance.searching = false; }
+  }, 250);
+}
+
+function handleSignalWindowGone(instance) {
+  if (instance.closing || instance.state === 'starting') return;
+  instance.hwnd = '';
+  if (isProcessAlive(instance.pid)) { startSignalWindowSearch(instance); sendNativeState(instance.tabId, 'starting', { message: 'Signal 正在重新创建窗口…' }); return; }
+  instance.state = 'exited';
+  signalInstances.delete(instance.tabId);
+  removeSignalPid(instance.tabId);
+  sendNativeState(instance.tabId, 'exited', { message: 'Signal Desktop 已退出' });
+}
+
+async function onSignalProcessExit(instance, pid, code) {
+  if (instance.closing || signalInstances.get(instance.tabId) !== instance || instance.pid !== pid) return;
+  // 同一账号目录已被残留实例占用时，新进程会把参数转交给旧实例后立即退出；此时改为接管旧实例窗口。
+  if (!instance.hwnd && Date.now() - instance.startedAt < 15000) {
+    const existing = await findSignalPidByProfile(instance.dir);
+    if (existing && existing !== pid && !instance.closing) {
+      instance.pid = existing;
+      writeSignalPid(instance.tabId, existing);
+      startSignalWindowSearch(instance);
+      return;
+    }
+  }
+  clearInterval(instance.searchTimer);
+  instance.state = 'exited';
+  instance.hwnd = '';
+  signalInstances.delete(instance.tabId);
+  removeSignalPid(instance.tabId);
+  sendNativeState(instance.tabId, 'exited', { code, message: 'Signal Desktop 已退出' });
+}
+
+async function openSignalInstance(tabId, bounds, visible) {
+  const existing = signalInstances.get(tabId);
+  if (existing && !existing.closing) {
+    existing.bounds = bounds;
+    existing.visible = visible;
+    if (existing.state === 'embedded') await placeSignalWindow(existing);
+    return { ok: true, tabId, state: existing.state, pid: existing.pid };
+  }
+  if (!NATIVE_EMBED_SUPPORTED) return { ok: false, tabId, unsupported: true, error: '官方 Signal Desktop 嵌入仅支持 Windows 安装版' };
+  const executable = await findSignalExecutable();
+  if (!executable) return { ok: false, tabId, notInstalled: true, error: '尚未安装官方 Signal Desktop' };
+  if (!startNativeHost()) return { ok: false, tabId, error: '缺少原生窗口挂载组件 ct-window-host.exe，请重新安装云端翻译' };
+  const dir = signalAccountDir(tabId);
+  // 上次异常退出时残留的同账号实例先结束，再用同一目录重新启动，登录状态保存在目录中不会丢失。
+  const stalePid = readSignalPid(tabId);
+  if (stalePid && await isSignalProcess(stalePid)) { await killProcessTree(stalePid); await waitForProcessExit(stalePid, 3000); }
+  try { prepareSignalProfile(dir); } catch (error) { return { ok: false, tabId, error: `无法创建 Signal 账号目录：${error.message}` }; }
+  const instance = { tabId, dir, executable, bounds, visible, state: 'starting', pid: 0, hwnd: '', startedAt: Date.now(), closing: false, searchTimer: null, searching: false };
+  signalInstances.set(tabId, instance);
+  const spawned = await new Promise((resolve) => {
+    let child;
+    try { child = spawn(executable, [`--user-data-dir=${dir}`], { detached: true, stdio: 'ignore', windowsHide: false, cwd: path.dirname(executable) }); }
+    catch (error) { resolve({ ok: false, error: error.message }); return; }
+    child.once('error', (error) => resolve({ ok: false, error: error.message }));
+    child.once('spawn', () => {
+      const pid = child.pid;
+      child.once('exit', (code) => { onSignalProcessExit(instance, pid, code); });
+      child.unref();
+      resolve({ ok: true, pid });
+    });
+  });
+  if (!spawned.ok) { signalInstances.delete(tabId); return { ok: false, tabId, error: `Signal Desktop 启动失败：${spawned.error}` }; }
+  instance.pid = spawned.pid;
+  writeSignalPid(tabId, spawned.pid);
+  sendNativeState(tabId, 'starting', { pid: spawned.pid });
+  startSignalWindowSearch(instance);
+  return { ok: true, tabId, state: 'starting', pid: spawned.pid, executable };
+}
+
+async function closeSignalInstance(tabId, { purge = false, graceful = 4000 } = {}) {
+  const instance = signalInstances.get(tabId);
+  let pid = instance?.pid || readSignalPid(tabId);
+  if (instance) {
+    instance.closing = true;
+    clearInterval(instance.searchTimer);
+    if (instance.hwnd) {
+      await nativeHostCommand(`show ${instance.hwnd} 0`, 2000);
+      await nativeHostCommand(`close ${instance.hwnd}`, 2000);
+    }
+  }
+  if (pid && !(await isSignalProcess(pid))) pid = 0;
+  if (pid && !(await waitForProcessExit(pid, instance?.hwnd ? graceful : 200))) {
+    if (instance?.hwnd) await nativeHostCommand(`release ${instance.hwnd}`, 2000);
+    await killProcessTree(pid);
+    await waitForProcessExit(pid, 3000);
+  }
+  signalInstances.delete(tabId);
+  removeSignalPid(tabId);
+  if (purge) {
+    const dir = signalAccountDir(tabId);
+    if (isPathInside(signalAccountsRoot(), dir) && dir !== signalAccountsRoot()) {
+      await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 400 }).catch(() => null);
+    }
+  }
+  return { ok: true, tabId, purged: Boolean(purge) };
+}
+
+function hasLiveSignalInstances() { return Array.from(signalInstances.values()).some((instance) => !instance.closing); }
+function nativeShutdownPending() { return !nativeShutdownDone && (Boolean(nativeShutdownPromise) || hasLiveSignalInstances()); }
+function shutdownNativeInstances() {
+  if (nativeShutdownPromise) return nativeShutdownPromise;
+  nativeShutdownPromise = Promise.all(Array.from(signalInstances.keys()).map((tabId) => closeSignalInstance(tabId, { purge: false, graceful: 4500 }).catch(() => null)))
+    .then(() => { clearInterval(nativeEnsureTimer); nativeEnsureTimer = null; if (nativeHost && !nativeHost.dead) { try { nativeHost.child.stdin.write('9999999 quit\n'); } catch { /* ignore */ } } });
+  return nativeShutdownPromise;
+}
+
+ipcMain.handle('native:signal-open', (_event, payload = {}) => {
+  const tabId = sanitizeNativeTabId(payload.tabId);
+  if (!tabId) return { ok: false, error: '无效的 Signal 标签' };
+  return openSignalInstance(tabId, normalizeNativeBounds(payload.bounds), Boolean(payload.visible));
+});
+ipcMain.handle('native:signal-place', (_event, payload = {}) => {
+  const instance = signalInstances.get(sanitizeNativeTabId(payload.tabId));
+  if (!instance || instance.closing) return { ok: false, missing: true };
+  instance.bounds = normalizeNativeBounds(payload.bounds);
+  instance.visible = Boolean(payload.visible);
+  if (instance.state === 'embedded') placeSignalWindow(instance);
+  return { ok: true, state: instance.state };
+});
+ipcMain.handle('native:signal-close', (_event, payload = {}) => {
+  const tabId = sanitizeNativeTabId(payload.tabId);
+  if (!tabId) return { ok: false, error: '无效的 Signal 标签' };
+  return closeSignalInstance(tabId, { purge: Boolean(payload.purge) });
+});
+ipcMain.handle('native:signal-status', async () => ({
+  ok: true,
+  supported: NATIVE_EMBED_SUPPORTED,
+  installed: Boolean(await findSignalExecutable()),
+  instances: Array.from(signalInstances.values()).map((instance) => ({ tabId: instance.tabId, state: instance.state, pid: instance.pid, embedded: Boolean(instance.hwnd) }))
+}));
 
 ipcMain.handle('app:launch-native-communication', async (_event, appId) => {
-  if (appId === 'signal') return { appId, ...(await launchSignalDesktop()) };
-  if (appId === 'whatsapp') return { appId, ...(await launchWhatsAppDesktop()) };
-  return { ok: false, appId, error: '仅支持启动官方 Signal Desktop 或 WhatsApp Desktop' };
+  if (appId !== 'signal') return { ok: false, appId, error: '仅支持官方 Signal Desktop' };
+  const executable = await findSignalExecutable();
+  return executable ? { ok: true, appId, native: true, executable } : { ok: false, appId, notInstalled: true, error: '找不到已安装的 Signal Desktop，请先点击安装。', officialPage: 'https://signal.org/download/' };
 });
 
 const UPDATE_HOSTS = new Set(['github.com', 'api.github.com']);

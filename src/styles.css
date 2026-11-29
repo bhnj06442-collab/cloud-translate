@@ -1213,6 +1213,8 @@ input[type="range"]::-webkit-slider-thumb {
 .tab-network-state.connecting::before, .tab-network-state.retrying::before { background: var(--warn); box-shadow: 0 0 7px var(--warn); animation: networkPulse 1s ease-in-out infinite; }
 .tab-network-state.offline, .tab-network-state.error { color: var(--danger); }
 .tab-network-state.offline::before, .tab-network-state.error::before { background: var(--danger); box-shadow: 0 0 7px var(--danger); }
+.tab-network-state.sleeping { color: var(--text-mute); }
+.tab-network-state.sleeping::before { background: var(--text-mute); box-shadow: none; }
 @keyframes networkPulse { 50% { opacity: .35; transform: scale(.75); } }
 .embedded-tab:hover, .embedded-tab.is-active { border-color: var(--accent-line); color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 12px rgba(0, 212, 255, 0.12); }
 .embedded-tab i:hover { color: #fff; background: var(--danger); box-shadow: 0 0 10px rgba(255, 77, 109, 0.35); }
@@ -1244,7 +1246,16 @@ input[type="range"]::-webkit-slider-thumb {
 #embeddedViewHost { display: flex; flex: 1; min-height: 0; width: 100%; background: #fff; }
 #embeddedViewHost webview { display: flex; flex: 1; width: 100%; min-height: 0; border: 0; background: #fff; }
 #embeddedViewHost .native-app-host { position: relative; display: flex; flex: 1 1 auto; width: 100%; min-width: 0; min-height: 0; overflow: hidden; align-items: center; justify-content: center; color: var(--text-soft); background: radial-gradient(circle at 50% 20%, rgba(0,212,255,.09), transparent 42%), var(--bg-2, #060b15); font: 12px var(--mono); letter-spacing: .2px; }
-#embeddedViewHost .native-app-host[data-native-ready="true"] { color: transparent; }
+#embeddedViewHost .native-app-host[data-native-ready="true"] .native-app-status { opacity: .35; }
+#embeddedViewHost .native-app-host[hidden] { display: none; }
+.native-app-status { display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: 460px; padding: 28px 30px; text-align: center; color: var(--text-soft); font: 13px/1.65 var(--sans, system-ui, sans-serif); letter-spacing: 0; }
+.native-app-status strong { color: var(--text); font-size: 17px; font-weight: 650; }
+.native-app-status p { margin: 0; color: var(--text-soft); }
+.native-app-status small { margin-top: 6px; color: var(--text-mute); font-size: 11.5px; }
+.native-app-actions { display: flex; gap: 10px; margin-top: 4px; }
+.native-app-mark { display: grid; place-items: center; width: 54px; height: 54px; border-radius: 16px; background: linear-gradient(135deg, #3a76f0, #2c5fd0); color: #fff; font: 700 26px/1 var(--sans, system-ui, sans-serif); box-shadow: 0 10px 28px rgba(58,118,240,.35); }
+.native-app-spinner { width: 46px; height: 46px; border-radius: 50%; border: 3px solid rgba(0,212,255,.16); border-top-color: var(--accent); animation: nativeSpin .9s linear infinite; }
+@keyframes nativeSpin { to { transform: rotate(360deg); } }
 #embeddedViewHost .native-app-host::after { content: ''; position: absolute; inset: 0; pointer-events: none; border: 1px solid rgba(0,212,255,.14); box-shadow: inset 0 0 28px rgba(0,212,255,.05); }
 .embedded-translate-panel { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 0 12px 14px; background: var(--panel); }
 .embedded-language-row { display: flex; align-items: center; gap: 6px; color: var(--accent); font-family: var(--mono); font-size: 11px; }
