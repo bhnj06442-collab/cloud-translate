@@ -7,6 +7,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 PROJ = os.path.dirname(ROOT)
 ASSETS = os.path.join(PROJ, "assets")
 NSIS_DIR = os.path.join(ROOT, "installer")
+CONCEPT_ICON = os.path.join(ASSETS, "cloud-ancient-concept.png")
 os.makedirs(ASSETS, exist_ok=True)
 os.makedirs(NSIS_DIR, exist_ok=True)
 
@@ -50,6 +51,15 @@ def font(size, bold=True):
 
 
 def make_icon(size=S):
+    if os.path.exists(CONCEPT_ICON):
+        # 采用古风云端概念图作为品牌主图，并以圆角透明蒙版适配窗口、托盘和 ICO。
+        concept = Image.open(CONCEPT_ICON).convert("RGBA")
+        concept.thumbnail((size, size), Image.Resampling.LANCZOS)
+        canvas = Image.new("RGBA", (size, size), INK + (255,))
+        canvas.alpha_composite(concept, ((size - concept.width) // 2, (size - concept.height) // 2))
+        canvas.putalpha(rounded_mask(size, int(size * 0.18)))
+        return canvas
+
     # 深色底板与柔和的蓝色光晕
     bg = Image.new("RGBA", (size, size), INK + (255,))
     glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))

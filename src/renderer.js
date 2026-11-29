@@ -14,6 +14,15 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.33': {
+    summary: '通讯应用多开、关闭清理和应用中心返回流程完成优化，品牌图标升级为古风云端风格。',
+    items: [
+      'WhatsApp、Telegram、Signal 每个标签使用独立会话分区，不再出现“已在另一窗口打开”的提示。',
+      '点击标签关闭 X 会先确认；确认后永久关闭该窗口并清理对应登录会话、缓存和本地数据。',
+      '删除任务栏返回按钮和 BROWSER WORKSPACE 文案；点击加号回到应用中心，已有标签保持在任务栏中。',
+      '放大任务栏应用标签关闭按钮，并将侧栏、关于页、窗口、托盘和安装器图标统一为飘逸古风云端图标。'
+    ]
+  },
   '1.0.32': {
     summary: '云端翻译应用图标焕新为科技蓝云朵，并同步更新 Windows 安装资源。',
     items: [
@@ -358,7 +367,14 @@ window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', ()
 
 function goTo(page) {
   if (!PAGE_TITLES[page]) return;
-  if (page !== 'appcenter') $('#embeddedAppPanel').hidden = true;
+  const panel = $('#embeddedAppPanel');
+  if (page !== 'appcenter') {
+    panel.hidden = true;
+    panel.classList.remove('app-center-mode');
+  } else if (embeddedTabs.size && activeEmbeddedTab) {
+    panel.hidden = false;
+    panel.classList.add('app-center-mode');
+  }
   $$('.page').forEach((el) => el.classList.toggle('is-active', el.id === `page-${page}`));
   $$('.nav-item').forEach((el) => el.classList.toggle('is-active', el.dataset.page === page));
   $('#pageTitle').textContent = PAGE_TITLES[page];
@@ -760,7 +776,8 @@ function setEmbeddedBackgroundPolicy(view, throttled) {
 function createEmbeddedView(tab) {
   const view = document.createElement('webview');
   view.id = `embeddedView-${tab.id}`;
-  view.setAttribute('partition', 'persist:cloudtranslate-web');
+  // 每个标签使用独立持久化分区，避免 WhatsApp/Telegram 将多开实例识别为同一窗口。
+  view.setAttribute('partition', `persist:cloudtranslate-tab-${tab.id}`);
   view.setAttribute('useragent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36');
   view.setAttribute('src', tab.url);
   view.addEventListener('dom-ready', () => setEmbeddedBackgroundPolicy(view, tab.id !== activeEmbeddedTab));
@@ -805,7 +822,7 @@ function applyEmbeddedTheme(tab) {
 }
 function activateEmbeddedTab(id) {
   const panel = $('#embeddedAppPanel'); const tab = embeddedTabs.get(id); if (!tab) return;
-  activeEmbeddedTab = id; tab.lastUsedAt = ++embeddedUsageClock; panel.hidden = false; applyEmbeddedTheme(tab); const view = embeddedViews.get(id) || createEmbeddedView(tab);
+  activeEmbeddedTab = id; tab.lastUsedAt = ++embeddedUsageClock; panel.hidden = false; panel.classList.remove('app-center-mode'); applyEmbeddedTheme(tab); const view = embeddedViews.get(id) || createEmbeddedView(tab);
   embeddedViews.forEach((item, viewId) => { item.hidden = viewId !== id; setEmbeddedBackgroundPolicy(item, viewId !== id); });
   setEmbeddedBackgroundPolicy(view, false); enforceEmbeddedMemoryBudget(); renderEmbeddedTabs(); updateEmbeddedNetworkBanner();
 }
@@ -816,12 +833,21 @@ function openEmbeddedApp(name, url) {
   embeddedTabs.set(id, { id, name, url, customName: name, order: embeddedTabs.size, createdAt: Date.now(), theme: 'dark', accent: 'cyber', lastUsedAt: 0, networkState: 'connecting' });
   saveEmbeddedMeta(); activateEmbeddedTab(id);
 }
-function closeEmbeddedApp() {
-  const panel = $('#embeddedAppPanel'); panel.classList.remove('translation-open'); $('#embeddedTranslateToggle').setAttribute('aria-expanded', 'false'); $('#embeddedTranslateToggle').textContent = '翻译'; const closingId = activeEmbeddedTab; const keys = sortedEmbeddedTabs().map((tab) => tab.id); const closingIndex = keys.indexOf(closingId);
-  if (closingId) { clearReconnect(closingId); embeddedTabs.delete(closingId); embeddedViews.get(closingId)?.remove(); embeddedViews.delete(closingId); }
+async function closeEmbeddedApp() {
+  const closingId = activeEmbeddedTab;
+  const closingTab = closingId ? embeddedTabs.get(closingId) : null;
+  if (!closingId || !closingTab) return;
+  const label = closingTab.customName || closingTab.name;
+  if (!window.confirm(`确定关闭“${label}”吗？\n\n关闭后将永久删除此窗口的登录会话、缓存和本地数据，不能恢复。`)) return;
+  const panel = $('#embeddedAppPanel'); panel.classList.remove('translation-open', 'app-center-mode'); $('#embeddedTranslateToggle').setAttribute('aria-expanded', 'false'); $('#embeddedTranslateToggle').textContent = '翻译'; const keys = sortedEmbeddedTabs().map((tab) => tab.id); const closingIndex = keys.indexOf(closingId);
+  const view = embeddedViews.get(closingId);
+  const partition = view?.getAttribute('partition') || `persist:cloudtranslate-tab-${closingId}`;
+  if (view) { view.stop?.(); view.remove(); embeddedViews.delete(closingId); }
+  clearReconnect(closingId); embeddedTabs.delete(closingId);
+  if (api.clearWebViewData) await api.clearWebViewData(partition).catch(() => {});
   const remaining = sortedEmbeddedTabs(); remaining.forEach((tab, index) => { tab.order = index; }); saveEmbeddedMeta();
   const next = remaining[Math.min(Math.max(closingIndex, 0), remaining.length - 1)];
-  if (next) activateEmbeddedTab(next.id); else { activeEmbeddedTab = null; panel.hidden = true; renderEmbeddedTabs(); }
+  if (next) activateEmbeddedTab(next.id); else { activeEmbeddedTab = null; panel.hidden = true; panel.classList.remove('app-center-mode'); renderEmbeddedTabs(); }
 }
 function editEmbeddedTabName(id) {
   const tab = embeddedTabs.get(id); if (!tab) return;
@@ -883,7 +909,6 @@ function bindAppCenter() {
     catch { toast(`${app.name} 启动失败`, 'warn'); }
     openingApps.delete(app.id); btn.disabled = false;
   });
-  $('#embeddedBack').addEventListener('click', () => getActiveEmbeddedView()?.goBack?.());
   $('#embeddedReload').addEventListener('click', () => { if (activeEmbeddedTab && !embeddedViews.has(activeEmbeddedTab)) { activateEmbeddedTab(activeEmbeddedTab); reconnectEmbeddedTab(activeEmbeddedTab, true); } else getActiveEmbeddedView()?.reload?.(); });
   $('#embeddedTranslateToggle').addEventListener('click', () => {
     const panel = $('#embeddedAppPanel');
@@ -893,7 +918,7 @@ function bindAppCenter() {
     $('#embeddedTranslateToggle').textContent = open ? '关闭翻译' : '翻译';
   });
   $('#embeddedClose').addEventListener('click', closeEmbeddedApp);
-  $('#embeddedAdd').addEventListener('click', (event) => { event.stopPropagation(); showEmbeddedPicker(); });
+  $('#embeddedAdd').addEventListener('click', (event) => { event.stopPropagation(); goTo('appcenter'); });
   $('#embeddedPicker').addEventListener('click', async (event) => {
     const button = event.target.closest('[data-picker-app]'); if (!button) return;
     const app = APPS.find((item) => item.id === button.dataset.pickerApp); if (!app) return;

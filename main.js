@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, shell, nativeTheme, Menu, Tray } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, nativeTheme, Menu, Tray, session } = require('electron');
 const path = require('path');
 const https = require('https');
 const fs = require('fs');
@@ -286,6 +286,19 @@ ipcMain.handle('webview:set-background-throttling', (_event, { webContentsId, en
   }
   contents.setBackgroundThrottling(Boolean(enabled));
   return { ok: true, webContentsId: id, enabled: Boolean(enabled) };
+});
+
+ipcMain.handle('webview:clear-data', async (_event, partitionName) => {
+  const partition = String(partitionName || '');
+  if (!/^persist:cloudtranslate-tab-[a-z0-9-]+$/i.test(partition)) return { ok: false, error: '无效的通讯应用分区' };
+  try {
+    const guestSession = session.fromPartition(partition);
+    await guestSession.clearStorageData();
+    await guestSession.clearCache();
+    return { ok: true, partition };
+  } catch (error) {
+    return { ok: false, partition, error: error.message };
+  }
 });
 
 ipcMain.handle('webview:memory', async (event, webContentsIds = []) => {
