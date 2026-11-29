@@ -94,10 +94,10 @@ if (!gotLock) {
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 1200,
-    height: 780,
-    minWidth: 940,
-    minHeight: 620,
+    width: 1440,
+    height: 900,
+    minWidth: 1120,
+    minHeight: 720,
     center: true,
     show: false,
     frame: false,

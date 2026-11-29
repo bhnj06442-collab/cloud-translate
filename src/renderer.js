@@ -14,6 +14,15 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.31': {
+    summary: '通讯应用工作区改为可并行多开，侧边栏可用，翻译工具改为顶部按需显示。',
+    items: [
+      '打开 WhatsApp、Telegram 或 Signal 后，仍可点击首页、设置、安全诊断和关于等侧边栏入口。',
+      '同一个通讯应用现在可以建立多个独立标签实例，互不覆盖。',
+      '翻译工具从右侧抽屉调整为通讯页面上方区域，默认关闭；主界面窗口和字体同步放大。',
+      '移除不需要的独立翻译工作区入口，保留通讯应用内按需翻译功能。'
+    ]
+  },
   '1.0.30': {
     summary: '通讯应用界面改为应用本体全屏显示，翻译工具改为按需弹出。',
     items: [
@@ -341,6 +350,7 @@ window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', ()
 
 function goTo(page) {
   if (!PAGE_TITLES[page]) return;
+  if (page !== 'appcenter') $('#embeddedAppPanel').hidden = true;
   $$('.page').forEach((el) => el.classList.toggle('is-active', el.id === `page-${page}`));
   $$('.nav-item').forEach((el) => el.classList.toggle('is-active', el.dataset.page === page));
   $('#pageTitle').textContent = PAGE_TITLES[page];
@@ -792,10 +802,10 @@ function activateEmbeddedTab(id) {
   setEmbeddedBackgroundPolicy(view, false); enforceEmbeddedMemoryBudget(); renderEmbeddedTabs(); updateEmbeddedNetworkBanner();
 }
 function openEmbeddedApp(name, url) {
-  const id = name.toLowerCase();
   if (!/^https:\/\/(web\.whatsapp\.com|web\.telegram\.org|signal\.org)(\/|$)/i.test(url)) { toast('通讯应用地址不受信任', 'warn'); return; }
-  const meta = loadEmbeddedMeta()[id] || {};
-  if (!embeddedTabs.has(id)) embeddedTabs.set(id, { id, name, url, customName: meta.customName || name, order: Number.isFinite(meta.order) ? meta.order : embeddedTabs.size, createdAt: meta.createdAt || Date.now(), theme: meta.theme || 'dark', accent: meta.accent || 'cyber', lastUsedAt: Number(meta.lastUsedAt) || 0, networkState: 'connecting' });
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'app';
+  const id = `${base}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  embeddedTabs.set(id, { id, name, url, customName: name, order: embeddedTabs.size, createdAt: Date.now(), theme: 'dark', accent: 'cyber', lastUsedAt: 0, networkState: 'connecting' });
   saveEmbeddedMeta(); activateEmbeddedTab(id);
 }
 function closeEmbeddedApp() {
@@ -1250,16 +1260,6 @@ function bindEvents() {
 
   $('#btnGoAppCenter').addEventListener('click', () => goTo('appcenter'));
   $('#btnSecurityScan').addEventListener('click', runSecurityScan);
-  $('#sourceText').addEventListener('input', updateCharCount);
-  $('#translateButton').addEventListener('click', translate);
-  $('#sourceText').addEventListener('keydown', (event) => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') translate(); });
-  $('#swapLanguages').addEventListener('click', swapLanguages);
-  $('#copyTranslation').addEventListener('click', copyResult);
-  $('#clearTranslationHistory').addEventListener('click', () => { if (window.confirm('确认清空全部翻译历史吗？此操作只清理云端翻译自己的历史记录。')) { localStorage.removeItem(TRANSLATION_HISTORY_KEY); renderTranslationHistory(); toast('翻译历史已清空', 'success'); } });
-  $('#translationProvider').addEventListener('change', (event) => { settings.translationProvider = event.target.value; saveSettings(); updateTranslationProviderStatus(); });
-  $('#saveTranslationProvider').addEventListener('click', () => { settings.translationProvider = $('#translationProvider').value; settings.translationEndpoint = $('#translationEndpoint').value.trim(); settings.translationModel = $('#translationModel').value.trim(); settings.translationApiKey = $('#translationApiKey').value.trim(); saveSettings(); updateTranslationProviderStatus(); toast('翻译服务配置已保存', 'success'); });
-  updateTranslationProviderStatus();
-  renderTranslationHistory();
 
   // 其他示例开关
   $$('.switch:not(:disabled)').forEach((sw) => {
