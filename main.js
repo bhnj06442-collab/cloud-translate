@@ -10,6 +10,8 @@ const APP_VERSION = require(path.join(__dirname, 'package.json')).version;
 const RELEASE_REPO = 'bhnj06442-collab/cloud-translate';
 const { TranslatorEngine } = require(path.join(__dirname, 'translator-engine.js'));
 const { QuotaLedger } = require(path.join(__dirname, 'quota-ledger.js'));
+const { CloudAccountService } = require(path.join(__dirname, 'cloud-account-service.js'));
+const { createWindowsProtection, SCRIPTS: DEFENDER_SCRIPTS, POWERSHELL_BASE_ARGS: DEFENDER_PS_ARGS } = require(path.join(__dirname, 'windows-protection.js'));
 let translatorEngine = null;
 let quotaLedger = null;
 
@@ -49,28 +51,88 @@ function writeAuthRecord(record) {
 function hashAccountPassword(password, saltHex = crypto.randomBytes(16).toString('hex')) {
   return { salt: saltHex, hash: crypto.scryptSync(password, saltHex, 64).toString('hex') };
 }
-function publicAuthState(record = readAuthRecord()) { return { authenticated: Boolean(record?.loggedIn), hasAccount: Boolean(record), username: record?.username || '' }; }
+function publicAuthState(record = readAuthRecord()) {
+  const base = { authenticated: Boolean(record?.loggedIn), hasAccount: Boolean(record), username: record?.username || '' };
+  try { return { ...base, ...(cloudAccount ? cloudAccount.publicState() : {}), cloudConfigured: Boolean(cloudBaseUrl()) }; } catch { return base; }
+}
+function verifyLocalPassword(record, password) {
+  try {
+    if (!record?.salt || !record?.hash) return false;
+    const candidate = Buffer.from(hashAccountPassword(password, record.salt).hash, 'hex'); const expected = Buffer.from(record.hash, 'hex');
+    return candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected);
+  } catch { return false; }
+}
+function validateCredentials(username, password) {
+  if (!username || username.length > 32 || !/\S/.test(username)) return '用户名不能为空，且不能超过 32 个字符。';
+  if (password.length < 8) return '密码至少需要 8 个字符。';
+  if (password.length > 128) return '密码不能超过 128 个字符。';
+  return '';
+}
+// 云端暂时无法连接时可以降级：已注册的旧本机账号仍能用本机密码登录，联网后自动同步到云端。
+const CLOUD_NETWORK_CODES = new Set(['CLOUD_UNAVAILABLE', 'NETWORK_ERROR', 'TIMEOUT', 'BACKOFF', 'RATE_LIMITED', 'FORBIDDEN', 'INTERNAL_ERROR', 'REQUEST_FAILED']);
 
-ipcMain.handle('auth:status', () => publicAuthState());
-ipcMain.handle('auth:register', (_event, payload = {}) => {
+ipcMain.handle('auth:status', () => { initTranslationServices(); return publicAuthState(); });
+ipcMain.handle('cloud:status', async (event, payload = {}) => {
+  if (!isMainRenderer(event.sender)) return { ok: false, error: '未授权' };
+  initTranslationServices();
+  if (!cloudBaseUrl()) return { ok: true, configured: false, status: 'unconfigured', mode: quotaMode() };
+  const result = await cloudAccount.cloudStatus({ force: Boolean(payload.force) }).catch(() => ({ ok: false }));
+  return { ...result, mode: quotaMode() };
+});
+ipcMain.handle('auth:register', async (event, payload = {}) => {
+  if (!isMainRenderer(event.sender)) return { ok: false, error: '未授权' };
+  initTranslationServices();
   const username = String(payload.username || '').trim(); const password = String(payload.password || '');
-  if (!username || username.length > 32 || !/\S/.test(username)) return { ok: false, error: '用户名不能为空，且不能超过 32 个字符。' };
-  if (password.length < 8) return { ok: false, error: '密码至少需要 8 个字符。' };
-  if (readAuthRecord()) return { ok: false, error: '本机已经存在账户，请直接登录。' };
+  const invalid = validateCredentials(username, password); if (invalid) return { ok: false, error: invalid };
+  let notice = '';
+  if (cloudBaseUrl()) {
+    const result = await cloudAccount.register({ username, password });
+    if (result.ok) { startCloudSync(); scheduleQuotaNotify(); return { ok: true, ...publicAuthState(), cloud: true }; }
+    if (result.code === 'ACCOUNT_CONFLICT') return { ok: false, error: '该用户名已被注册，请换一个用户名，或切换到“登录”。' };
+    if (!CLOUD_NETWORK_CODES.has(result.code) || readAuthRecord()) return { ok: false, error: result.error || '注册失败，请稍后重试。' };
+    notice = '云端暂时无法连接，已先创建本机账户，联网后会自动同步到云端账号。';
+  } else if (readAuthRecord()) return { ok: false, error: '本机已经存在账户，请直接登录。' };
   const credentials = hashAccountPassword(password);
   writeAuthRecord({ version: 1, username, ...credentials, loggedIn: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
-  return { ok: true, ...publicAuthState() };
+  startCloudSync(); scheduleQuotaNotify();
+  return { ok: true, ...publicAuthState(), ...(notice ? { notice } : {}) };
 });
-ipcMain.handle('auth:login', (_event, payload = {}) => {
-  const record = readAuthRecord(); const username = String(payload.username || '').trim(); const password = String(payload.password || '');
+ipcMain.handle('auth:login', async (event, payload = {}) => {
+  if (!isMainRenderer(event.sender)) return { ok: false, error: '未授权' };
+  initTranslationServices();
+  const username = String(payload.username || '').trim(); const password = String(payload.password || '');
+  if (!username || !password) return { ok: false, error: '请输入用户名和密码。' };
+  if (cloudBaseUrl()) {
+    const result = await cloudAccount.login({ username, password });
+    if (result.ok) { startCloudSync(); scheduleQuotaNotify(); return { ok: true, ...publicAuthState() }; }
+    // 旧本机账号在云端暂不可用或同名冲突时，继续用本机密码登录，不影响使用。
+    const legacy = readAuthRecord();
+    const canFallback = legacy && legacy.salt && legacy.hash && !legacy.cloudMigrated && legacy.username === username && (CLOUD_NETWORK_CODES.has(result.code) || result.code === 'ACCOUNT_CONFLICT');
+    if (canFallback && verifyLocalPassword(legacy, password)) {
+      legacy.loggedIn = true; legacy.updatedAt = new Date().toISOString(); writeAuthRecord(legacy);
+      if (result.code === 'ACCOUNT_CONFLICT') cloudMigrationConflictAt = Date.now();
+      startCloudSync(); scheduleQuotaNotify();
+      return { ok: true, ...publicAuthState(), notice: result.code === 'ACCOUNT_CONFLICT' ? '云端已有同名账号，本机账号继续以本机额度使用。' : '云端暂时无法连接，已使用本机账号登录，联网后自动同步。' };
+    }
+    return { ok: false, error: result.error || '登录失败，请稍后重试。' };
+  }
+  const record = readAuthRecord();
   if (!record) return { ok: false, error: '尚未注册本机账户，请先注册。' };
-  if (username !== record.username) return { ok: false, error: '用户名或密码不正确。' };
-  const candidate = Buffer.from(hashAccountPassword(password, record.salt).hash, 'hex'); const expected = Buffer.from(record.hash, 'hex');
-  if (candidate.length !== expected.length || !crypto.timingSafeEqual(candidate, expected)) return { ok: false, error: '用户名或密码不正确。' };
+  if (username !== record.username || !verifyLocalPassword(record, password)) return { ok: false, error: '用户名或密码不正确。' };
   record.loggedIn = true; record.updatedAt = new Date().toISOString(); writeAuthRecord(record);
   return { ok: true, ...publicAuthState(record) };
 });
-ipcMain.handle('auth:logout', () => { const record = readAuthRecord(); if (record) { record.loggedIn = false; record.updatedAt = new Date().toISOString(); writeAuthRecord(record); } return { ok: true }; });
+ipcMain.handle('auth:logout', async (event) => {
+  if (!isMainRenderer(event.sender)) return { ok: false, error: '未授权' };
+  initTranslationServices();
+  for (const token of Array.from(pendingCharges.keys())) await settleCharge(token, 'cancel', null, null);
+  await flushCloudCharges().catch(() => null);
+  await cloudAccount.logout().catch(() => null);
+  const record = readAuthRecord();
+  if (record?.loggedIn) { record.loggedIn = false; record.updatedAt = new Date().toISOString(); writeAuthRecord(record); }
+  scheduleQuotaNotify();
+  return { ok: true };
+});
 
 // 仅供开发测试：未打包运行时允许本地模拟页面验证聊天翻译注入，安装版永远不会启用。
 const TEST_WEBVIEW_ORIGIN = !app.isPackaged && /^http:\/\/127\.0\.0\.1:\d+$/.test(String(process.env.CLOUDTRANSLATE_TEST_WEBVIEW_ORIGIN || '')) ? process.env.CLOUDTRANSLATE_TEST_WEBVIEW_ORIGIN : '';
@@ -85,7 +147,7 @@ function isAllowedEmbeddedUrl(value) {
 }
 
 const SECURITY_WEBVIEW_HOSTS = ['web.whatsapp.com', 'web.telegram.org', 'signal.org'];
-const SECURITY_SCAN_FILES = ['main.js', 'preload.js', 'src/index.html', 'src/renderer.js', 'src/chat-translation-ui.js', 'src/webview-translate.js', 'translator-engine.js', 'quota-ledger.js', 'package.json'];
+const SECURITY_SCAN_FILES = ['main.js', 'preload.js', 'src/index.html', 'src/renderer.js', 'src/chat-translation-ui.js', 'src/webview-translate.js', 'translator-engine.js', 'quota-ledger.js', 'cloud-account-service.js', 'windows-protection.js', 'package.json'];
 const SECURITY_QUARANTINE_DIR = 'security-quarantine';
 const SECURITY_SUSPICIOUS_EXTENSIONS = /\.(exe|dll|ps1|vbs|cmd|bat|scr|com|hta|js|jse|wsf)$/i;
 // Chromium 会话存储与 Signal 账号目录会在二维码生成、消息同步时高频写入，单独排除以免监控扫描阻塞主进程。
@@ -251,32 +313,238 @@ function createWindow() {
 
 /* ---------------------------- 聊天翻译与字符额度 ---------------------------- */
 let quotaNotifyTimer = null;
+let cloudAccount = null;
+let cloudSyncTimer = null;
+let cloudMigrationConflictAt = 0;
+// 云端账号服务（与管理员后台同域）。安装版固定使用正式地址；开发运行默认关闭云端，测试可用环境变量指定本地模拟服务。
+const CLOUD_BASE_URL = 'https://ctadmin-e8pcnfnt.manus.space';
+function cloudBaseUrl() {
+  const override = String(process.env.CLOUDTRANSLATE_CLOUD_BASE_URL || '').trim();
+  if (!app.isPackaged) return override === 'off' ? '' : override;
+  return CLOUD_BASE_URL;
+}
+function scheduleQuotaNotify() {
+  clearTimeout(quotaNotifyTimer);
+  quotaNotifyTimer = setTimeout(() => { if (mainWindow && !mainWindow.isDestroyed() && quotaLedger) mainWindow.webContents.send('quota:changed', quotaSummary()); }, 300);
+}
+function notifyAuthChanged(state) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('auth:changed', { ...publicAuthState(), ...(state || {}) });
+  scheduleQuotaNotify();
+}
 function initTranslationServices() {
   if (translatorEngine) return;
   const userDataDir = app.getPath('userData');
   translatorEngine = new TranslatorEngine({ net, safeStorage, userDataDir });
   quotaLedger = new QuotaLedger({ userDataDir, ownerName: () => readAuthRecord()?.username || '' });
-  quotaLedger.onChange((summary) => {
-    clearTimeout(quotaNotifyTimer);
-    quotaNotifyTimer = setTimeout(() => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('quota:changed', summary); }, 300);
-  });
+  quotaLedger.onChange(() => scheduleQuotaNotify());
+  cloudAccount = new CloudAccountService({ net, safeStorage, readRecord: readAuthRecord, writeRecord: writeAuthRecord, quotaLedger, getBaseUrl: cloudBaseUrl, onAuthChanged: notifyAuthChanged, onQuotaChanged: () => scheduleQuotaNotify() });
+}
+// 当前额度来源：cloud=云端账号（管理员后台可管理）；local=尚未同步到云端的旧本机账号；signed-out=未登录。
+function quotaMode() {
+  const record = readAuthRecord();
+  if (record?.loggedIn && cloudAccount && cloudBaseUrl() && cloudAccount.hasCloudSession()) return 'cloud';
+  // 已同步到云端的账号退出、被停用或会话被撤销后不能再消耗本机额度。
+  if (record?.cloudMigrated) return 'signed-out';
+  return 'local';
+}
+function startCloudSync() {
+  if (!cloudBaseUrl()) return;
+  initTranslationServices();
+  const run = () => {
+    const record = readAuthRecord();
+    if (!record?.loggedIn) return;
+    // 旧本机账号与云端同名冲突时，6 小时内不再重复尝试迁移。
+    if (!record.cloudMigrated && cloudMigrationConflictAt && Date.now() - cloudMigrationConflictAt < 6 * 3600 * 1000) return;
+    cloudAccount.refreshMe({ force: false }).then((result) => {
+      if (result?.code === 'ACCOUNT_CONFLICT') cloudMigrationConflictAt = Date.now();
+      scheduleQuotaNotify();
+    }).catch(() => null);
+  };
+  if (!cloudSyncTimer) { cloudSyncTimer = setInterval(run, 60 * 1000); cloudSyncTimer.unref?.(); }
+  setTimeout(run, 50).unref?.();
+}
+
+const cloudCharge = { held: 0, inflight: 0, queue: [], sending: [], timer: null, flushing: null, lastRefreshAt: 0 };
+function cloudPendingChars() { try { return cloudAccount ? cloudAccount.pendingChargeChars() : 0; } catch { return 0; } }
+function cloudAvailableChars(summary = cloudAccount?.cachedSummary() || {}) {
+  if (summary.unlimited) return Number.MAX_SAFE_INTEGER;
+  return Math.max(0, Math.round(Number(summary.balance) || 0) - cloudCharge.held - cloudCharge.inflight - cloudPendingChars());
+}
+async function reserveCloudQuota(chars, meta = {}) {
+  const amount = Math.max(0, Math.round(Number(chars) || 0));
+  if (amount <= 0) return { ok: true, commit: () => null, release: () => {} };
+  let available = cloudAvailableChars();
+  // 余额看似不足时先向云端刷新一次（管理员可能刚刚增加额度），避免误拦截。
+  if (available < amount && Date.now() - cloudCharge.lastRefreshAt > 3000) {
+    cloudCharge.lastRefreshAt = Date.now();
+    await cloudAccount.refreshMe({ force: true }).catch(() => null);
+    if (quotaMode() !== 'cloud') return { ok: false, error: '云端账号已退出或被停用，请重新登录后再翻译。' };
+    available = cloudAvailableChars();
+  }
+  if (available < amount) return { ok: false, error: `字符额度不足：本次需要 ${amount} 字符，当前可用 ${available} 字符。请联系客服增加额度。` };
+  cloudCharge.held += amount;
+  let settled = false;
+  return {
+    ok: true,
+    commit: () => { if (settled) return null; settled = true; cloudCharge.held = Math.max(0, cloudCharge.held - amount); return queueCloudCharge(amount, meta); },
+    release: () => { if (settled) return; settled = true; cloudCharge.held = Math.max(0, cloudCharge.held - amount); }
+  };
+}
+function queueCloudCharge(amount, meta = {}) {
+  const owner = readAuthRecord()?.username || '';
+  cloudCharge.queue.push({ requestId: crypto.randomUUID(), chars: amount, meta: { kind: meta.kind, app: meta.app, tab: meta.tab, source: meta.source, target: meta.target } });
+  cloudCharge.inflight += amount;
+  const summary = cloudAccount.cachedSummary() || {};
+  const balanceAfter = summary.unlimited ? null : cloudAvailableChars(summary);
+  const record = quotaLedger.logUsage(amount, { ...meta, owner }, balanceAfter);
+  if (cloudCharge.queue.length >= 50) flushCloudCharges().catch(() => null);
+  else if (!cloudCharge.timer) { cloudCharge.timer = setTimeout(() => { cloudCharge.timer = null; flushCloudCharges().catch(() => null); }, 1500); cloudCharge.timer.unref?.(); }
+  return record;
+}
+async function flushCloudCharges() {
+  if (cloudCharge.timer) { clearTimeout(cloudCharge.timer); cloudCharge.timer = null; }
+  if (cloudCharge.flushing) { await cloudCharge.flushing; if (!cloudCharge.queue.length) return; }
+  if (!cloudCharge.queue.length || !cloudAccount) return;
+  const items = cloudCharge.queue.splice(0);
+  const sum = items.reduce((acc, item) => acc + item.chars, 0);
+  cloudCharge.sending = items;
+  cloudCharge.flushing = (async () => {
+    try { await cloudAccount.chargeBatch(items); } catch { /* chargeBatch 内部已持久化离线队列 */ }
+    finally { cloudCharge.inflight = Math.max(0, cloudCharge.inflight - sum); cloudCharge.sending = []; cloudCharge.flushing = null; scheduleQuotaNotify(); }
+  })();
+  await cloudCharge.flushing;
+  if (cloudCharge.queue.length) flushCloudCharges().catch(() => null);
+}
+// 退出时把尚未确认送达云端的扣费写入离线队列（服务端按 requestId 幂等，重放不会重复扣费）。
+function persistCloudChargesSync() {
+  const items = cloudCharge.sending.concat(cloudCharge.queue);
+  if (!items.length) return;
+  try {
+    const record = readAuthRecord(); if (!record) return;
+    const current = Array.isArray(record.pendingCharges) ? record.pendingCharges : [];
+    const known = new Set(current.map((item) => item?.requestId));
+    record.pendingCharges = current.concat(items.filter((item) => !known.has(item.requestId)).map((item) => ({ ...item, createdAt: new Date().toISOString() }))).slice(-2000);
+    writeAuthRecord(record);
+    cloudCharge.queue = [];
+  } catch { /* 退出时尽力保存 */ }
+}
+function quotaSummary() {
+  initTranslationServices();
+  const local = quotaLedger.summary();
+  const mode = quotaMode();
+  const cloudStatus = cloudAccount ? cloudAccount.publicState().cloudStatus : 'unconfigured';
+  if (mode !== 'cloud') return { ...local, unlimited: false, cloud: false, mode, cloudStatus };
+  const server = cloudAccount.cachedSummary() || {};
+  const unlimited = Boolean(server.unlimited);
+  const pending = cloudCharge.inflight + cloudPendingChars();
+  const balance = unlimited ? Math.max(0, Math.round(Number(server.balance) || 0)) : Math.max(0, Math.round(Number(server.balance) || 0) - pending);
+  const consumed = Math.max(0, Math.round(Number(server.consumed) || 0)) + pending;
+  const granted = Math.max(Math.round(Number(server.granted) || 0), unlimited ? 0 : balance + consumed);
+  return {
+    ...local,
+    owner: readAuthRecord()?.username || local.owner,
+    granted, consumed, balance,
+    available: unlimited ? balance : Math.max(0, balance - cloudCharge.held),
+    reserved: cloudCharge.held,
+    usedRatio: unlimited ? 0 : (granted ? Math.min(1, consumed / granted) : 0),
+    unlimited, cloud: true, mode, cloudStatus, pendingSync: pending
+  };
 }
 function isTrustedChatWebview(sender) {
   try { return sender && sender.getType() === 'webview' && mainWindow && !mainWindow.isDestroyed() && sender.hostWebContents === mainWindow.webContents; } catch { return false; }
 }
 function isMainRenderer(sender) { return Boolean(mainWindow && !mainWindow.isDestroyed() && sender === mainWindow.webContents); }
 const CHAT_TRANSLATE_KINDS = new Set(['send', 'send-back', 'receive', 'history', 'manual']);
-async function runChatTranslation(payload = {}, kindFallback = 'manual') {
+// 发送类翻译（发送译文、回翻校对）只暂存额度：消息确认发出后才扣字符，取消或未发出时全额退回。
+const DEFERRED_CHARGE_KINDS = new Set(['send', 'send-back']);
+const PENDING_CHARGE_TTL_MS = 10 * 60 * 1000;
+const pendingCharges = new Map();
+const chargeOwnersTracked = new Set();
+// 额度来源：登录云端账号后由云端余额预检 + 批量结算，旧本机账号使用本机账本；未登录时不翻译。
+function reserveQuota(chars, meta) {
+  const mode = quotaMode();
+  if (mode === 'cloud') return reserveCloudQuota(chars, meta);
+  if (mode === 'signed-out') return { ok: false, error: '请先登录云端翻译账号。' };
+  return quotaLedger.reserve(chars, meta);
+}
+function holdCharge(ticket, info) {
+  const token = crypto.randomUUID();
+  const timer = setTimeout(() => { settleCharge(token, 'cancel', null, null); }, PENDING_CHARGE_TTL_MS);
+  timer.unref?.();
+  pendingCharges.set(token, { ticket, timer, draftId: String(info.draftId || '').slice(0, 80), ownerId: info.ownerId, kind: info.kind, chars: Number(info.chars) || 0, at: Date.now() });
+  return token;
+}
+async function settleCharge(token, action, ownerId, draftId) {
+  const entry = pendingCharges.get(token);
+  // 幂等：重复结算或已过期的令牌直接视为已处理。
+  if (!entry) return { token, status: 'settled' };
+  if (ownerId !== null && entry.ownerId !== ownerId) return { token, status: 'forbidden' };
+  if (draftId && entry.draftId && entry.draftId !== draftId) return { token, status: 'forbidden' };
+  pendingCharges.delete(token); clearTimeout(entry.timer);
+  try {
+    if (action === 'commit') await entry.ticket.commit?.();
+    else await entry.ticket.release?.();
+  } catch { /* 云端结算失败时由云端账号服务离线队列重放 */ }
+  return { token, status: action === 'commit' ? 'committed' : 'cancelled', chars: entry.chars };
+}
+function releaseChargesFor(ownerId) {
+  for (const [token, entry] of pendingCharges) if (entry.ownerId === ownerId) settleCharge(token, 'cancel', ownerId, null);
+}
+function trackChargeOwner(contents) {
+  if (!contents || chargeOwnersTracked.has(contents.id)) return;
+  const id = contents.id; chargeOwnersTracked.add(id);
+  // 聊天页刷新、关闭或崩溃时，未发出的消息全部退回额度。
+  const release = () => releaseChargesFor(id);
+  contents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => { if (isMainFrame && !isInPlace) release(); });
+  contents.on('render-process-gone', release);
+  contents.once('destroyed', () => { release(); chargeOwnersTracked.delete(id); });
+}
+async function runChatTranslation(payload = {}, kindFallback = 'manual', charge = {}) {
   initTranslationServices();
   const kind = CHAT_TRANSLATE_KINDS.has(payload.kind) ? payload.kind : kindFallback;
   const text = String(payload.text || '');
   const options = { noPunctuation: Boolean(payload.options?.noPunctuation), stripPeriod: Boolean(payload.options?.stripPeriod) };
   const meta = { kind, app: payload.appName || payload.appId || '', tab: payload.tabLabel || '', preview: text, source: payload.source, target: payload.target };
-  return translatorEngine.translate({ text, source: String(payload.source || 'auto'), target: String(payload.target || 'zh-CN'), options, force: Boolean(payload.force), reserve: (chars) => quotaLedger.reserve(chars, meta) });
+  const deferred = Boolean(charge.ownerId !== undefined && DEFERRED_CHARGE_KINDS.has(kind));
+  const result = await translatorEngine.translate({ text, source: String(payload.source || 'auto'), target: String(payload.target || 'zh-CN'), options, force: Boolean(payload.force), reserve: (chars) => reserveQuota(chars, meta), defer: deferred, chargeCached: deferred });
+  if (!result?.ticket) return result;
+  const { ticket, ...rest } = result;
+  const chargeToken = holdCharge(ticket, { draftId: payload.draftId, ownerId: charge.ownerId, kind, chars: rest.chars });
+  return { ...rest, chargeToken, chargePending: true };
 }
 ipcMain.handle('ct-translate:request', async (event, payload = {}) => {
   if (!isTrustedChatWebview(event.sender)) return { ok: false, error: '未授权的翻译请求' };
-  return runChatTranslation(payload, 'receive');
+  trackChargeOwner(event.sender);
+  return runChatTranslation(payload, 'receive', { ownerId: event.sender.id });
+});
+ipcMain.handle('ct-translate:settle', async (event, payload = {}) => {
+  if (!isTrustedChatWebview(event.sender)) return { ok: false, error: '未授权的结算请求' };
+  const action = payload.action === 'commit' ? 'commit' : 'cancel';
+  const draftId = String(payload.draftId || '').slice(0, 80);
+  const tokens = Array.from(new Set((Array.isArray(payload.tokens) ? payload.tokens : []).map(String).filter(Boolean))).slice(0, 32);
+  const results = [];
+  for (const token of tokens) results.push(await settleCharge(token, action, event.sender.id, draftId));
+  const forbidden = results.some((item) => item.status === 'forbidden');
+  return { ok: !forbidden, action, results, ...(forbidden ? { error: '额度令牌与当前聊天不匹配' } : {}) };
+});
+// 由主进程向聊天页发送真实输入：insert 阶段像输入法一样提交译文，enter 阶段发送一次真实回车，聊天页按原生方式发出消息。
+ipcMain.handle('ct-translate:dispatch', async (event, payload = {}) => {
+  if (!isTrustedChatWebview(event.sender)) return { ok: false, error: '未授权的发送请求' };
+  const contents = event.sender;
+  const phase = payload.phase === 'enter' ? 'enter' : 'insert';
+  const text = String(payload.text || '').replace(/\r\n/g, '\n').slice(0, 8000);
+  try {
+    if (!contents.isFocused?.()) contents.focus();
+    if (phase === 'insert') {
+      if (!text.trim()) return { ok: false, error: '译文为空' };
+      await contents.insertText(text);
+      return { ok: true, phase };
+    }
+    contents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
+    contents.sendInputEvent({ type: 'char', keyCode: '\r' });
+    contents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
+    return { ok: true, phase };
+  } catch (error) { return { ok: false, error: error?.message || '无法向聊天页发送输入' }; }
 });
 ipcMain.handle('ct-translate:copy', (event, text) => {
   if (!isTrustedChatWebview(event.sender) && !isMainRenderer(event.sender)) return { ok: false };
@@ -286,13 +554,25 @@ ipcMain.handle('translator:config', () => { initTranslationServices(); return tr
 ipcMain.handle('translator:update', (event, patch = {}) => { if (!isMainRenderer(event.sender)) return { ok: false, error: '未授权' }; initTranslationServices(); return translatorEngine.updateConfig(patch); });
 ipcMain.handle('translator:translate', (event, payload = {}) => { if (!isMainRenderer(event.sender)) return { ok: false, error: '未授权' }; return runChatTranslation({ ...payload, kind: 'manual' }, 'manual'); });
 ipcMain.handle('translator:clear-cache', (event) => { if (!isMainRenderer(event.sender)) return { ok: false }; initTranslationServices(); return translatorEngine.clearCache(); });
-ipcMain.handle('quota:summary', () => { initTranslationServices(); return quotaLedger.summary(); });
+ipcMain.handle('quota:summary', () => quotaSummary());
 ipcMain.handle('quota:daily', (_event, query = {}) => { initTranslationServices(); return quotaLedger.daily(query); });
-ipcMain.handle('quota:records', (_event, query = {}) => { initTranslationServices(); return quotaLedger.records(query); });
-ipcMain.handle('quota:adjustments', (_event, query = {}) => { initTranslationServices(); return quotaLedger.adjustments(query); });
+ipcMain.handle('quota:records', (_event, query = {}) => {
+  initTranslationServices();
+  // 明细（含内容预览）只保存在本机；云端只保存字符数与应用信息。
+  const owner = quotaMode() === 'cloud' ? (readAuthRecord()?.username || '') : '';
+  return quotaLedger.records({ ...query, owner });
+});
+ipcMain.handle('quota:adjustments', async (_event, query = {}) => {
+  initTranslationServices();
+  if (quotaMode() === 'cloud') {
+    const remote = await cloudAccount.adjustments(query).catch(() => null);
+    if (remote?.ok) return { page: remote.page, pages: remote.pages, total: remote.total, rows: remote.rows.map((row) => ({ id: row.id, at: Number(row.at) || Date.now(), delta: Number(row.delta) || 0, balanceAfter: Number(row.balanceAfter) || 0, reason: String(row.reason || '管理员调整额度') })), cloud: true };
+  }
+  return quotaLedger.adjustments(query);
+});
 ipcMain.handle('quota:requests', () => { initTranslationServices(); return quotaLedger.requests(); });
 ipcMain.handle('quota:submit-request', (event, payload = {}) => { if (!isMainRenderer(event.sender)) return { ok: false, error: '未授权' }; initTranslationServices(); return quotaLedger.submitRequest(payload); });
-app.on('will-quit', () => { try { translatorEngine?.flushCache(); quotaLedger?.saveNow(); } catch { /* 退出时尽力保存 */ } });
+app.on('will-quit', () => { try { persistCloudChargesSync(); translatorEngine?.flushCache(); quotaLedger?.saveNow(); } catch { /* 退出时尽力保存 */ } });
 
 function notifySecurityMonitor(reason = '应用数据发生变化') {
   clearTimeout(securityWatchTimer);
@@ -344,6 +624,11 @@ app.whenReady().then(() => {
   });
   createWindow();
   startSecurityMonitor();
+  startDefenderMonitor();
+  // 云端账号与额度在后台同步，不阻塞窗口显示；旧本机账号会自动迁移到云端账号。
+  setTimeout(() => startCloudSync(), 1200).unref?.();
+  // 窗口显示后再预热翻译线路连接，不占用启动时间。
+  setTimeout(() => { try { translatorEngine?.warmup(); } catch { /* 预热失败不影响使用 */ } }, 2500).unref?.();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -912,6 +1197,7 @@ function handleSignalWindowGone(instance) {
   instance.state = 'exited';
   signalInstances.delete(instance.tabId);
   removeSignalPid(instance.tabId);
+  stopSignalBridge(instance.tabId);
   sendNativeState(instance.tabId, 'exited', { message: 'Signal Desktop 已退出' });
 }
 
@@ -932,6 +1218,7 @@ async function onSignalProcessExit(instance, pid, code) {
   instance.hwnd = '';
   signalInstances.delete(instance.tabId);
   removeSignalPid(instance.tabId);
+  stopSignalBridge(instance.tabId);
   sendNativeState(instance.tabId, 'exited', { code, message: 'Signal Desktop 已退出' });
 }
 
@@ -976,6 +1263,7 @@ async function openSignalInstance(tabId, bounds, visible) {
 
 async function closeSignalInstance(tabId, { purge = false, graceful = 4000 } = {}) {
   const instance = signalInstances.get(tabId);
+  stopSignalBridge(tabId);
   let pid = instance?.pid || readSignalPid(tabId);
   if (instance) {
     instance.closing = true;
@@ -1035,6 +1323,294 @@ ipcMain.handle('native:signal-status', async () => ({
   installed: Boolean(await findSignalExecutable()),
   instances: Array.from(signalInstances.values()).map((instance) => ({ tabId: instance.tabId, state: instance.state, pid: instance.pid, embedded: Boolean(instance.hwnd) }))
 }));
+
+/* ---------------------------- Signal 翻译桥（v1.0.51） ---------------------------- */
+// 每个 Signal 实例按需启动一个受限的 PowerShell UIA 桥：一行一个 JSON 请求/响应，只操作云端翻译自己启动的 Signal 窗口。
+const SIGNAL_BRIDGE_SCRIPT = path.join(__dirname, 'native', 'signal-translation-bridge.ps1');
+const signalBridges = new Map();
+const signalSendDrafts = new Map();
+function encodeBridgeText(text) { return Buffer.from(String(text || ''), 'utf8').toString('base64'); }
+function decodeBridgeText(value) { try { return Buffer.from(String(value || ''), 'base64').toString('utf8'); } catch { return ''; } }
+function stopSignalBridge(tabId) {
+  const bridge = signalBridges.get(tabId);
+  signalBridges.delete(tabId);
+  signalSendDrafts.delete(tabId);
+  releaseChargesFor(`signal:${tabId}`);
+  if (bridge && !bridge.dead) { try { bridge.child.stdin.end(); } catch { /* ignore */ } try { bridge.child.kill(); } catch { /* ignore */ } }
+}
+function pumpSignalBridge(bridge) {
+  if (bridge.dead || bridge.current || !bridge.queue.length) return;
+  const job = bridge.queue.shift();
+  bridge.current = job;
+  job.timer = setTimeout(() => {
+    if (bridge.current !== job) return;
+    // 超时后旧响应可能稍后到达，为避免错配直接结束该桥进程，下次调用重新启动。
+    bridge.current = null;
+    job.resolve({ ok: false, code: 'bridge-timeout', error: 'Signal 桥响应超时，请让 Signal 窗口保持可见后重试。', fallback: 'manual-selected-text' });
+    try { bridge.child.kill(); } catch { /* ignore */ }
+  }, job.timeoutMs);
+  try { bridge.child.stdin.write(`${JSON.stringify(job.request)}\n`); }
+  catch (error) { clearTimeout(job.timer); bridge.current = null; job.resolve({ ok: false, code: 'bridge-write-failed', error: error?.message || 'Signal 桥写入失败' }); }
+}
+function signalBridgeFor(tabId) {
+  const existing = signalBridges.get(tabId);
+  if (existing && !existing.dead) return existing;
+  const child = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', SIGNAL_BRIDGE_SCRIPT, '-Server'], { shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const bridge = { child, queue: [], current: null, buffer: '', dead: false };
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    bridge.buffer += chunk;
+    if (bridge.buffer.length > 1024 * 1024) bridge.buffer = '';
+    let index;
+    while ((index = bridge.buffer.indexOf('\n')) >= 0) {
+      const line = bridge.buffer.slice(0, index).replace(/^\uFEFF/, '').trim();
+      bridge.buffer = bridge.buffer.slice(index + 1);
+      if (!line) continue;
+      const job = bridge.current; bridge.current = null;
+      if (!job) continue;
+      clearTimeout(job.timer);
+      let parsed; try { parsed = JSON.parse(line); } catch { parsed = { ok: false, code: 'invalid-json', error: 'Signal 桥返回格式错误' }; }
+      job.resolve(parsed && typeof parsed === 'object' ? parsed : { ok: false, code: 'invalid-json', error: 'Signal 桥返回格式错误' });
+      pumpSignalBridge(bridge);
+    }
+  });
+  child.stderr.on('data', () => { /* 诊断输出不回传渲染层 */ });
+  const fail = (reason) => {
+    if (bridge.dead) return;
+    bridge.dead = true;
+    if (signalBridges.get(tabId) === bridge) signalBridges.delete(tabId);
+    const jobs = [bridge.current, ...bridge.queue].filter(Boolean);
+    bridge.current = null; bridge.queue = [];
+    for (const job of jobs) { clearTimeout(job.timer); job.resolve({ ok: false, code: 'bridge-exited', error: reason, fallback: 'manual-selected-text' }); }
+  };
+  child.once('error', (error) => fail(`Signal 桥启动失败：${error?.message || '未知错误'}`));
+  child.once('exit', () => fail('Signal 桥进程已退出，请重试'));
+  signalBridges.set(tabId, bridge);
+  return bridge;
+}
+function callSignalBridge(tabId, command, extra = {}, timeoutMs = 15000) {
+  if (process.platform !== 'win32') return Promise.resolve({ ok: false, supported: false, error: 'Signal 原生桥接仅支持 Windows 安装版' });
+  const instance = signalInstances.get(tabId);
+  if (!instance || instance.closing || !instance.pid || !instance.hwnd) return Promise.resolve({ ok: false, error: 'Signal 窗口尚未就绪，请等待 Signal 打开并显示后重试。' });
+  if (!fs.existsSync(SIGNAL_BRIDGE_SCRIPT)) return Promise.resolve({ ok: false, error: '缺少 Signal 翻译桥组件，请重新安装云端翻译。' });
+  const bridge = signalBridgeFor(tabId);
+  return new Promise((resolve) => {
+    bridge.queue.push({ request: { command, pid: Number(instance.pid), hwnd: String(instance.hwnd), ...extra }, resolve, timeoutMs, timer: null });
+    pumpSignalBridge(bridge);
+  });
+}
+function signalTabFromPayload(event, payload) {
+  if (!isMainRenderer(event.sender)) return { error: { ok: false, error: '未授权' } };
+  const tabId = sanitizeNativeTabId(typeof payload === 'string' ? payload : payload?.tabId);
+  if (!tabId) return { error: { ok: false, error: '无效的 Signal 标签' } };
+  return { tabId };
+}
+ipcMain.handle('signal-bridge:status', async (event, payload = {}) => {
+  const { tabId, error } = signalTabFromPayload(event, payload); if (error) return error;
+  const result = await callSignalBridge(tabId, 'inspect', {}, 12000);
+  return { supported: process.platform === 'win32', ...result };
+});
+ipcMain.handle('signal-bridge:read-composer', async (event, payload = {}) => {
+  const { tabId, error } = signalTabFromPayload(event, payload); if (error) return error;
+  const result = await callSignalBridge(tabId, 'readCurrentComposer');
+  if (!result.ok) return result;
+  return { ...result, text: decodeBridgeText(result.textBase64), textBase64: undefined };
+});
+ipcMain.handle('signal-bridge:read-visible', async (event, payload = {}) => {
+  const { tabId, error } = signalTabFromPayload(event, payload); if (error) return error;
+  const result = await callSignalBridge(tabId, 'readVisibleMessages', {}, 20000);
+  if (!result.ok) return result;
+  const rows = Array.isArray(result.messages) ? result.messages : (result.messages ? [result.messages] : []);
+  return { ...result, messages: rows.slice(0, 60).map((item) => ({ text: decodeBridgeText(item?.textBase64), controlType: item?.controlType || '' })).filter((item) => item.text.trim()) };
+});
+ipcMain.handle('signal-bridge:translate', async (event, payload = {}) => {
+  const { tabId, error } = signalTabFromPayload(event, payload); if (error) return error;
+  const kind = ['send', 'send-back', 'receive', 'manual'].includes(payload.kind) ? payload.kind : 'manual';
+  const text = String(payload.text || '').slice(0, 8000);
+  if (!text.trim()) return { ok: false, error: '请先输入要翻译的文本' };
+  const draftId = String(payload.draftId || '').slice(0, 80) || `signal-${Date.now()}`;
+  const ownerId = `signal:${tabId}`;
+  const source = String(payload.source || 'auto'); const target = String(payload.target || 'zh-CN');
+  const base = { text, kind, source, target, options: payload.options || {}, appId: 'signal', appName: 'Signal', tabLabel: String(payload.tabLabel || 'Signal').slice(0, 40), draftId, force: Boolean(payload.force) };
+  // 接收/手动翻译即时扣费；发送翻译与回翻只暂存，Signal 确认已提交发送后才扣除，未发出时全额退回。
+  const result = await runChatTranslation(base, kind, { ownerId });
+  if (!result?.ok) return result;
+  const tokens = result.chargeToken ? [result.chargeToken] : [];
+  let backTranslation = '';
+  if (kind === 'send' && result.text) {
+    const backTarget = source && source !== 'auto' ? source : 'zh-CN';
+    const back = await runChatTranslation({ ...base, kind: 'send-back', text: result.text, source: target, target: backTarget }, 'send-back', { ownerId }).catch(() => null);
+    if (back?.ok) { backTranslation = back.text || ''; if (back.chargeToken) tokens.push(back.chargeToken); }
+  }
+  if (kind === 'send' || kind === 'send-back') signalSendDrafts.set(tabId, { draftId, tokens: tokens.slice(), text: result.text });
+  return { ...result, backTranslation, tokens, chargeToken: undefined, draftId };
+});
+ipcMain.handle('signal-bridge:settle', async (event, payload = {}) => {
+  const { tabId, error } = signalTabFromPayload(event, payload); if (error) return error;
+  const action = payload.action === 'commit' ? 'commit' : 'cancel';
+  const draftId = String(payload.draftId || '').slice(0, 80);
+  const tokens = Array.from(new Set((Array.isArray(payload.tokens) ? payload.tokens : []).map(String).filter(Boolean))).slice(0, 8);
+  const results = [];
+  for (const token of tokens) results.push(await settleCharge(token, action, `signal:${tabId}`, draftId));
+  const forbidden = results.some((item) => item.status === 'forbidden');
+  return { ok: !forbidden, action, results, ...(forbidden ? { error: '额度令牌与当前 Signal 标签不匹配' } : {}) };
+});
+ipcMain.handle('signal-bridge:fill', async (event, payload = {}) => {
+  const { tabId, error } = signalTabFromPayload(event, payload); if (error) return error;
+  const text = String(payload.text || '');
+  if (!text.trim()) return { ok: false, error: '译文为空' };
+  return callSignalBridge(tabId, 'pasteDraft', { textBase64: encodeBridgeText(text) });
+});
+ipcMain.handle('signal-bridge:prepare-send', async (event, payload = {}) => {
+  const { tabId, error } = signalTabFromPayload(event, payload); if (error) return error;
+  const text = String(payload.text || '');
+  if (!text.trim()) return { ok: false, error: '译文为空' };
+  return callSignalBridge(tabId, 'prepareSend', { expectedTextBase64: encodeBridgeText(text) });
+});
+ipcMain.handle('signal-bridge:send', async (event, payload = {}) => {
+  const { tabId, error } = signalTabFromPayload(event, payload); if (error) return error;
+  const text = String(payload.text || '');
+  if (payload.userConfirmed !== true) return { ok: false, code: 'user-confirmation-required', error: '发送前需要你在确认框中确认。' };
+  const result = await callSignalBridge(tabId, 'sendDraft', { expectedTextBase64: encodeBridgeText(text), confirmationToken: String(payload.confirmationToken || '').slice(0, 200), userConfirmed: true });
+  // 只有 Signal 发送控件已调用且输入框已清空（消息已离开输入框）时才扣除本次发送翻译的字符。
+  const draft = signalSendDrafts.get(tabId);
+  let charged = false;
+  if (result?.ok && result.verifiedComposerCleared === true && draft && draft.text === text) {
+    for (const token of draft.tokens) await settleCharge(token, 'commit', `signal:${tabId}`, draft.draftId);
+    signalSendDrafts.delete(tabId);
+    charged = draft.tokens.length > 0;
+  }
+  return { ...result, charged };
+});
+
+/* ---------------------------- Windows 安全防护（Microsoft Defender） ---------------------------- */
+let windowsProtection = null;
+const defenderState = { last: null, lastAt: 0, inflight: null, alertedKey: '', timer: null };
+// 受控 UAC 执行器：只允许运行 windows-protection.js 中固定的处理脚本，不接收渲染进程的任何文本或路径。
+// 由 Windows 弹出管理员授权窗口，用户点击“是”后才会执行；用户取消则如实返回“未处理”。
+const DEFENDER_ELEVATED_KEYS = new Set(['remediate']);
+function defenderElevatedRunner(spec) {
+  return new Promise((resolve) => {
+    const fixedArgs = Array.isArray(spec?.args) ? spec.args : [];
+    const expected = DEFENDER_SCRIPTS[spec?.scriptKey];
+    const argsMatch = fixedArgs.length === DEFENDER_PS_ARGS.length + 1 && DEFENDER_PS_ARGS.every((value, index) => fixedArgs[index] === value) && fixedArgs[fixedArgs.length - 1] === expected;
+    if (process.platform !== 'win32' || spec?.executable !== 'powershell.exe' || !DEFENDER_ELEVATED_KEYS.has(spec?.scriptKey) || !expected || !argsMatch) {
+      resolve({ ok: false, errorCode: 'ELEVATION_REJECTED', error: '只允许以管理员权限运行固定的 Defender 处理脚本。' });
+      return;
+    }
+    let workDir = '';
+    const cleanup = () => { if (workDir) { try { fs.rmSync(workDir, { recursive: true, force: true }); } catch { /* 临时目录清理失败不影响结果 */ } } };
+    try {
+      workDir = fs.mkdtempSync(path.join(app.getPath('temp'), 'ct-defender-'));
+      const scriptPath = path.join(workDir, 'remediate.ps1');
+      // 包装脚本只包含源码常量；结果写到脚本同目录（$PSScriptRoot），不拼接任何路径文本。
+      const wrapper = [
+        "$ErrorActionPreference = 'Stop'",
+        "$resultPath = Join-Path $PSScriptRoot 'result.json'",
+        '$enc = New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $false',
+        'try {',
+        `  $out = & { ${expected} } | Out-String`,
+        '  [System.IO.File]::WriteAllText($resultPath, $out, $enc)',
+        '  exit 0',
+        '} catch {',
+        "  $err = [pscustomobject]@{ ok = $false; errorCode = 'ELEVATED_SCRIPT_FAILED'; error = [string]$_.Exception.Message } | ConvertTo-Json -Compress",
+        '  [System.IO.File]::WriteAllText($resultPath, $err, $enc)',
+        '  exit 1',
+        '}'
+      ].join('\r\n');
+      fs.writeFileSync(scriptPath, `\ufeff${wrapper}`, 'utf8');
+      // 普通权限的启动器通过 Start-Process -Verb RunAs 请求 UAC；脚本路径经环境变量传入，避免任何命令文本拼接。
+      const launcher = [
+        "$ErrorActionPreference = 'Stop'",
+        "try { $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ([string][char]34 + $env:CT_DEFENDER_ELEVATED_SCRIPT + [string][char]34)); exit [int]$p.ExitCode } " +
+        "catch { $m = [string]$_.Exception.Message; $inner = $_.Exception.InnerException; if (($inner -and $inner.NativeErrorCode -eq 1223) -or $m -match 'cancel|取消|1223') { exit 1223 }; exit 2 }"
+      ].join('; ');
+      const child = spawn('powershell.exe', [...DEFENDER_PS_ARGS, launcher], {
+        shell: false,
+        windowsHide: true,
+        stdio: ['ignore', 'ignore', 'ignore'],
+        env: { ...process.env, CT_DEFENDER_ELEVATED_SCRIPT: scriptPath }
+      });
+      const timer = setTimeout(() => { try { child.kill(); } catch { /* 忽略 */ } }, Math.max(30000, Number(spec.timeoutMs) || 180000));
+      child.once('error', (error) => { clearTimeout(timer); cleanup(); resolve({ ok: false, errorCode: 'ELEVATION_FAILED', error: error?.message || '无法请求管理员授权。' }); });
+      child.once('close', (code) => {
+        clearTimeout(timer);
+        let payload = null;
+        try { payload = JSON.parse(fs.readFileSync(path.join(workDir, 'result.json'), 'utf8').replace(/^\ufeff/, '').trim()); } catch { payload = null; }
+        cleanup();
+        if (code === 1223) return resolve({ ok: false, errorCode: 'ELEVATION_CANCELLED', error: '已取消管理员授权，威胁尚未处理。' });
+        if (payload && payload.ok === false) return resolve({ ok: false, errorCode: payload.errorCode || 'ELEVATED_SCRIPT_FAILED', error: String(payload.error || '管理员权限下处理失败。').slice(0, 2000) });
+        if (code === 0 && payload && typeof payload === 'object') return resolve({ ...payload, ok: true });
+        resolve({ ok: false, errorCode: 'ELEVATION_FAILED', error: `管理员授权处理未完成（退出码 ${code}）。` });
+      });
+    } catch (error) {
+      cleanup();
+      resolve({ ok: false, errorCode: 'ELEVATION_FAILED', error: error?.message || '无法请求管理员授权。' });
+    }
+  });
+}
+function getWindowsProtection() { if (!windowsProtection) windowsProtection = createWindowsProtection({ elevatedRunner: defenderElevatedRunner }); return windowsProtection; }
+function defenderStatusCached(force = false) {
+  if (!force && defenderState.last && Date.now() - defenderState.lastAt < 10000) return Promise.resolve(defenderState.last);
+  if (defenderState.inflight) return defenderState.inflight;
+  defenderState.inflight = Promise.resolve().then(() => getWindowsProtection().status())
+    .then((result) => { defenderState.last = result; defenderState.lastAt = Date.now(); return result; })
+    .catch((error) => ({ ok: false, supported: process.platform === 'win32', errorCode: 'STATUS_FAILED', error: error?.message || 'Defender 状态读取失败' }))
+    .finally(() => { defenderState.inflight = null; });
+  return defenderState.inflight;
+}
+function defenderThreatKey(status) {
+  const ids = Array.isArray(status?.remediation?.confirmedThreatIds) ? status.remediation.confirmedThreatIds : (Array.isArray(status?.activeThreats) ? status.activeThreats.map((item) => String(item?.ThreatID ?? item?.threatId ?? item?.ThreatId ?? '')) : []);
+  return ids.map(String).filter(Boolean).sort().join(',');
+}
+function startDefenderMonitor() {
+  if (process.platform !== 'win32' || defenderState.timer) return;
+  const tick = async () => {
+    const status = await defenderStatusCached(true);
+    const key = status?.ok ? defenderThreatKey(status) : '';
+    if (status?.ok && !key) defenderState.alertedKey = '';
+    if (key && key !== defenderState.alertedKey && mainWindow && !mainWindow.isDestroyed()) {
+      defenderState.alertedKey = key;
+      mainWindow.webContents.send('defender:alert', { status, detectedAt: new Date().toISOString() });
+      try { if (Notification.isSupported()) new Notification({ title: '云端翻译 · 安全提醒', body: 'Microsoft Defender 发现活动威胁，请打开安全中心确认是否处理。' }).show(); } catch { /* 通知不可用时仅在应用内提醒 */ }
+    }
+  };
+  // 启动 20 秒后再开始，避免与窗口加载争用资源；之后每 60 秒读取一次 Defender 实时状态。
+  defenderState.timer = setTimeout(() => { tick(); defenderState.timer = setInterval(tick, 60 * 1000); defenderState.timer.unref?.(); }, 20 * 1000);
+  defenderState.timer.unref?.();
+}
+ipcMain.handle('defender:status', async (event, payload = {}) => {
+  if (!isMainRenderer(event.sender)) return { ok: false, error: '未授权' };
+  return defenderStatusCached(Boolean(payload?.force));
+});
+ipcMain.handle('defender:scan', async (event, payload = {}) => {
+  if (!isMainRenderer(event.sender)) return { ok: false, error: '未授权' };
+  const protection = getWindowsProtection();
+  const result = await (payload?.type === 'full' ? protection.startFullScan() : protection.startQuickScan()).catch((error) => ({ ok: false, errorCode: 'SCAN_FAILED', error: error?.message || '扫描请求失败' }));
+  defenderState.lastAt = 0;
+  return result;
+});
+ipcMain.handle('defender:remediate', async (event, payload = {}) => {
+  if (!isMainRenderer(event.sender)) return { ok: false, error: '未授权' };
+  const request = {
+    confirmed: payload?.confirmed === true,
+    confirmationToken: String(payload?.confirmationToken || '').slice(0, 300),
+    confirmedThreatIds: Array.isArray(payload?.confirmedThreatIds) ? payload.confirmedThreatIds.map(String).slice(0, 500) : []
+  };
+  const protection = getWindowsProtection();
+  let result = await protection.remediate(request).catch((error) => ({ ok: false, errorCode: 'REMEDIATE_FAILED', error: error?.message || '处理请求失败' }));
+  // 用户已在应用内确认处理；普通权限被 Windows 拒绝时，改为请求 UAC 管理员授权后再处理同一批已确认威胁。
+  if (!result?.ok && (result?.requiresElevation || result?.elevationRequired || result?.errorCode === 'PERMISSION_DENIED')) {
+    result = await protection.remediate({ ...request, elevated: true }).catch((error) => ({ ok: false, errorCode: 'REMEDIATE_FAILED', error: error?.message || '处理请求失败' }));
+  }
+  defenderState.lastAt = 0;
+  if (result?.ok) defenderState.alertedKey = '';
+  return result;
+});
+ipcMain.handle('defender:operation', (event, operationId) => {
+  if (!isMainRenderer(event.sender)) return { ok: false, error: '未授权' };
+  return getWindowsProtection().getOperation(String(operationId || '').slice(0, 120)) || { ok: false, error: '找不到该操作' };
+});
 
 ipcMain.handle('app:launch-native-communication', async (_event, appId) => {
   if (appId !== 'signal') return { ok: false, appId, error: '仅支持官方 Signal Desktop' };

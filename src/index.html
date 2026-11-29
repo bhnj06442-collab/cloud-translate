@@ -175,6 +175,7 @@
               <div><dt>系统语言</dt><dd id="kvLocale">—</dd></div>
             </dl>
           </div>
+
         </section>
 
         <!-- ---------------------------- 应用中心 ---------------------------- -->
@@ -204,7 +205,7 @@
         <section class="page" id="page-quota">
           <div class="page-head">
             <h1>字符额度</h1>
-            <p>查看永久字符余额、每日消耗、额度变动和追加申请记录。每一笔翻译消耗都有明细可查。</p>
+            <p>查看永久字符余额、额度变动记录和每一笔翻译消耗明细。</p>
           </div>
           <div class="card pad quota-hero">
             <div class="quota-hero-head">
@@ -221,25 +222,6 @@
             <div class="quota-progress-meta"><span id="quotaProgressText">已使用 0%</span><span id="quotaTodayText">今日（北京时间）消耗 0 字符</span></div>
             <div class="quota-kinds" id="quotaKinds"></div>
             <p class="quota-rule">计费规则：每次向翻译服务发起请求时，按原文字符数扣除（中文、英文字母、数字、标点和空格都按 1 个字符计算）。相同内容再次显示会命中本地缓存，不重复扣除；“当前可用”已扣除正在翻译中的预占字符。</p>
-          </div>
-          <div class="quota-grid">
-            <div class="card pad">
-              <div class="card-head"><h2>每日字符消耗</h2><span class="quota-sub" id="quotaDailySum">区间合计 0</span></div>
-              <div class="quota-filter"><label>开始日期<input type="date" id="quotaDailyFrom" /></label><label>结束日期<input type="date" id="quotaDailyTo" /></label><button class="btn btn-primary btn-sm" id="quotaDailyQuery" type="button">查询</button></div>
-              <div class="quota-table-wrap"><table class="quota-table"><thead><tr><th>日期（北京时间）</th><th>发送</th><th>回翻</th><th>接收</th><th>历史</th><th>合计</th></tr></thead><tbody id="quotaDailyBody"></tbody></table></div>
-              <div class="quota-pager" data-pager="daily"><button class="btn btn-ghost btn-sm" type="button" data-pager-step="-1">上一页</button><span data-pager-label>第 1 页 · 共 0 条</span><button class="btn btn-ghost btn-sm" type="button" data-pager-step="1">下一页</button></div>
-            </div>
-            <div class="card pad">
-              <div class="card-head"><h2>申请增加额度</h2></div>
-              <div class="quota-request-form">
-                <label>希望增加字符<input type="number" id="quotaRequestAmount" min="1000" step="1000" value="100000" /></label>
-                <label>申请原因（可选）<textarea id="quotaRequestReason" maxlength="200" placeholder="例如：近期客户咨询量增加"></textarea></label>
-                <button class="btn btn-primary" id="quotaRequestSubmit" type="button">提交额度申请</button>
-                <p class="quota-note">申请会保存为“待审核”记录，审核通过后额度会出现在“额度调整记录”中。</p>
-              </div>
-              <h3 class="quota-subhead">最近申请</h3>
-              <div class="quota-request-list" id="quotaRequestList"><p class="quota-empty">暂无申请记录。</p></div>
-            </div>
           </div>
           <div class="card pad">
             <div class="card-head"><h2>额度使用明细</h2><span class="quota-sub" id="quotaRecordSum">共 0 笔</span></div>
@@ -350,29 +332,40 @@
         <section class="page" id="page-security">
           <div class="page-head">
             <h1>安全实时监控中心</h1>
-            <p>透明监控云端翻译自身数据与通讯会话分区。发现异常时立即提醒，由你确认处理。</p>
+            <p>系统级 Microsoft Defender 状态与云端翻译应用自检分开显示。系统保护由 Windows Defender 报告，应用自检只覆盖本应用数据。</p>
           </div>
           <div class="card pad security-summary">
-            <div><span class="stat-label">安全防护</span><strong class="security-score" id="securityScore">持续监测中</strong><p id="securityScanMeta">仅监控云端翻译自身数据和通讯会话分区，发现风险时提醒你确认处理。</p></div>
-            <div class="security-summary-actions"><span class="security-live-indicator"><i></i>监控中</span><button class="btn btn-primary" id="btnSecurityScan">立即检查</button></div>
+            <div><span class="stat-label">安全防护概览</span><strong class="security-score" id="securityScore">应用自检待运行</strong><p id="securityScanMeta">系统级保护请查看下方 Microsoft Defender 实际状态；应用自检不会代表整台电脑安全。</p></div>
+            <div class="security-summary-actions"><span class="security-live-indicator"><i></i>状态透明</span><button class="btn btn-primary" id="btnSecurityScan">运行应用自检</button></div>
           </div>
-          <div class="card pad security-windows-card">
-            <div class="card-head"><h2>Windows 系统安全状态</h2><span class="tag tag-muted" id="securityWindowsMeta">尚未检查</span></div>
-            <div class="security-status-grid">
-              <div><span class="stat-label">Microsoft Defender</span><strong id="securityDefenderStatus">待检查</strong></div>
-              <div><span class="stat-label">Windows 防火墙</span><strong id="securityFirewallStatus">待检查</strong></div>
+          <div class="card pad defender-protection-card" id="defenderProtectionCard">
+            <div class="card-head defender-card-head"><div><h2>Microsoft Defender 实际保护</h2><p class="security-note" id="defenderScopeNote">以下内容来自 Windows Defender 官方 cmdlet，代表整机 Defender 状态，不是云端翻译自己的文件扫描。</p></div><span class="tag tag-muted" id="defenderProtectionMeta">尚未检查</span></div>
+            <div class="defender-status-grid">
+              <div class="defender-status-main"><span class="stat-label">保护状态</span><strong id="defenderProtectionState" class="security-info">待检查</strong><small id="defenderProtectionStateDetail">点击“刷新真实状态”读取系统级 Defender 状态。</small></div>
+              <div><span class="stat-label">实时防护</span><strong id="defenderRealtime">未报告</strong></div>
+              <div><span class="stat-label">行为监控</span><strong id="defenderBehavior">未报告</strong></div>
+              <div><span class="stat-label">访问防护</span><strong id="defenderOnAccess">未报告</strong></div>
+              <div><span class="stat-label">病毒库签名</span><strong id="defenderSignature">未提供</strong><small id="defenderSignatureUpdated">更新时间：未记录</small></div>
             </div>
-            <p class="security-note">只读取 Windows Defender 和防火墙状态，不修改系统设置，不接管电脑，也不会扫描你的私人文件。</p>
-            <div class="row wrap gap-sm"><button class="btn btn-secondary" id="btnWindowsSecurityCheck">立即检查</button><button class="btn btn-ghost" id="btnOpenWindowsSecurity">打开 Windows 安全中心</button></div>
+            <div class="defender-detail-grid">
+              <section class="defender-detail-panel"><div class="defender-detail-head"><h3>Windows 防火墙配置</h3><span class="mono-label">FIREWALL PROFILES</span></div><div id="defenderFirewallProfiles"><p class="defender-empty">刷新后显示各防火墙配置。</p></div></section>
+              <section class="defender-detail-panel"><div class="defender-detail-head"><h3>扫描与操作状态</h3><span class="mono-label">BACKGROUND OPERATIONS</span></div><div id="defenderScanInfo" class="defender-scan-info"><p class="defender-empty">刷新后显示最近扫描时间。</p></div><p id="defenderScanNotice" class="defender-scan-notice">扫描请求会在后台提交；不会因一次调用超时而声称电脑安全。</p><small id="defenderScanOperation" class="mono-label"></small></section>
+            </div>
+            <div id="defenderError" class="defender-error" hidden></div>
+            <div class="row wrap gap-sm defender-actions"><button class="btn btn-secondary" id="btnDefenderRefresh" type="button">刷新真实状态</button><button class="btn btn-ghost" id="btnDefenderQuickScan" type="button">快速扫描</button><button class="btn btn-ghost" id="btnDefenderFullScan" type="button">完整扫描</button><button class="btn btn-ghost" id="btnOpenWindowsSecurity" type="button">打开 Windows 安全中心</button></div>
+            <div class="defender-threat-headline"><div><h3>当前活动威胁</h3><p class="security-note">只显示 Defender 明确标记为活动的威胁，并列出名称、ThreatID、资源和检测证据。</p></div><span class="tag tag-muted" id="defenderThreatMeta">尚未读取</span></div>
+            <div id="defenderThreats" class="defender-threats"><div class="defender-empty">刷新后显示活动威胁。</div></div>
+            <div class="row wrap gap-sm defender-remediation-row"><span id="defenderThreatCount" class="defender-threat-count">未确认</span><button class="btn btn-danger" id="btnDefenderRemediate" type="button" hidden>确认处理当前全部活动威胁</button></div>
+            <p class="security-note defender-boundary">处理按钮只请求 Microsoft Defender 的 Remove-MpThreat，不接收任意文件路径、不任意删除文件，也不会静默提权。确认范围是当前快照中的全部活动 Defender 威胁，处理可能需要管理员权限或重启。</p>
           </div>
           <div class="card pad">
-            <div class="card-head"><h2>诊断结果</h2><span class="tag tag-success">实时监控 · 用户确认</span></div>
-            <div class="security-findings" id="securityFindings"><div class="empty-state"><p>扫描结果将在这里显示。</p></div></div>
+            <div class="card-head"><div><h2>云端翻译应用自检</h2><p class="security-note">仅检查云端翻译自身 userData、通讯会话分区和隔离目录；这里的结果不等同于 Windows Defender 或整机防护。</p></div><span class="tag tag-success">只读检查 · 用户确认</span></div>
+            <div class="security-findings" id="securityFindings"><div class="empty-state"><p>应用自检结果将在这里显示。</p></div></div>
           </div>
           <div class="card pad">
-            <div class="card-head"><h2>用户确认式风险隔离</h2><span class="tag tag-warning">仅限应用数据目录</span></div>
-            <p class="security-note">监控范围仅限云端翻译自身 userData、通讯 WebView 会话及隔离目录。发现可疑文件后会展示路径、类型和哈希证据；默认优先隔离，不会静默删除，也不会触碰系统文件、注册表、WMI 或其他用户文件。</p>
-            <div id="securityReviewFiles" class="security-files"><span class="muted">扫描后显示可供复核的文件。</span></div>
+            <div class="card-head"><h2>应用数据风险隔离</h2><span class="tag tag-warning">仅限应用数据目录</span></div>
+            <p class="security-note">发现应用数据中的可疑文件后会展示路径、类型和哈希证据；默认优先隔离，不会静默删除，也不会触碰系统文件、注册表、WMI 或其他用户文件。</p>
+            <div id="securityReviewFiles" class="security-files"><span class="muted">应用自检后显示可供复核的文件。</span></div>
           </div>
         </section>
 
@@ -394,19 +387,6 @@
             </div>
           </div>
 
-          <div class="grid-2">
-            <div class="card pad">
-              <div class="card-head"><h2>版本信息</h2></div>
-              <dl class="kv">
-                <div><dt>应用版本</dt><dd id="aboutAppVersion">—</dd></div>
-                <div><dt>Electron</dt><dd id="aboutElectron">—</dd></div>
-                <div><dt>Chromium</dt><dd id="aboutChrome">—</dd></div>
-                <div><dt>Node.js</dt><dd id="aboutNode">—</dd></div>
-                <div><dt>运行平台</dt><dd id="aboutPlatform">—</dd></div>
-                <div><dt>系统语言</dt><dd id="aboutLocale">—</dd></div>
-              </dl>
-            </div>
-          </div>
         </section>
       </main>
     </div>
@@ -439,9 +419,9 @@
         </div>
       </div>
       <div class="embedded-actions">
+        <button class="btn btn-primary btn-sm signal-assistant-entry" id="signalTranslationAssistant" type="button" hidden aria-haspopup="dialog">Signal翻译助手</button>
         <button class="btn btn-secondary btn-sm" id="embeddedTranslateToggle" aria-expanded="false">翻译设置</button>
         <button class="btn btn-ghost btn-sm" id="embeddedReload">刷新</button>
-        <button class="btn btn-secondary btn-sm" id="embeddedClose">关闭</button>
       </div>
     </div>
     <div class="signal-linking-notice" id="signalLinkingNotice" hidden role="note">
@@ -472,8 +452,9 @@
           <label class="cts-channel-select">AI翻译通道<select id="embeddedProvider" aria-label="AI翻译通道"></select></label>
           <span class="cts-tag">所有窗口共用</span>
           <button class="cts-link" id="embeddedAdvancedSettings" type="button">打开 AI 翻译设置</button>
+          <button class="btn btn-primary btn-sm signal-assistant-entry signal-assistant-settings-entry" id="signalTranslationAssistantSettings" type="button" hidden>Signal翻译助手</button>
         </div>
-        <div class="cts-note" id="translationNativeNote" hidden>Signal 官方桌面端运行在独立的系统进程中，暂不支持聊天内翻译；这里的设置会用于 WhatsApp、Telegram 窗口。</div>
+        <div class="cts-note" id="translationNativeNote" hidden>Signal 官方桌面端不能注入 WebView。请使用“Signal翻译助手”按需读取当前输入框或一条可见消息；不捕获全局回车，也不自动翻译后台全部历史。</div>
         <div class="cts-grid">
           <section class="cts-card">
             <h3>发送消息</h3>
@@ -532,6 +513,32 @@
     </div>
   </section>
 
+  <div class="signal-translation-overlay" id="signalTranslationOverlay" hidden>
+    <section class="signal-translation-dialog" id="signalTranslationDialog" role="dialog" aria-modal="true" aria-labelledby="signalTranslationTitle" tabindex="-1">
+      <header class="signal-dialog-head"><div><span class="mono-label">SIGNAL DESKTOP · ON DEMAND</span><h2 id="signalTranslationTitle">Signal翻译助手</h2></div><button class="cts-close" id="signalTranslationClose" type="button" title="关闭">×</button></header>
+      <p class="signal-dialog-intro">Signal 是独立原生窗口，不能像 WebView 一样注入。所有读取、填入和发送都由你按需触发；不捕获全局回车，不自动翻译全部历史。</p>
+      <div class="signal-assistant-status-row"><span id="signalAssistantBridge" class="signal-bridge-state">尚未检查桥接状态</span><span id="signalAssistantModeLabel" class="cts-tag">发送翻译</span></div>
+      <div class="signal-assistant-toolbar">
+        <label>翻译类型<select id="signalAssistantKind"><option value="send">发送翻译</option><option value="send-back">回翻校对</option><option value="receive">接收翻译</option><option value="manual">手动翻译</option></select></label>
+        <label>源语言<select id="signalAssistantSourceLang"></select></label>
+        <label>目标语言<select id="signalAssistantTargetLang"></select></label>
+        <button class="btn btn-ghost btn-sm" id="signalAssistantReadComposer" type="button">读取输入框</button>
+        <button class="btn btn-ghost btn-sm" id="signalAssistantReadVisible" type="button">读取可见消息</button>
+      </div>
+      <div id="signalAssistantMessages" class="signal-assistant-messages" hidden></div>
+      <label class="signal-assistant-field"><span>源文本（可手动编辑）</span><textarea id="signalAssistantSourceText" rows="4" placeholder="输入要翻译的 Signal 文本，或使用上方读取按钮"></textarea></label>
+      <div class="signal-dialog-actions"><button class="btn btn-primary" id="signalAssistantTranslate" type="button">翻译当前文本</button><span id="signalAssistantStatus" class="signal-assistant-status" aria-live="polite">等待操作</span></div>
+      <div id="signalAssistantResult" class="signal-assistant-result" hidden>
+        <div class="signal-result-block"><span>原文</span><div id="signalAssistantOriginal" class="signal-result-text"></div></div>
+        <label class="signal-result-block"><span>译文（可编辑）</span><textarea id="signalAssistantTranslation" rows="4" placeholder="译文将在这里显示"></textarea></label>
+        <div class="signal-result-block"><span>回翻校对</span><div id="signalAssistantBackTranslation" class="signal-result-text signal-back-text">翻译后会在这里显示回翻校对</div></div>
+        <div class="signal-result-actions"><button class="btn btn-ghost btn-sm" id="signalAssistantCopy" type="button">复制译文</button><button class="btn btn-ghost btn-sm" id="signalAssistantUse" type="button" hidden>填入 Signal</button><button class="btn btn-primary btn-sm" id="signalAssistantSend" type="button" hidden>尝试发送</button><button class="btn btn-secondary btn-sm" id="signalAssistantCommit" type="button" hidden>确认译文并结算</button></div>
+      </div>
+      <p id="signalAssistantFallback" class="signal-assistant-fallback" hidden></p>
+      <div class="signal-dialog-foot"><span>字体、字号、颜色、标点规则和翻译通道跟随当前 Signal 标签的翻译设置。</span><button class="btn btn-ghost btn-sm" id="signalTranslationCancel" type="button">关闭助手</button></div>
+    </section>
+  </div>
+
   <div class="update-overlay" id="updateOverlay" hidden>
     <section class="update-dialog" role="dialog" aria-modal="true" aria-labelledby="updateTitle">
       <div class="update-mark">↻</div>
@@ -572,5 +579,7 @@
   <div class="toast-wrap" id="toastWrap" aria-live="polite"></div>
   <script src="renderer.js"></script>
   <script src="chat-translation-ui.js"></script>
+  <script src="security-protection-ui.js"></script>
+  <script src="signal-translation-ui.js"></script>
 </body>
 </html>

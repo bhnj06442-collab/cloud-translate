@@ -122,7 +122,9 @@ class TranslatorEngine {
     this.cacheTimer = null;
     this.active = 0;
     this.queue = [];
-    this.maxConcurrent = 6;
+    this.maxConcurrent = 8;
+    this.inflight = new Map();
+    this.timeouts = { google: 8000, backup: 8000, ai: 15000, hedgeMs: 1800 };
     this.stats = { requests: 0, failures: 0, lastLatencyMs: 0, lastChannel: '' };
     this.config = this.loadConfig();
     if (this.pendingConfigSave) { this.pendingConfigSave = false; this.saveConfig(); }
@@ -237,7 +239,7 @@ class TranslatorEngine {
     });
   }
 
-  async fetchWithTimeout(url, options = {}, timeoutMs = 12000) {
+  async fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -249,7 +251,7 @@ class TranslatorEngine {
   /* ---------- Google 主线路 ---------- */
   async googlePrimary(text, source, target) {
     const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(source)}&tl=${encodeURIComponent(target)}&dt=t&dj=1&ie=UTF-8&oe=UTF-8`;
-    const response = await this.fetchWithTimeout(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' }, body: `q=${encodeURIComponent(text)}` });
+    const response = await this.fetchWithTimeout(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' }, body: `q=${encodeURIComponent(text)}` }, this.timeouts.google);
     if (!response.ok) throw new Error(`Google 翻译返回 ${response.status}`);
     const data = await response.json();
     const translated = (data.sentences || []).map((item) => item.trans || '').join('');
@@ -259,7 +261,7 @@ class TranslatorEngine {
   /* ---------- Google 备用线路 ---------- */
   async googleBackup(text, source, target) {
     const url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${encodeURIComponent(source)}&tl=${encodeURIComponent(target)}&q=${encodeURIComponent(text)}`;
-    const response = await this.fetchWithTimeout(url, { method: 'GET' });
+    const response = await this.fetchWithTimeout(url, { method: 'GET' }, this.timeouts.backup);
     if (!response.ok) throw new Error(`备用线路返回 ${response.status}`);
     const data = await response.json();
     const first = Array.isArray(data) ? data[0] : null;
@@ -267,19 +269,34 @@ class TranslatorEngine {
     if (!String(translated || '').trim()) throw new Error('备用线路返回空结果');
     return { text: String(translated), detected: Array.isArray(first) ? first[1] || source : source };
   }
+  /** 主线路先发；超过 hedgeMs 仍未返回或失败时并行启动备用线路，取最先成功的结果。 */
+  hedgedGoogle(chunk, source, target) {
+    return new Promise((resolve, reject) => {
+      let settled = false; let failures = 0; let backupStarted = false; let hedgeTimer = null;
+      const done = (result, line) => { if (settled) return; settled = true; clearTimeout(hedgeTimer); this.stats.lastChannel = line; resolve(result); };
+      const fail = (error) => { failures += 1; if (!backupStarted) startBackup(); if (failures >= 2 && !settled) { settled = true; clearTimeout(hedgeTimer); reject(error); } };
+      const startBackup = () => { if (backupStarted || settled) return; backupStarted = true; this.googleBackup(chunk, source, target).then((result) => done(result, 'google-backup'), fail); };
+      this.googlePrimary(chunk, source, target).then((result) => done(result, 'google-primary'), fail);
+      hedgeTimer = setTimeout(startBackup, this.timeouts.hedgeMs);
+    });
+  }
   async translateGoogle(text, source, target, allowBackup) {
     const chunks = splitForTranslation(text);
-    const outputs = []; let detected = source;
-    for (const chunk of chunks) {
-      let result;
-      try { result = await this.googlePrimary(chunk, source, target); this.stats.lastChannel = 'google-primary'; }
-      catch (error) {
-        if (!allowBackup) throw error;
-        result = await this.googleBackup(chunk, source, target); this.stats.lastChannel = 'google-backup';
-      }
-      outputs.push(result.text); if (result.detected && detected === 'auto') detected = result.detected;
-    }
-    return { text: outputs.join(''), detected };
+    // 长消息分段并行翻译，按原顺序拼接。
+    const results = await Promise.all(chunks.map(async (chunk) => {
+      if (allowBackup) return this.hedgedGoogle(chunk, source, target);
+      const result = await this.googlePrimary(chunk, source, target); this.stats.lastChannel = 'google-primary'; return result;
+    }));
+    let detected = source;
+    for (const result of results) { if (result.detected && detected === 'auto') detected = result.detected; }
+    return { text: results.map((result) => result.text).join(''), detected };
+  }
+  /** 启动后预热翻译线路的 TLS 连接，首条消息翻译不再等待握手。 */
+  warmup() {
+    const targets = ['https://translate.googleapis.com/', 'https://clients5.google.com/'];
+    const ai = this.config.ai || {};
+    try { if (this.aiReady()) targets.push(new URL(ai.endpoint).origin + '/'); } catch { /* 地址无效时忽略 */ }
+    return Promise.allSettled(targets.map((url) => this.fetchWithTimeout(url, { method: 'HEAD' }, 4000).catch(() => null)));
   }
   /* ---------- 自定义 AI 大模型 ---------- */
   async translateAi(text, sourceInfo, targetInfo) {
@@ -287,7 +304,7 @@ class TranslatorEngine {
     if (!ai.endpoint || !ai.model || !apiKey) throw new Error('自定义 AI 大模型尚未配置完整');
     const endpoint = /\/chat\/completions\/?$/.test(ai.endpoint) ? ai.endpoint : `${ai.endpoint.replace(/\/$/, '')}/chat/completions`;
     const system = `You are a professional chat translation engine. Translate the user's message from ${sourceInfo.ai} into ${targetInfo.ai}. Keep the meaning, tone, emoji, numbers, names and line breaks. Output only the translation without quotes or explanations.`;
-    const response = await this.fetchWithTimeout(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` }, body: JSON.stringify({ model: ai.model, temperature: 0.2, messages: [{ role: 'system', content: system }, { role: 'user', content: text }] }) }, 30000);
+    const response = await this.fetchWithTimeout(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` }, body: JSON.stringify({ model: ai.model, temperature: 0.2, messages: [{ role: 'system', content: system }, { role: 'user', content: text }] }) }, this.timeouts.ai);
     const data = await response.json().catch(() => ({}));
     const translated = data?.choices?.[0]?.message?.content?.trim();
     if (!response.ok || !translated) throw new Error(data?.error?.message || `AI 服务返回 ${response.status}`);
@@ -296,10 +313,12 @@ class TranslatorEngine {
   }
 
   /**
-   * 翻译入口。返回 { ok, text, detected, cached, chars, channel }。
-   * charge(chars) 在真正发起网络请求前调用，返回 false 表示额度不足。
+   * 翻译入口。返回 { ok, text, detected, cached, chars, channel, ticket? }。
+   * reserve(chars) 可以是同步或异步函数，在真正发起网络请求前调用，返回 { ok, commit, release }。
+   * defer=true 时成功后不提交扣费，而是把 ticket 交给调用方：消息确认发出后 commit，取消或未发出时 release。
+   * chargeCached=true 时即使命中缓存也预占字符（发送类消息按实际发出计费，避免取消后重试免费发出）。
    */
-  async translate({ text, source = 'auto', target = 'zh-CN', options = {}, force = false, channel: channelOverride, reserve }) {
+  async translate({ text, source = 'auto', target = 'zh-CN', options = {}, force = false, channel: channelOverride, reserve, defer = false, chargeCached = false }) {
     const clean = String(text || '').replace(/\r\n/g, '\n').trim();
     if (!clean) return { ok: false, error: '没有需要翻译的内容' };
     if (clean.length > 8000) return { ok: false, error: '单条消息超过 8000 字符，请拆分后再翻译' };
@@ -309,22 +328,43 @@ class TranslatorEngine {
     let channel = channelOverride || this.config.channel || 'ai';
     if (channel === 'ai' && !this.aiReady()) channel = 'smart';
     const key = this.cacheKey(channel, sourceInfo.id, targetInfo.id, options, clean);
+    const chars = countChars(clean);
+    const takeTicket = async () => {
+      if (!reserve) return { ok: true };
+      try { return (await reserve(chars)) || { ok: false, error: '额度服务无响应' }; }
+      catch (error) { return { ok: false, error: error?.message || '额度服务无响应' }; }
+    };
+    const finish = (ticket, payload) => {
+      if (defer && ticket.ok && (ticket.commit || ticket.release)) return { ...payload, ticket };
+      ticket.commit?.();
+      return payload;
+    };
     if (!force) {
       const hit = this.readCache(key);
-      if (hit) return { ok: true, text: hit.text, detected: hit.detected, cached: true, chars: 0, channel };
+      if (hit) {
+        if (!chargeCached) return { ok: true, text: hit.text, detected: hit.detected, cached: true, chars: 0, channel };
+        const ticket = await takeTicket();
+        if (!ticket.ok) return { ok: false, error: ticket.error || '字符额度不足', quota: true };
+        return finish(ticket, { ok: true, text: hit.text, detected: hit.detected, cached: true, chars, channel });
+      }
     }
-    const chars = countChars(clean);
-    const ticket = reserve ? reserve(chars) : { ok: true };
+    const ticket = await takeTicket();
     if (!ticket.ok) return { ok: false, error: ticket.error || '字符额度不足', quota: true };
     const startedAt = Date.now();
     try {
-      const result = await this.schedule(async () => {
-        if (channel === 'ai') {
-          try { return await this.translateAi(clean, sourceInfo, targetInfo); }
-          catch { return this.translateGoogle(clean, sourceInfo.code, targetInfo.code, true); }
-        }
-        return this.translateGoogle(clean, sourceInfo.code, targetInfo.code, channel === 'smart');
-      });
+      // 同一段文字同时被多处请求（例如多开同一聊天）时只发一次网络请求。
+      let job = force ? null : this.inflight.get(key);
+      if (!job) {
+        job = this.schedule(async () => {
+          if (channel === 'ai') {
+            try { return await this.translateAi(clean, sourceInfo, targetInfo); }
+            catch { return this.translateGoogle(clean, sourceInfo.code, targetInfo.code, true); }
+          }
+          return this.translateGoogle(clean, sourceInfo.code, targetInfo.code, channel === 'smart');
+        });
+        if (!force) { this.inflight.set(key, job); job.then(() => this.inflight.delete(key), () => this.inflight.delete(key)); }
+      }
+      const result = await job;
       let output = result.text.replace(/\s+$/u, '');
       if (targetInfo.variant) output = applyEnglishVariant(output, targetInfo.variant);
       output = applyPunctuationRules(output, options);
@@ -333,8 +373,7 @@ class TranslatorEngine {
       this.stats.requests += 1; this.stats.lastLatencyMs = Date.now() - startedAt;
       const sameLanguage = detected && detected !== 'auto' && detected === baseCode(targetInfo.code) && !targetInfo.variant && !options.noPunctuation && !options.stripPeriod;
       if (usedChannel === channel) this.writeCache(key, { text: output, detected, at: Date.now() });
-      ticket.commit?.();
-      return { ok: true, text: output, detected, sameLanguage, cached: false, chars, channel: usedChannel, latencyMs: this.stats.lastLatencyMs };
+      return finish(ticket, { ok: true, text: output, detected, sameLanguage, cached: false, chars, channel: usedChannel, latencyMs: this.stats.lastLatencyMs });
     } catch (error) {
       ticket.release?.();
       this.stats.failures += 1;

@@ -1776,12 +1776,11 @@ body { font-size: 16px; }
 .quota-kind strong { display: block; margin: 2px 0; font-size: 18px; font-family: var(--mono); color: var(--accent); }
 .quota-kind small { font-size: 11.5px; color: var(--text-mute); }
 .quota-rule { margin: 0; font-size: 12px; color: var(--text-mute); line-height: 1.6; }
-.quota-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 16px; }
 .quota-sub { font-size: 12.5px; color: var(--text-soft); }
 .quota-filter { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin-bottom: 10px; }
 .quota-filter label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-soft); }
-.quota-filter input, .quota-filter select, .quota-request-form input, .quota-request-form textarea { height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--input-bg); color: var(--text); font-size: 13px; color-scheme: dark; }
-:root[data-theme="light"] .quota-filter input, :root[data-theme="light"] .quota-request-form input { color-scheme: light; }
+.quota-filter input, .quota-filter select { height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--input-bg); color: var(--text); font-size: 13px; color-scheme: dark; }
+:root[data-theme="light"] .quota-filter input { color-scheme: light; }
 .quota-keyword input { width: 200px; }
 .quota-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
 .quota-table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -1800,17 +1799,8 @@ body { font-size: 16px; }
 .quota-kind-tag.kind-send-back { background: rgba(255,190,80,.14); color: #f0b14a; }
 .quota-pager { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-top: 10px; font-size: 12.5px; color: var(--text-soft); }
 .quota-pager .btn[disabled] { opacity: .45; pointer-events: none; }
-.quota-request-form { display: flex; flex-direction: column; gap: 10px; }
-.quota-request-form label { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--text-soft); }
-.quota-request-form textarea { height: 70px; padding: 8px 10px; resize: vertical; }
-.quota-note { margin: 0; font-size: 12px; color: var(--text-mute); }
-.quota-subhead { margin: 16px 0 8px; font-size: 14px; }
-.quota-request-list { display: flex; flex-direction: column; gap: 8px; }
-.quota-request { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--input-bg); }
-.quota-request div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.quota-request small { font-size: 11.5px; color: var(--text-mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #page-quota .card { margin-bottom: 16px; }
-@media (max-width: 1100px) { .quota-stats, .quota-kinds { grid-template-columns: repeat(2, minmax(0, 1fr)); } .quota-grid { grid-template-columns: 1fr; } .ai-custom-fields { grid-template-columns: 1fr; } }
+@media (max-width: 1100px) { .quota-stats, .quota-kinds { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ai-custom-fields { grid-template-columns: 1fr; } }
 /* v1.0.47 · 设置面板三列紧凑布局：常见窗口尺寸下无需滚动即可看到全部选项 */
 #translationSettingsPanel .cts-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
 #translationSettingsPanel .cts-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
@@ -1878,3 +1868,99 @@ body { font-size: 16px; }
 .sw-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line); font-size: 12px; color: var(--text-mute); }
 .sw-foot button { color: var(--accent); font-size: 12.5px; padding: 4px 8px; border-radius: 6px; border: 1px dashed var(--accent-line); }
 .sw-foot button:hover { background: var(--accent-soft); }
+
+/* app-center-mode 的固定任务栏需要占用主内容空间，不能遮住应用中心标题。 */
+.main.has-embedded-toolbar .content { padding-top: calc(30px + var(--embedded-toolbar-reserve, 54px)); }
+
+
+/* ============================================================
+   v1.0.51 · Windows Defender 实际保护 / Signal 翻译助手
+   ============================================================ */
+.defender-protection-card { position: relative; overflow: hidden; }
+.defender-card-head { align-items: flex-start; }
+.defender-card-head h2 { margin-bottom: 3px; }
+.defender-card-head .security-note { max-width: 720px; }
+.defender-status-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 14px 0; }
+.defender-status-grid > div { display: flex; flex-direction: column; gap: 5px; min-width: 0; padding: 13px; border: 1px solid var(--line); border-radius: var(--radius-md); background: linear-gradient(135deg, var(--input-bg), transparent); }
+.defender-status-grid .defender-status-main { grid-column: span 2; border-color: var(--accent-line); background: linear-gradient(120deg, var(--accent-soft), transparent 75%), var(--input-bg); }
+.defender-status-grid strong { color: var(--text); font-size: 15px; }
+.defender-status-grid small { color: var(--text-mute); font-size: 11px; line-height: 1.45; }
+.defender-status-main strong { color: var(--accent); font-size: 20px; }
+.defender-detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
+.defender-detail-panel { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--input-bg); }
+.defender-detail-head, .defender-threat-headline, .defender-threat-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.defender-detail-head h3, .defender-threat-headline h3 { margin: 0 0 8px; color: var(--text); font-size: 13px; }
+.defender-firewall-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.defender-firewall-row:last-child { border-bottom: 0; }
+.defender-firewall-row div { display: grid; gap: 2px; min-width: 0; }
+.defender-firewall-row strong { overflow: hidden; color: var(--text); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.defender-firewall-row small { color: var(--text-mute); font-size: 10.5px; }
+.defender-firewall-row > span { flex: none; font-size: 11px; }
+.defender-scan-info { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+.defender-scan-info > div { display: grid; gap: 3px; min-width: 0; }
+.defender-scan-info span { color: var(--text-mute); font-size: 10.5px; }
+.defender-scan-info strong { overflow: hidden; color: var(--text-soft); font: 11px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+.defender-scan-notice { margin: 11px 0 0; color: var(--text-mute); font-size: 11px; line-height: 1.55; }
+.defender-actions { margin-top: 13px; }
+.defender-error { margin-top: 12px; padding: 11px 13px; border: 1px solid rgba(255, 91, 120, .58); border-radius: var(--radius-md); background: rgba(255, 65, 95, .1); color: #ffb6c3; }
+.defender-error strong { display: block; color: #ff7189; font-size: 12.5px; }
+.defender-error p { margin: 4px 0 0; font-size: 11.5px; line-height: 1.55; }
+.defender-threat-headline { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.defender-threat-headline .security-note { margin: 0; }
+.defender-threats { display: grid; gap: 9px; margin-top: 9px; }
+.defender-threat-card { padding: 12px 13px; border: 1px solid rgba(255, 91, 120, .42); border-radius: var(--radius-md); background: linear-gradient(120deg, rgba(255, 65, 95, .08), transparent 70%), var(--input-bg); }
+.defender-threat-head { align-items: flex-start; }
+.defender-threat-head > div { display: grid; gap: 3px; min-width: 0; }
+.defender-threat-head strong { color: #ff96a8; font-size: 13px; }
+.defender-threat-head span:not(.tag) { color: var(--text-mute); font: 10.5px var(--mono); }
+.defender-evidence { display: grid; gap: 3px; margin: 9px 0 0; padding-left: 16px; color: var(--text-soft); font: 10.5px/1.5 var(--mono); word-break: break-word; }
+.defender-empty { margin: 0; color: var(--text-mute); font-size: 11.5px; line-height: 1.55; }
+.defender-remediation-row { align-items: center; justify-content: space-between; margin-top: 10px; }
+.defender-threat-count { color: var(--text-soft); font: 11px var(--mono); }
+.defender-boundary { margin-bottom: 0; }
+.security-info { color: var(--accent) !important; }
+
+.signal-assistant-entry { white-space: nowrap; }
+.signal-assistant-settings-entry { margin-left: auto; }
+.signal-translation-overlay { position: fixed; inset: 0; z-index: 160; display: grid; place-items: center; padding: 24px; background: rgba(2, 6, 14, .76); backdrop-filter: blur(9px); }
+.signal-translation-dialog { display: flex; flex-direction: column; gap: 12px; width: min(760px, 100%); max-height: min(820px, calc(100vh - 48px)); overflow-y: auto; padding: 20px; border: 1px solid var(--accent-line); border-radius: var(--radius-lg); background: var(--panel-solid); box-shadow: 0 26px 82px rgba(0,0,0,.65), 0 0 38px var(--glow), inset 0 0 26px var(--accent-soft); animation: updateIn .22s var(--ease); }
+.signal-dialog-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
+.signal-dialog-head h2 { margin: 4px 0 0; color: var(--text); font-size: 20px; }
+.signal-dialog-intro { margin: 0; color: var(--text-soft); font-size: 12px; line-height: 1.65; }
+.signal-assistant-status-row, .signal-dialog-actions, .signal-dialog-foot, .signal-result-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.signal-assistant-status-row { justify-content: space-between; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--input-bg); }
+.signal-bridge-state { color: var(--text-soft); font-size: 11.5px; }
+.signal-assistant-status { min-height: 18px; color: var(--text-mute); font-size: 11px; }
+.signal-assistant-status.success { color: var(--ok); }
+.signal-assistant-status.warn { color: var(--warn); }
+.signal-assistant-status.muted { color: var(--text-mute); }
+.signal-assistant-toolbar { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px; }
+.signal-assistant-toolbar label { display: grid; gap: 4px; min-width: 125px; color: var(--text-soft); font-size: 11px; }
+.signal-assistant-toolbar select, .signal-assistant-field textarea, .signal-result-block textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; outline: 0; background: var(--input-bg); color: var(--text); font: 12px/1.55 var(--sans, system-ui, sans-serif); }
+.signal-assistant-toolbar select { height: 32px; padding: 0 8px; }
+.signal-assistant-toolbar .btn { margin-bottom: 0; }
+.signal-assistant-field, .signal-result-block { display: grid; gap: 5px; color: var(--text-soft); font-size: 11.5px; }
+.signal-assistant-field textarea { min-height: 92px; resize: vertical; }
+.signal-dialog-actions { justify-content: flex-start; }
+.signal-assistant-messages { display: grid; gap: 6px; max-height: 180px; overflow-y: auto; padding: 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--input-bg); }
+.signal-message-pick-note { color: var(--text-mute); font-size: 10.5px; }
+.signal-message-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 8px 9px; border: 1px solid var(--line); border-radius: 7px; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.signal-message-row:hover { border-color: var(--accent-line); background: var(--accent-soft); }
+.signal-message-row span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.signal-message-row small { flex: none; color: var(--text-mute); font-size: 10px; }
+.signal-assistant-result { display: grid; gap: 9px; padding-top: 12px; border-top: 1px solid var(--line); }
+.signal-result-block > span { color: var(--text-mute); font-size: 10.5px; }
+.signal-result-text { min-height: 40px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--input-bg); color: var(--text); white-space: pre-wrap; word-break: break-word; }
+.signal-back-text { color: var(--text-soft); }
+.signal-result-block textarea { min-height: 82px; resize: vertical; }
+.signal-assistant-fallback { margin: 0; padding: 9px 11px; border: 1px dashed rgba(255, 190, 80, .58); border-radius: 8px; color: #ffd489; font-size: 11.5px; line-height: 1.6; white-space: pre-line; }
+.signal-dialog-foot { justify-content: space-between; padding-top: 4px; border-top: 1px solid var(--line); color: var(--text-mute); font-size: 10.5px; line-height: 1.45; }
+.signal-dialog-foot > span { max-width: 510px; }
+@media (max-width: 760px) {
+  .defender-status-grid, .defender-detail-grid { grid-template-columns: 1fr; }
+  .defender-status-grid .defender-status-main { grid-column: auto; }
+  .defender-scan-info { grid-template-columns: 1fr; }
+  .signal-translation-overlay { padding: 10px; }
+  .signal-translation-dialog { max-height: calc(100vh - 20px); padding: 14px; }
+  .signal-assistant-toolbar label { min-width: calc(50% - 5px); }
+}

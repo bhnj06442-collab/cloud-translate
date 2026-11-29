@@ -15,6 +15,7 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { v: 2, separate: false, enterTranslate: true, confirm: true, blockChinese: true, noPunctuation: false, stripPeriod: false, sendTarget: 'en-US', boxStyle: 'compact-back', autoTranslate: true, history: true, ownMessage: true, receiveSource: 'auto', readTarget: 'zh-CN', showActions: true, divider: true, fontFamily: '', fontSize: 15, color: '', bold: false, italic: false };
 
 const RELEASE_NOTES = {
+  '1.0.51': { summary: '聊天翻译改为独立确认卡片且回车真正发送；取消或未发出不扣字符；账号与额度升级为云端；安全中心接入 Defender 实时保护；Signal 接入翻译；性能提升。', items: ['修复翻译后按回车消息发不出去：二次确认与回翻校对改为输入框上方的独立卡片，原文不再被覆盖，Enter 确认发送、Esc 取消。', '发送翻译先预占、确认发出才扣字符；取消、切换聊天、发送失败或未观察到消息发出时全部退回。', '账号与字符额度改为云端保存，可在其他电脑登录；老用户自动迁移，无需重新登录；新用户赠送 10 万字符；支持无限额度账号。', '安全中心接入 Microsoft Defender：每 60 秒检查活动威胁，发现后询问你是否处理，确认后由 Defender 清除或隔离（需要时弹出 Windows 管理员授权）；新增快速扫描和完整扫描。', 'Signal 桌面端新增翻译助手，与翻译设置联动，支持接收翻译、发送翻译与回翻；只有确认发出才扣字符。', 'WhatsApp、Telegram 聊天分隔线可自由拖动；修复标签栏遮挡应用中心文字；删除重复的“关闭”按钮、额度页“每日字符消耗/申请增加额度”和关于页“运行环境”。', '翻译去重与缓存、慢线路 1.8 秒自动启用备用线路、并发翻译和启动预热，加载与翻译速度提升。'] },
   '1.0.50': { summary: '取消账号休眠：所有打开的账号一直在后台实时运行，新增系统消息通知、未读角标和托盘常驻。', items: ['删除“最多 3 个活跃账号”和长时间不用自动休眠删除的机制，启动后所有账号自动在后台上线，切换账号不再重新加载。', '每条新消息都会弹出 Windows 系统通知，标题显示“账号名 · 联系人”，开启接收翻译时附带中文译文；点击通知直接打开对应账号和聊天。', '网页没有发出通知但未读数增加时，3 秒后自动补发提醒，确保不漏消息；正在查看的账号不重复弹窗。', '任务栏图标显示未读总数红色角标，窗口不在前台时收到消息会闪烁提醒，托盘提示显示未读条数。', '“关闭时最小化到托盘”默认开启，点关闭后缩到托盘继续收消息；后台账号页面异常退出时自动在后台重建。'] },
   '1.0.49': { summary: '应用标签栏重做：删除“应用标签页”标题，账号多了也不用横向滚动查找。', items: ['标签按窗口宽度自动排布，不再出现横向滚动条；放不下的账号收进“更多 N”按钮，当前账号始终显示在标签栏上。', '新增“全部账号”面板：按 WhatsApp、Telegram、Signal 分组列出所有账号，显示在线状态、未读消息和当前账号，可搜索名称快速打开。', '支持快捷键 Ctrl+K 打开全部账号，↑↓ 选择、回车打开、Esc 关闭；面板内可直接关闭账号或添加新账号，右键可重命名。', '“更多”和“全部账号”按钮在有未读消息时显示红点；每个标签前加入应用图标，混排时一眼区分。', '窗口缩放时实时重新计算，左侧账号列布局下仍完整列出所有账号。'] },
   '1.0.48': { summary: '每位新用户赠送 10 万字符额度；翻译通道默认改为 AI 大模型翻译。', items: ['新用户注册后自动获得 10 万永久字符额度，额度变动记录中可查看赠送明细。', '翻译通道默认使用 AI 大模型翻译，在“设置 → AI 翻译设置”中填写服务地址、模型和密钥即可启用。', '未配置或 AI 服务暂时不可用时，自动由智能高速通道（Google 神经网络翻译）接替，聊天翻译不中断，界面会标明当前实际使用的通道。', 'AI 回落期间的译文不会写入 AI 缓存，服务恢复后自动重新使用 AI 翻译。'] },
@@ -337,12 +338,16 @@ function setAuthMode(mode) {
   authMode = mode === 'register' ? 'register' : 'login';
   const register = authMode === 'register';
   $('#authLoginTab')?.classList.toggle('is-active', !register); $('#authRegisterTab')?.classList.toggle('is-active', register);
-  $('#authTitle').textContent = register ? '创建本机账户' : '登录云端翻译';
+  $('#authTitle').textContent = register ? '创建云端翻译账号' : '登录云端翻译';
   $('#authSubtitle').textContent = register ? '注册后即可进入你的翻译工作区。' : '登录后继续使用你的翻译工作区和应用中心。';
   $('#authSubmit').textContent = register ? '注册并进入' : '登录';
   $('#authPassword').setAttribute('autocomplete', register ? 'new-password' : 'current-password');
-  $('#authHint').textContent = register ? '账户信息仅保存在本机安全数据目录中。密码不会保存到网页存储，也不会上传。' : '登录状态保存在本机安全数据目录中，更新应用不会清除登录状态。';
+  $('#authHint').textContent = register ? '注册即创建云端账号，新用户赠送 10 万字符。密码只以不可逆加密形式保存，任何人都无法查看明文。' : '登录状态保存在本机安全数据目录中，更新应用不会清除登录状态。';
   $('#authError').hidden = true;
+}
+function showAuthError(message) {
+  const error = $('#authError'); if (!error || !message) return;
+  error.textContent = message; error.hidden = false;
 }
 function setAuthGate(authenticated, username = '') {
   const gate = $('#authGate'); if (!gate) return;
@@ -364,9 +369,22 @@ function bindAuthEvents() {
     const result = authMode === 'register' ? await api.authRegister?.({ username, password }).catch?.(() => null) : await api.authLogin?.({ username, password }).catch?.(() => null);
     submit.disabled = false; submit.textContent = authMode === 'register' ? '注册并进入' : '登录';
     if (!result?.ok) { error.textContent = result?.error || '账户操作失败，请稍后重试。'; error.hidden = false; return; }
-    setAuthGate(true, result.username); toast(authMode === 'register' ? '本机账户已创建' : '登录成功', 'success');
+    setAuthGate(true, result.username); toast(result.notice || (authMode === 'register' ? '云端账号已创建，赠送 10 万字符' : '登录成功'), result.notice ? 'warn' : 'success');
+    if (typeof renderQuotaPage === 'function') Promise.resolve(renderQuotaPage()).catch(() => null);
   });
   $('#btnLogout')?.addEventListener('click', async () => { await api.authLogout?.().catch?.(() => null); $('#authUsername').value = ''; $('#authPassword').value = ''; setAuthMode('login'); setAuthGate(false); toast('已退出登录', 'success'); });
+  // 管理员停用账号、重置密码或撤销会话后，云端会使本机登录失效：立即回到登录页并说明原因。
+  api.onAuthChanged?.((state) => {
+    if (!state) return;
+    const gate = $('#authGate');
+    if (state.authenticated) { if (state.username && $('#currentUsername')) $('#currentUsername').textContent = state.username; return; }
+    if (gate && gate.hidden) {
+      setAuthMode('login'); setAuthGate(false);
+      if ($('#authUsername') && state.username) $('#authUsername').value = state.username;
+      const reason = state.cloudStatus === 'disabled' ? '该账号已被停用，如有疑问请联系客服。' : state.cloudStatus === 'revoked' ? '登录状态已失效（密码可能已被重置），请使用新密码重新登录。' : '登录状态已失效，请重新登录。';
+      showAuthError(reason); toast(reason, 'warn');
+    }
+  });
 }
 
 function applyLanguage() {
@@ -390,13 +408,13 @@ function applyLanguage() {
   text('#securityScore', '持续监测中', 'Monitoring');
   text('#securityScanMeta', '仅监控云端翻译自身数据和通讯会话分区，发现风险时提醒你确认处理。', 'Only Cloud Translate data and communication sessions are monitored. You decide how to handle alerts.');
   text('#page-security .security-live-indicator', '监控中', 'Monitoring');
-  text('#btnSecurityScan', '立即检查', 'Check now');
+  text('#btnSecurityScan', '运行应用自检', 'Run app self-check');
   text('#page-security .security-windows-card .card-head h2', 'Windows 系统安全状态', 'Windows security status');
   text('#page-security .security-windows-card .stat-label:nth-of-type(1)', 'Microsoft Defender', 'Microsoft Defender');
   text('#page-security .security-windows-card .stat-label:nth-of-type(2)', 'Windows 防火墙', 'Windows Firewall');
   text('#securityDefenderStatus', '待检查', 'Not checked');
   text('#securityFirewallStatus', '待检查', 'Not checked');
-  text('#page-security .security-note', '只读取 Windows Defender 和防火墙状态，不修改系统设置，不接管电脑，也不会扫描你的私人文件。', 'Reads Windows Defender and firewall status only. It does not change system settings, control your computer, or scan private files.');
+  text('#defenderScopeNote', '以下内容来自 Windows Defender 官方 cmdlet，代表整机 Defender 状态，不是云端翻译自己的文件扫描。', 'This view is returned by official Windows Defender cmdlets and describes device-level Defender state, not Cloud Translate file scanning.');
   text('#btnWindowsSecurityCheck', '立即检查', 'Check now');
   text('#btnOpenWindowsSecurity', '打开 Windows 安全中心', 'Open Windows Security');
   text('#page-about .page-head h1', '关于', 'About');
@@ -409,7 +427,6 @@ function applyLanguage() {
   text('#themeSegment button[data-theme-value="system"]', '跟随系统', 'System');
   text('#embeddedTranslateToggle', $('#embeddedAppPanel')?.classList.contains('translation-open') ? '关闭设置' : '翻译设置', $('#embeddedAppPanel')?.classList.contains('translation-open') ? 'Close settings' : 'Translation settings');
   text('#embeddedReload', '刷新', 'Refresh');
-  text('#embeddedClose', '关闭', 'Close');
 
   const settingRows = $$('#page-settings .setting-row');
   const rows = en ? [
@@ -519,6 +536,18 @@ window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', ()
 
 /* ---------------------------- 路由 ---------------------------- */
 
+function updateEmbeddedToolbarReservation() {
+  const panel = $('#embeddedAppPanel');
+  const main = $('.main');
+  if (!main) return;
+  const toolbar = $('.embedded-toolbar', panel || undefined);
+  const reserve = panel && !panel.hidden && panel.classList.contains('app-center-mode')
+    ? Math.ceil(toolbar?.getBoundingClientRect().height || toolbar?.offsetHeight || 0)
+    : 0;
+  main.classList.toggle('has-embedded-toolbar', reserve > 0);
+  main.style.setProperty('--embedded-toolbar-reserve', `${reserve}px`);
+}
+
 function goTo(page) {
   if (!PAGE_TITLES[page]) return;
   const panel = $('#embeddedAppPanel');
@@ -529,11 +558,13 @@ function goTo(page) {
     panel.hidden = false;
     panel.classList.add('app-center-mode');
   }
+  updateEmbeddedToolbarReservation();
   $$('.page').forEach((el) => el.classList.toggle('is-active', el.id === `page-${page}`));
   $$('.nav-item').forEach((el) => el.classList.toggle('is-active', el.dataset.page === page));
   $('#pageTitle').textContent = (settings.language === 'en-US' ? PAGE_TITLES_EN : PAGE_TITLES)[page];
   $('#content').scrollTop = 0;
   if (page === 'quota' && typeof renderQuotaPage === 'function') renderQuotaPage();
+  if (typeof window.securityProtectionOnPage === 'function') window.securityProtectionOnPage(page);
   if (typeof syncAllNativeTabsNow === 'function') syncAllNativeTabsNow();
 }
 
@@ -832,6 +863,7 @@ function renderEmbeddedTabs() {
   });
   renderAppRail();
   if (typeof fitEmbeddedTabs === 'function') fitEmbeddedTabs();
+  if (typeof updateEmbeddedToolbarReservation === 'function') updateEmbeddedToolbarReservation();
 }
 
 function clearReconnect(id) {
@@ -1030,7 +1062,7 @@ function setEmbeddedBackgroundPolicy(view, throttled) {
     // guest WebContents 还未就绪时，等 dom-ready 再应用策略。
   }
 }
-const NATIVE_OVERLAY_SELECTOR = '#authGate:not([hidden]), #updateOverlay:not([hidden]), #releaseOverlay:not([hidden]), #renameOverlay:not([hidden]), #confirmOverlay:not([hidden]), #embeddedTabMenu:not([hidden]), #embeddedPicker:not([hidden]), #embeddedSwitcher:not([hidden])';
+const NATIVE_OVERLAY_SELECTOR = '#authGate:not([hidden]), #updateOverlay:not([hidden]), #releaseOverlay:not([hidden]), #renameOverlay:not([hidden]), #confirmOverlay:not([hidden]), #signalTranslationOverlay:not([hidden]), #embeddedTabMenu:not([hidden]), #embeddedPicker:not([hidden]), #embeddedSwitcher:not([hidden])';
 let nativeSyncFrame = 0;
 function escapeText(value) { return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]); }
 const nativeLastBounds = new Map();
@@ -1146,7 +1178,7 @@ function observeNativeHost(tab, host) {
 }
 function bindNativeHostSync() {
   const observer = new MutationObserver(() => syncAllNativeTabsNow());
-  ['authGate', 'updateOverlay', 'releaseOverlay', 'renameOverlay', 'confirmOverlay', 'embeddedTabMenu', 'embeddedPicker', 'embeddedSwitcher', 'embeddedAppPanel', 'embeddedNetworkBanner'].forEach((id) => {
+  ['authGate', 'updateOverlay', 'releaseOverlay', 'renameOverlay', 'confirmOverlay', 'signalTranslationOverlay', 'embeddedTabMenu', 'embeddedPicker', 'embeddedSwitcher', 'embeddedAppPanel', 'embeddedNetworkBanner'].forEach((id) => {
     const element = document.getElementById(id);
     if (element) observer.observe(element, { attributes: true, attributeFilter: ['hidden', 'class'] });
   });
@@ -1227,8 +1259,10 @@ function applyEmbeddedTheme(tab) {
 function activateEmbeddedTab(id) {
   const panel = $('#embeddedAppPanel'); const tab = embeddedTabs.get(id); if (!tab) return;
   activeEmbeddedTab = id; ctState.appFilter = tabAppId(tab); tab.lastUsedAt = ++embeddedUsageClock; panel.hidden = false; panel.classList.remove('app-center-mode'); applyEmbeddedTheme(tab); $('#signalLinkingNotice').hidden = true; const view = embeddedViews.get(id) || createEmbeddedView(tab);
+  updateEmbeddedToolbarReservation();
   embeddedViews.forEach((item, viewId) => { item.hidden = viewId !== id; setEmbeddedBackgroundPolicy(item, viewId !== id); });
   setEmbeddedBackgroundPolicy(view, false); scheduleNativeSync(); renderEmbeddedTabs(); updateEmbeddedNetworkBanner(); renderEmbeddedTranslationSettings();
+  if (typeof window.signalTranslationTabChanged === 'function') window.signalTranslationTabChanged(tab);
 }
 function nextEmbeddedTabName(name) {
   const used = new Set(Array.from(embeddedTabs.values()).filter((tab) => tab.name === name).map((tab) => tab.customName || tab.name));
@@ -1284,7 +1318,7 @@ async function closeEmbeddedApp() {
   if (!closingTab.native && api.clearWebViewData) await api.clearWebViewData(partition).catch(() => {});
   const remaining = sortedEmbeddedTabs(); remaining.forEach((tab, index) => { tab.order = index; }); saveEmbeddedMeta();
   const next = remaining[Math.min(Math.max(closingIndex, 0), remaining.length - 1)];
-  if (next) activateEmbeddedTab(next.id); else { activeEmbeddedTab = null; panel.hidden = true; panel.classList.remove('app-center-mode'); renderEmbeddedTabs(); }
+  if (next) activateEmbeddedTab(next.id); else { activeEmbeddedTab = null; panel.hidden = true; panel.classList.remove('app-center-mode'); renderEmbeddedTabs(); updateEmbeddedToolbarReservation(); }
 }
 function editEmbeddedTabName(id) {
   const tab = embeddedTabs.get(id); if (!tab) return;
@@ -1361,7 +1395,6 @@ function bindAppCenter() {
     if (open) renderEmbeddedTranslationSettings();
     if (typeof scheduleNativeSync === 'function') scheduleNativeSync();
   });
-  $('#embeddedClose').addEventListener('click', closeEmbeddedApp);
   $('#embeddedAdd').addEventListener('click', (event) => { event.stopPropagation(); goTo('appcenter'); });
   $('#embeddedPicker').addEventListener('click', async (event) => {
     const button = event.target.closest('[data-picker-app]'); if (!button) return;
@@ -1451,22 +1484,23 @@ async function fillAppInfo() {
   const platformMap = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' };
   const platformText = `${platformMap[info.platform] || '未知系统'} · ${info.arch || '—'}`;
 
-  $('#statVersion').textContent = `v${version}`;
-  $('#sideVersion').textContent = `v${version}`;
-  $('#kvAppVersion').textContent = `v${version}`;
-  $('#kvElectron').textContent = info.electron || api.versions?.electron || '—';
-  $('#kvChrome').textContent = info.chrome || api.versions?.chrome || '—';
-  $('#kvNode').textContent = info.node || api.versions?.node || '—';
-  $('#kvLocale').textContent = info.locale || '—';
-  $('#envPlatform').textContent = platformText;
+  const setText = (selector, value) => { const node = $(selector); if (node) node.textContent = value; };
+  setText('#statVersion', `v${version}`);
+  setText('#sideVersion', `v${version}`);
+  setText('#kvAppVersion', `v${version}`);
+  setText('#kvElectron', info.electron || api.versions?.electron || '—');
+  setText('#kvChrome', info.chrome || api.versions?.chrome || '—');
+  setText('#kvNode', info.node || api.versions?.node || '—');
+  setText('#kvLocale', info.locale || '—');
+  setText('#envPlatform', platformText);
 
-  $('#aboutAppVersion').textContent = `v${version}`;
-  $('#aboutVersionTag').textContent = `v${version}`;
-  $('#aboutElectron').textContent = info.electron || api.versions?.electron || '—';
-  $('#aboutChrome').textContent = info.chrome || api.versions?.chrome || '—';
-  $('#aboutNode').textContent = info.node || api.versions?.node || '—';
-  $('#aboutPlatform').textContent = platformText;
-  $('#aboutLocale').textContent = info.locale || '—';
+  setText('#aboutAppVersion', `v${version}`);
+  setText('#aboutVersionTag', `v${version}`);
+  setText('#aboutElectron', info.electron || api.versions?.electron || '—');
+  setText('#aboutChrome', info.chrome || api.versions?.chrome || '—');
+  setText('#aboutNode', info.node || api.versions?.node || '—');
+  setText('#aboutPlatform', platformText);
+  setText('#aboutLocale', info.locale || '—');
   return info;
 }
 
@@ -1659,12 +1693,11 @@ function renderWindowsSecurityStatus(result) {
 async function runSecurityScan() {
   const button = $('#btnSecurityScan');
   button.disabled = true;
-  button.textContent = settings.language === 'en-US' ? 'Checking…' : '检查中…';
-  const [result, windowsStatus] = await Promise.all([api.securityScan?.().catch?.(() => null), api.securityWindowsStatus?.().catch?.(() => null)]);
+  button.textContent = settings.language === 'en-US' ? 'Checking app…' : '应用自检中…';
+  const result = await api.securityScan?.().catch?.(() => null);
   if (result) renderSecurityScan(result); else toast('安全诊断 IPC 未响应', 'warn');
-  renderWindowsSecurityStatus(windowsStatus);
   button.disabled = false;
-  button.textContent = settings.language === 'en-US' ? 'Check again' : '重新检查';
+  button.textContent = settings.language === 'en-US' ? 'Run app self-check' : '运行应用自检';
 }
 
 function showReleaseAnnouncement(version) {

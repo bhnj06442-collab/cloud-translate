@@ -99,4 +99,32 @@ contextBridge.exposeInMainWorld('hello', {
     ipcRenderer.on('chat-notify:click', handler);
     return () => ipcRenderer.removeListener('chat-notify:click', handler);
   }
+  // v1.0.51：Windows 安全中心（Microsoft Defender 官方引擎）
+  ,defenderStatus: () => ipcRenderer.invoke('defender:status')
+  ,defenderScan: (type) => ipcRenderer.invoke('defender:scan', { type })
+  ,defenderRemediate: (payload) => ipcRenderer.invoke('defender:remediate', payload)
+  ,defenderOperation: (operationId) => ipcRenderer.invoke('defender:operation', operationId)
+  ,onDefenderAlert: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const handler = (_event, payload) => cb(payload);
+    ipcRenderer.on('defender:alert', handler);
+    return () => ipcRenderer.removeListener('defender:alert', handler);
+  }
+  // v1.0.51：官方 Signal Desktop 翻译助手（UI Automation 桥）
+  ,signalBridgeStatus: (tabId) => ipcRenderer.invoke('signal-bridge:status', { tabId })
+  ,signalReadComposer: (tabId) => ipcRenderer.invoke('signal-bridge:read-composer', { tabId })
+  ,signalReadVisible: (tabId) => ipcRenderer.invoke('signal-bridge:read-visible', { tabId })
+  ,signalTranslate: (payload) => ipcRenderer.invoke('signal-bridge:translate', payload)
+  ,signalSettle: (payload) => ipcRenderer.invoke('signal-bridge:settle', payload)
+  ,signalFillDraft: (payload) => ipcRenderer.invoke('signal-bridge:fill', payload)
+  ,signalPrepareSend: (payload) => ipcRenderer.invoke('signal-bridge:prepare-send', payload)
+  ,signalSendDraft: (payload) => ipcRenderer.invoke('signal-bridge:send', payload)
+  // v1.0.51：云端账号状态（停用、密码重置后会收到 auth:changed）
+  ,cloudAccountStatus: (payload) => ipcRenderer.invoke('cloud:status', payload && typeof payload === 'object' ? { force: Boolean(payload.force) } : {})
+  ,onAuthChanged: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const handler = (_event, payload) => cb(payload);
+    ipcRenderer.on('auth:changed', handler);
+    return () => ipcRenderer.removeListener('auth:changed', handler);
+  }
 });

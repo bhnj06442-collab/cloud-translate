@@ -14,7 +14,7 @@ const CT_LEGACY_LANGUAGE = { '英语': 'en-US', '日语': 'ja', '韩语': 'ko', 
 const CT_LEGACY_FONT = { system: '', inter: 'Arial', segoe: 'Segoe UI', 'microsoft-yahei': 'Microsoft YaHei', serif: 'SimSun', mono: 'Consolas' };
 const CT_LEGACY_STYLE = { '简洁 · 回翻校对': 'compact-back', '简洁': 'compact', '正式': 'detail' };
 const CT_BOOL_KEYS = ['enterTranslate', 'confirm', 'blockChinese', 'noPunctuation', 'stripPeriod', 'autoTranslate', 'history', 'ownMessage', 'showActions', 'divider', 'bold', 'italic'];
-const ctState = { info: null, languages: CT_FALLBACK_LANGUAGES, channels: CT_FALLBACK_CHANNELS, channel: 'ai', appFilter: '', quota: null, quotaPages: { daily: 1, records: 1, adjust: 1 }, quotaRefreshTimer: null, quotaWarnAt: 0 };
+const ctState = { info: null, languages: CT_FALLBACK_LANGUAGES, channels: CT_FALLBACK_CHANNELS, channel: 'ai', appFilter: '', quota: null, quotaPages: { records: 1, adjust: 1 }, quotaRefreshTimer: null, quotaWarnAt: 0 };
 
 function ctEscape(value) { return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])); }
 function ctNumber(value) { return Number(value || 0).toLocaleString('zh-CN'); }
@@ -26,7 +26,6 @@ function ctCompact(value) {
 }
 const CT_TIME_FORMAT = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 function ctTime(timestamp) { return CT_TIME_FORMAT.format(new Date(timestamp)).replace(/\//g, '-'); }
-function ctBeijingDate(offsetDays = 0) { return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(Date.now() + offsetDays * 86400000)); }
 
 /* ---------------------------- 设置模型与迁移 ---------------------------- */
 function migrateTranslation(raw) {
@@ -337,7 +336,7 @@ function fitEmbeddedTabs() {
   more.classList.toggle('has-unread', hiddenUnread > 0);
   more.title = hiddenUnread ? `还有 ${hidden} 个账号，${hiddenUnread} 条未读（Ctrl+K）` : `还有 ${hidden} 个账号（Ctrl+K）`;
 }
-function scheduleFitEmbeddedTabs() { cancelAnimationFrame(ctFitFrame); ctFitFrame = requestAnimationFrame(fitEmbeddedTabs); }
+function scheduleFitEmbeddedTabs() { cancelAnimationFrame(ctFitFrame); ctFitFrame = requestAnimationFrame(() => { fitEmbeddedTabs(); updateEmbeddedToolbarReservation?.(); }); }
 function switcherState(tab) { return tab.networkState || 'connecting'; }
 function renderEmbeddedSwitcher() {
   const list = $('#embeddedSwitcherList'); if (!list) return;
@@ -459,7 +458,9 @@ function bindAiSettings() {
 /* ---------------------------- 字符额度 ---------------------------- */
 function renderQuotaBadge(summary) {
   const badge = $('#navQuotaBadge'); if (!badge || !summary) return;
-  badge.hidden = false; badge.textContent = ctCompact(summary.available);
+  badge.hidden = false;
+  if (summary.unlimited) { badge.textContent = '∞'; badge.classList.remove('is-low'); badge.title = '字符额度无限制'; return; }
+  badge.textContent = ctCompact(summary.available);
   badge.classList.toggle('is-low', summary.available < 20000);
   badge.title = `当前可用 ${ctNumber(summary.available)} 字符`;
 }
@@ -467,20 +468,26 @@ function renderQuotaSummary(summary) {
   if (!summary) return;
   ctState.quota = summary; renderQuotaBadge(summary);
   if (!$('#quotaGranted')) return;
-  $('#quotaOwnerTitle').textContent = `${summary.owner}的永久字符额度`;
-  $('#quotaGranted').textContent = ctNumber(summary.granted);
-  $('#quotaConsumed').textContent = ctNumber(summary.consumed);
-  $('#quotaBalance').textContent = ctNumber(summary.balance);
-  $('#quotaAvailable').textContent = ctNumber(summary.available);
-  const remain = summary.granted ? Math.max(0, Math.min(1, summary.balance / summary.granted)) : 0;
-  $('#quotaProgressBar').style.width = `${(remain * 100).toFixed(2)}%`;
-  $('#quotaProgressBar').classList.toggle('is-low', remain < 0.1);
-  $('#quotaProgressText').textContent = `剩余 ${(remain * 100).toFixed(1)}% · 已使用 ${(summary.usedRatio * 100).toFixed(1)}%`;
-  $('#quotaTodayText').textContent = `今日（北京时间 ${summary.today}）消耗 ${ctNumber(summary.todayStats.total)} 字符 · ${summary.todayStats.count || 0} 笔`;
-  $('#quotaStatusTag').textContent = summary.available > 0 ? '账号使用中' : '额度已用完';
-  $('#quotaStatusTag').className = `tag ${summary.available > 0 ? 'tag-success' : 'tag-danger'}`;
+  const setText = (selector, value) => { const node = $(selector); if (node) node.textContent = value; };
+  const unlimited = Boolean(summary.unlimited);
+  const todayStats = summary.todayStats || { total: 0, count: 0 };
+  setText('#quotaOwnerTitle', unlimited ? `${summary.owner}的字符额度 · 无限制` : `${summary.owner}的永久字符额度`);
+  setText('#quotaGranted', unlimited ? '无限制' : ctNumber(summary.granted));
+  setText('#quotaConsumed', ctNumber(summary.consumed));
+  setText('#quotaBalance', unlimited ? '无限制' : ctNumber(summary.balance));
+  setText('#quotaAvailable', unlimited ? '无限制' : ctNumber(summary.available));
+  const remain = unlimited ? 1 : (summary.granted ? Math.max(0, Math.min(1, summary.balance / summary.granted)) : 0);
+  const bar = $('#quotaProgressBar');
+  if (bar) { bar.style.width = `${(remain * 100).toFixed(2)}%`; bar.classList.toggle('is-low', !unlimited && remain < 0.1); }
+  const syncText = summary.cloud ? (summary.pendingSync ? ` · ${ctNumber(summary.pendingSync)} 字符待同步云端` : ' · 已与云端账号同步') : '';
+  setText('#quotaProgressText', unlimited ? `无限制额度，可随时使用 · 累计已使用 ${ctNumber(summary.consumed)} 字符${syncText}` : `剩余 ${(remain * 100).toFixed(1)}% · 已使用 ${((summary.usedRatio || 0) * 100).toFixed(1)}%${syncText}`);
+  setText('#quotaTodayText', `今日（北京时间 ${summary.today}）消耗 ${ctNumber(todayStats.total)} 字符 · ${todayStats.count || 0} 笔`);
+  const active = unlimited || summary.available > 0;
+  const tag = $('#quotaStatusTag');
+  if (tag) { tag.textContent = unlimited ? '无限制额度' : (active ? '账号使用中' : '额度已用完'); tag.className = `tag ${active ? 'tag-success' : 'tag-danger'}`; }
   const kinds = [['send', '发送翻译', '输入框回车翻译'], ['send-back', '回翻校对', '二次确认回翻'], ['receive', '接收翻译', '新消息自动翻译'], ['history', '历史记录翻译', '打开会话的历史消息']];
-  $('#quotaKinds').innerHTML = kinds.map(([id, name, hint]) => `<div class="quota-kind"><span>${name}</span><strong>${ctNumber(summary.byKind[id])}</strong><small>今日 ${ctNumber(summary.todayStats[id])} · ${hint}</small></div>`).join('');
+  const kindsNode = $('#quotaKinds');
+  if (kindsNode) kindsNode.innerHTML = kinds.map(([id, name, hint]) => `<div class="quota-kind"><span>${name}</span><strong>${ctNumber(summary.byKind?.[id])}</strong><small>今日 ${ctNumber(todayStats[id])} · ${hint}</small></div>`).join('');
 }
 function renderPager(name, data) {
   const pager = $(`.quota-pager[data-pager="${name}"]`); if (!pager) return;
@@ -488,19 +495,11 @@ function renderPager(name, data) {
   $('[data-pager-step="-1"]', pager).disabled = data.page <= 1;
   $('[data-pager-step="1"]', pager).disabled = data.page >= data.pages;
 }
-async function loadQuotaDaily() {
-  if (!api.quotaDaily) return;
-  const data = await api.quotaDaily({ from: $('#quotaDailyFrom').value, to: $('#quotaDailyTo').value, page: ctState.quotaPages.daily, pageSize: 10 }).catch(() => null); if (!data) return;
-  ctState.quotaPages.daily = data.page;
-  $('#quotaDailyBody').innerHTML = data.rows.map((row) => `<tr><td>${row.day}</td><td>${ctNumber(row.send)}</td><td>${ctNumber(row['send-back'])}</td><td>${ctNumber(row.receive)}</td><td>${ctNumber(row.history)}</td><td><strong>${ctNumber(row.total)}</strong></td></tr>`).join('') || '<tr><td colspan="6" class="quota-empty">所选日期内暂无记录</td></tr>';
-  $('#quotaDailySum').textContent = `${data.from} 至 ${data.to} 合计 ${ctNumber(data.sum)} 字符`;
-  renderPager('daily', data);
-}
 async function loadQuotaRecords() {
   if (!api.quotaRecords) return;
   const data = await api.quotaRecords({ page: ctState.quotaPages.records, pageSize: 12, kind: $('#quotaRecordKind').value, from: $('#quotaRecordFrom').value, to: $('#quotaRecordTo').value, keyword: $('#quotaRecordKeyword').value }).catch(() => null); if (!data) return;
   ctState.quotaPages.records = data.page;
-  $('#quotaRecordBody').innerHTML = data.rows.map((row) => `<tr><td class="mono">${ctTime(row.at)}</td><td><span class="quota-kind-tag kind-${row.kind}">${ctEscape(data.kindLabels[row.kind] || row.kind)}</span></td><td>${ctEscape([row.app, row.tab].filter(Boolean).join(' · ') || '设置页测试')}</td><td class="quota-preview" title="${ctEscape(row.preview)}">${ctEscape(row.preview)}</td><td class="quota-minus">-${ctNumber(row.chars)}</td><td>${ctNumber(row.balanceAfter)}</td></tr>`).join('') || '<tr><td colspan="6" class="quota-empty">暂无使用记录。打开 WhatsApp / Telegram 聊天后，每一笔翻译都会记录在这里。</td></tr>';
+  $('#quotaRecordBody').innerHTML = data.rows.map((row) => `<tr><td class="mono">${ctTime(row.at)}</td><td><span class="quota-kind-tag kind-${row.kind}">${ctEscape(data.kindLabels[row.kind] || row.kind)}</span></td><td>${ctEscape([row.app, row.tab].filter(Boolean).join(' · ') || '设置页测试')}</td><td class="quota-preview" title="${ctEscape(row.preview)}">${ctEscape(row.preview)}</td><td class="quota-minus">-${ctNumber(row.chars)}</td><td>${row.balanceAfter === null || row.balanceAfter === undefined ? (ctState.quota?.unlimited ? '无限制' : '—') : ctNumber(row.balanceAfter)}</td></tr>`).join('') || '<tr><td colspan="6" class="quota-empty">暂无使用记录。打开 WhatsApp / Telegram 聊天后，每一笔翻译都会记录在这里。</td></tr>';
   $('#quotaRecordSum').textContent = `共 ${ctNumber(data.total)} 笔 · 合计 ${ctNumber(data.sum)} 字符`;
   renderPager('records', data);
 }
@@ -511,42 +510,27 @@ async function loadQuotaAdjustments() {
   $('#quotaAdjustBody').innerHTML = data.rows.map((row) => `<tr><td class="mono">${ctTime(row.at)}</td><td class="${row.delta >= 0 ? 'quota-plus' : 'quota-minus'}">${row.delta >= 0 ? '+' : ''}${ctNumber(row.delta)}</td><td>${ctNumber(row.balanceAfter)}</td><td>${ctEscape(row.reason || '')}</td></tr>`).join('') || '<tr><td colspan="4" class="quota-empty">暂无调整记录</td></tr>';
   renderPager('adjust', data);
 }
-async function loadQuotaRequests() {
-  if (!api.quotaRequests) return;
-  const data = await api.quotaRequests().catch(() => null); if (!data) return;
-  const status = { pending: '待审核', approved: '已通过', rejected: '未通过' };
-  $('#quotaRequestList').innerHTML = data.rows.length ? data.rows.map((row) => `<div class="quota-request"><div><strong>+${ctNumber(row.amount)} 字符</strong><small>${ctTime(row.at)}${row.reason ? ` · ${ctEscape(row.reason)}` : ''}</small></div><span class="tag ${row.status === 'approved' ? 'tag-success' : ''}">${status[row.status] || row.status}</span></div>`).join('') : '<p class="quota-empty">暂无申请记录。</p>';
-}
 async function renderQuotaPage() {
   if (!api.quotaSummary) return;
-  if (!$('#quotaDailyFrom').value) { $('#quotaDailyFrom').value = ctBeijingDate(-29); $('#quotaDailyTo').value = ctBeijingDate(0); }
   renderQuotaSummary(await api.quotaSummary().catch(() => null));
-  await Promise.all([loadQuotaDaily(), loadQuotaRecords(), loadQuotaAdjustments(), loadQuotaRequests()]);
+  await Promise.all([loadQuotaRecords(), loadQuotaAdjustments()]);
 }
 function bindQuotaPage() {
   if (!$('#page-quota')) return;
   $('#quotaRefresh').addEventListener('click', () => { renderQuotaPage(); toast('字符额度已刷新', 'success'); });
-  $('#quotaDailyQuery').addEventListener('click', () => { ctState.quotaPages.daily = 1; loadQuotaDaily(); });
   $('#quotaRecordQuery').addEventListener('click', () => { ctState.quotaPages.records = 1; loadQuotaRecords(); });
   $('#quotaRecordKind').addEventListener('change', () => { ctState.quotaPages.records = 1; loadQuotaRecords(); });
   $('#quotaRecordKeyword').addEventListener('keydown', (event) => { if (event.key === 'Enter') { ctState.quotaPages.records = 1; loadQuotaRecords(); } });
   $('#page-quota').addEventListener('click', (event) => {
     const step = event.target.closest('[data-pager-step]'); if (!step) return;
     const name = step.closest('[data-pager]').dataset.pager; ctState.quotaPages[name] = Math.max(1, ctState.quotaPages[name] + Number(step.dataset.pagerStep));
-    ({ daily: loadQuotaDaily, records: loadQuotaRecords, adjust: loadQuotaAdjustments })[name]();
-  });
-  $('#quotaRequestSubmit').addEventListener('click', async () => {
-    const result = await Promise.resolve(api.submitQuotaRequest?.({ amount: $('#quotaRequestAmount').value, reason: $('#quotaRequestReason').value })).catch(() => null);
-    if (!result?.ok) { toast(result?.error || '额度申请提交失败', 'warn'); return; }
-    $('#quotaRequestReason').value = '';
-    toast('额度申请已提交，状态为“待审核”', 'success');
-    loadQuotaRequests();
+    ({ records: loadQuotaRecords, adjust: loadQuotaAdjustments })[name]?.();
   });
   api.onQuotaChanged?.((summary) => {
     renderQuotaSummary(summary);
     if (!$('#page-quota').classList.contains('is-active')) return;
     clearTimeout(ctState.quotaRefreshTimer);
-    ctState.quotaRefreshTimer = setTimeout(() => { if (ctState.quotaPages.records === 1) loadQuotaRecords(); loadQuotaDaily(); }, 500);
+    ctState.quotaRefreshTimer = setTimeout(() => { loadQuotaRecords(); loadQuotaAdjustments(); }, 500);
   });
 }
 

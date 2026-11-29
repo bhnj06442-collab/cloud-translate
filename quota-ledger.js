@@ -104,6 +104,21 @@ class QuotaLedger {
     this.scheduleSave(); this.emit();
     return record;
   }
+  /** 云端账号模式：余额以云端为准，本机只保存明细（含本机可见的内容预览，不上传）。 */
+  logUsage(amount, meta = {}, balanceAfter = null) {
+    const chars = Math.max(0, Math.round(Number(amount) || 0));
+    if (!chars) return null;
+    const kind = KINDS.includes(meta.kind) ? meta.kind : 'manual';
+    const now = Date.now(); const day = beijingDate(now);
+    const daily = this.data.daily[day] || { total: 0, send: 0, 'send-back': 0, receive: 0, history: 0, manual: 0, count: 0 };
+    daily.total += chars; daily[kind] = (daily[kind] || 0) + chars; daily.count += 1; this.data.daily[day] = daily;
+    this.data.byKind[kind] = (this.data.byKind[kind] || 0) + chars;
+    const record = { id: crypto.randomUUID(), at: now, day, kind, chars, app: String(meta.app || '').slice(0, 24), tab: String(meta.tab || '').slice(0, 40), preview: sanitizePreview(meta.preview), source: String(meta.source || ''), target: String(meta.target || ''), balanceAfter: balanceAfter !== null && Number.isFinite(Number(balanceAfter)) ? Math.max(0, Math.round(Number(balanceAfter))) : null, cloud: true, owner: String(meta.owner || this.ownerName() || '').slice(0, 64) };
+    this.data.records.push(record);
+    if (this.data.records.length > RECORD_LIMIT) this.data.records.splice(0, this.data.records.length - RECORD_LIMIT);
+    this.scheduleSave(); this.emit();
+    return record;
+  }
 
   summary() {
     const today = beijingDate();
@@ -134,8 +149,9 @@ class QuotaLedger {
     return { from: start, to: end, page: current, pages, total, sum, rows: rows.slice((current - 1) * size, current * size) };
   }
 
-  records({ page = 1, pageSize = 10, kind = '', from = '', to = '', keyword = '' } = {}) {
+  records({ page = 1, pageSize = 10, kind = '', from = '', to = '', keyword = '', owner = '' } = {}) {
     let rows = this.data.records;
+    if (owner) rows = rows.filter((item) => !item.owner || item.owner === owner);
     if (KINDS.includes(kind)) rows = rows.filter((item) => item.kind === kind);
     if (/^\d{4}-\d{2}-\d{2}$/.test(String(from))) rows = rows.filter((item) => item.day >= from);
     if (/^\d{4}-\d{2}-\d{2}$/.test(String(to))) rows = rows.filter((item) => item.day <= to);
