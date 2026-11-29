@@ -414,11 +414,17 @@
 
   <section class="embedded-app-panel" id="embeddedAppPanel" hidden aria-label="应用内全屏标签页">
     <div class="embedded-toolbar">
-      <div class="embedded-title"><span class="pulse-dot"></span><strong>应用标签页</strong></div>
       <div class="embedded-tabs" id="embeddedTabs" role="tablist" aria-label="已打开的通讯应用">
+        <button class="embedded-more" id="embeddedMore" type="button" title="全部账号（Ctrl+K）" aria-haspopup="dialog" aria-expanded="false" hidden><span>更多</span><b>0</b><i aria-hidden="true">▾</i></button>
         <button class="embedded-add" id="embeddedAdd" type="button" title="添加应用" aria-label="添加应用">+</button>
       </div>
+      <button class="embedded-all" id="embeddedAll" type="button" title="全部账号（Ctrl+K）" aria-haspopup="dialog" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 12h16M4 19h10"/></svg><span>全部账号</span><b id="embeddedAllCount">0</b></button>
       <div class="embedded-picker" id="embeddedPicker" hidden></div>
+      <div class="embedded-switcher" id="embeddedSwitcher" role="dialog" aria-label="全部账号" hidden>
+        <div class="sw-head"><input id="embeddedSwitcherSearch" type="search" placeholder="搜索账号或应用名称" autocomplete="off" spellcheck="false" /><span class="sw-hint">↑↓ 选择 · 回车打开 · Esc 关闭</span></div>
+        <div class="sw-list" id="embeddedSwitcherList" role="listbox"></div>
+        <div class="sw-foot"><button type="button" id="embeddedSwitcherAdd">+ 添加新账号</button><span id="embeddedSwitcherSummary"></span></div>
+      </div>
       <div class="embedded-tab-menu" id="embeddedTabMenu" hidden>
         <button type="button" data-tab-menu-action="rename">编辑名称</button>
         <button type="button" data-tab-menu-theme="dark">深色标签栏</button>

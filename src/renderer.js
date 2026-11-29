@@ -15,6 +15,7 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { v: 2, separate: false, enterTranslate: true, confirm: true, blockChinese: true, noPunctuation: false, stripPeriod: false, sendTarget: 'en-US', boxStyle: 'compact-back', autoTranslate: true, history: true, ownMessage: true, receiveSource: 'auto', readTarget: 'zh-CN', showActions: true, divider: true, fontFamily: '', fontSize: 15, color: '', bold: false, italic: false };
 
 const RELEASE_NOTES = {
+  '1.0.49': { summary: '应用标签栏重做：删除“应用标签页”标题，账号多了也不用横向滚动查找。', items: ['标签按窗口宽度自动排布，不再出现横向滚动条；放不下的账号收进“更多 N”按钮，当前账号始终显示在标签栏上。', '新增“全部账号”面板：按 WhatsApp、Telegram、Signal 分组列出所有账号，显示在线状态、未读消息和当前账号，可搜索名称快速打开。', '支持快捷键 Ctrl+K 打开全部账号，↑↓ 选择、回车打开、Esc 关闭；面板内可直接关闭账号或添加新账号，右键可重命名。', '“更多”和“全部账号”按钮在有未读消息时显示红点；每个标签前加入应用图标，混排时一眼区分。', '窗口缩放时实时重新计算，左侧账号列布局下仍完整列出所有账号。'] },
   '1.0.48': { summary: '每位新用户赠送 10 万字符额度；翻译通道默认改为 AI 大模型翻译。', items: ['新用户注册后自动获得 10 万永久字符额度，额度变动记录中可查看赠送明细。', '翻译通道默认使用 AI 大模型翻译，在“设置 → AI 翻译设置”中填写服务地址、模型和密钥即可启用。', '未配置或 AI 服务暂时不可用时，自动由智能高速通道（Google 神经网络翻译）接替，聊天翻译不中断，界面会标明当前实际使用的通道。', 'AI 回落期间的译文不会写入 AI 缓存，服务恢复后自动重新使用 AI 翻译。'] },
   '1.0.47': { summary: 'WhatsApp / Telegram 聊天内实时翻译上线，翻译设置全面重做并真正生效，新增字符额度明细页面。', items: ['接收的外文消息会在原文下方画一条实线，实线下方显示中文译文，可一键刷新或复制；打开会话时自动翻译屏幕上的历史记录。', '输入框输入中文后按回车自动翻译成目标语言，并弹出含回翻中文的二次确认；确认无误后再按一次回车发送，Esc 取消。', '英语区分美式、英式和通用三种，美式与英式会自动统一拼写（如 color / colour）。', '翻译设置按市面翻译器重做：发送消息、接收与阅读、账号布局、译文字体四个分区，点开即可看到全部选项，字体、字号、颜色、加粗、斜体实时作用到聊天译文。', '左侧栏新增“字符额度”：显示总额度、累计消耗、余额，按发送翻译、回翻校对、接收翻译、历史记录分类统计，每日消耗和每一笔明细都可筛选查询。', '设置页新增 AI 翻译通道，可选接入兼容 OpenAI 的大模型进一步提升译文质量；相同内容命中本地缓存时不重复扣额度。'] },
   '1.0.46': { summary: 'WhatsApp 回到应用内网页标签并修复二维码刷新；官方 Signal Desktop 真正嵌入标签区域并支持多账号。', items: ['修复 WhatsApp 二维码出不来：不再在 28 秒后自动清理缓存或重建 WebView 打断首次加载，改用标准 Chrome 浏览器标识、去掉自定义 Referer，并关闭后台节流。', 'WhatsApp 二维码过期时自动点击“重新加载二维码”；长时间未出现时只做一次保留缓存的刷新，不会影响已登录会话。', 'Signal 每个标签使用独立账号目录启动官方 Signal Desktop，窗口嵌入当前标签并只显示 Signal 内容，可多开“Signal 2”“Signal 3”等多个账号，也可右键重命名。', '关闭 Signal 标签会先安全退出对应 Signal 进程并彻底删除该账号数据；退出或更新翻译器前会自动安全关闭所有 Signal 实例。', '旧版 WhatsApp Desktop 标签自动迁移回应用内 WhatsApp 并保留名称；安全监控跳过通讯缓存目录，减少主进程卡顿。'] },
@@ -818,10 +819,12 @@ function renderEmbeddedTabs() {
     button.setAttribute('aria-selected', String(tab.id === activeEmbeddedTab));
     // 尚未加载或因内存预算休眠的网页标签没有 WebView，显示“休眠”，点击后立即恢复，避免误显示为“连接中”。
     const state = !tab.native && !embeddedViews.has(tab.id) ? 'sleeping' : (tab.networkState || 'connecting');
-    button.innerHTML = `<span>${ctEscape(tab.customName || tab.name)}</span>${tab.unread ? `<em class="tab-unread" title="${tab.unread} 条未读">${tab.unread > 99 ? '99+' : tab.unread}</em>` : ''}<b class="tab-network-state ${state}" title="${NETWORK_STATE_LABELS[state] || '未知'}">${NETWORK_STATE_LABELS[state] || '未知'}</b><i data-tab-close="${tab.id}" title="关闭标签">×</i>`;
-    tabs.insertBefore(button, add);
+    button.title = `${tab.customName || tab.name} · ${NETWORK_STATE_LABELS[state] || '未知'}`;
+    button.innerHTML = `<s class="tab-app tab-app-${tabAppId(tab)}" aria-hidden="true">${(CT_APP_NAMES[tabAppId(tab)] || tab.name || '?').slice(0, 1)}</s><span>${ctEscape(tab.customName || tab.name)}</span>${tab.unread ? `<em class="tab-unread" title="${tab.unread} 条未读">${tab.unread > 99 ? '99+' : tab.unread}</em>` : ''}<b class="tab-network-state ${state}" title="${NETWORK_STATE_LABELS[state] || '未知'}">${NETWORK_STATE_LABELS[state] || '未知'}</b><i data-tab-close="${tab.id}" title="关闭标签">×</i>`;
+    tabs.insertBefore(button, $('#embeddedMore') || add);
   });
   renderAppRail();
+  if (typeof fitEmbeddedTabs === 'function') fitEmbeddedTabs();
 }
 
 function clearReconnect(id) {
@@ -1023,7 +1026,7 @@ function setEmbeddedBackgroundPolicy(view, throttled) {
     // guest WebContents 还未就绪时，等 dom-ready 再应用策略。
   }
 }
-const NATIVE_OVERLAY_SELECTOR = '#authGate:not([hidden]), #updateOverlay:not([hidden]), #releaseOverlay:not([hidden]), #renameOverlay:not([hidden]), #confirmOverlay:not([hidden]), #embeddedTabMenu:not([hidden]), #embeddedPicker:not([hidden])';
+const NATIVE_OVERLAY_SELECTOR = '#authGate:not([hidden]), #updateOverlay:not([hidden]), #releaseOverlay:not([hidden]), #renameOverlay:not([hidden]), #confirmOverlay:not([hidden]), #embeddedTabMenu:not([hidden]), #embeddedPicker:not([hidden]), #embeddedSwitcher:not([hidden])';
 let nativeSyncFrame = 0;
 function escapeText(value) { return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]); }
 const nativeLastBounds = new Map();
@@ -1139,7 +1142,7 @@ function observeNativeHost(tab, host) {
 }
 function bindNativeHostSync() {
   const observer = new MutationObserver(() => syncAllNativeTabsNow());
-  ['authGate', 'updateOverlay', 'releaseOverlay', 'renameOverlay', 'confirmOverlay', 'embeddedTabMenu', 'embeddedPicker', 'embeddedAppPanel', 'embeddedNetworkBanner'].forEach((id) => {
+  ['authGate', 'updateOverlay', 'releaseOverlay', 'renameOverlay', 'confirmOverlay', 'embeddedTabMenu', 'embeddedPicker', 'embeddedSwitcher', 'embeddedAppPanel', 'embeddedNetworkBanner'].forEach((id) => {
     const element = document.getElementById(id);
     if (element) observer.observe(element, { attributes: true, attributeFilter: ['hidden', 'class'] });
   });

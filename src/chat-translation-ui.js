@@ -229,11 +229,121 @@ function applyAccountLayout() {
   panel.classList.toggle('accounts-left', left);
   column.hidden = !left;
   if (left && tabs.parentElement !== column) column.appendChild(tabs);
-  if (!left && tabs.parentElement === column) { const toolbar = $('.embedded-toolbar', panel); const title = $('.embedded-title', toolbar); title.after(tabs); }
+  if (!left && tabs.parentElement === column) { const toolbar = $('.embedded-toolbar', panel); toolbar.prepend(tabs); }
   renderEmbeddedTabs();
   if (typeof scheduleNativeSync === 'function') scheduleNativeSync();
 }
+/* ---------------------------- 标签栏：自适应宽度 + 全部账号切换面板 ----------------------------
+ * 参照主流多开翻译器：标签按可用宽度平均收窄，不出现横向滚动条；放不下的账号收进“更多 N”，
+ * 当前账号始终可见。“全部账号”面板按应用分组列出所有账号，支持搜索、键盘选择、未读和在线状态。 */
+const CT_TAB_MIN_WIDTH = 156;
+const CT_TAB_ACTIVE_EXTRA = 34;
+const CT_TAB_GAP = 5;
+let ctFitFrame = 0;
+let ctSwitcherIndex = 0;
+function fitEmbeddedTabs() {
+  const tabs = $('#embeddedTabs'); const more = $('#embeddedMore'); if (!tabs || !more) return;
+  const nodes = [...tabs.querySelectorAll('.embedded-tab')];
+  nodes.forEach((node) => node.classList.remove('is-overflow'));
+  const total = sortedEmbeddedTabs().length;
+  const count = $('#embeddedAllCount'); if (count) count.textContent = String(total);
+  const unread = sortedEmbeddedTabs().reduce((sum, tab) => sum + (tab.unread || 0), 0);
+  $('#embeddedAll')?.classList.toggle('has-unread', unread > 0);
+  if (settings.accountPosition === 'left' || !nodes.length || !tabs.clientWidth) { more.hidden = true; return; }
+  const addWidth = ($('#embeddedAdd')?.offsetWidth || 28) + CT_TAB_GAP;
+  const slots = (width) => Math.max(1, Math.floor((width + CT_TAB_GAP) / (CT_TAB_MIN_WIDTH + CT_TAB_GAP)));
+  let capacity = slots(tabs.clientWidth - addWidth - CT_TAB_ACTIVE_EXTRA);
+  if (nodes.length <= capacity) { more.hidden = true; return; }
+  more.hidden = false;
+  capacity = slots(tabs.clientWidth - addWidth - (more.offsetWidth || 72) - CT_TAB_GAP - CT_TAB_ACTIVE_EXTRA);
+  const keep = nodes.slice(0, capacity);
+  const active = nodes.find((node) => node.classList.contains('is-active'));
+  if (active && !keep.includes(active)) keep[keep.length - 1] = active;
+  let hiddenUnread = 0; let hidden = 0;
+  nodes.forEach((node) => {
+    if (keep.includes(node)) return;
+    node.classList.add('is-overflow'); hidden += 1;
+    hiddenUnread += embeddedTabs.get(node.dataset.tabId)?.unread || 0;
+  });
+  more.querySelector('b').textContent = String(hidden);
+  more.classList.toggle('has-unread', hiddenUnread > 0);
+  more.title = hiddenUnread ? `还有 ${hidden} 个账号，${hiddenUnread} 条未读（Ctrl+K）` : `还有 ${hidden} 个账号（Ctrl+K）`;
+}
+function scheduleFitEmbeddedTabs() { cancelAnimationFrame(ctFitFrame); ctFitFrame = requestAnimationFrame(fitEmbeddedTabs); }
+function switcherState(tab) { return !tab.native && !embeddedViews.has(tab.id) ? 'sleeping' : (tab.networkState || 'connecting'); }
+function renderEmbeddedSwitcher() {
+  const list = $('#embeddedSwitcherList'); if (!list) return;
+  const query = ($('#embeddedSwitcherSearch')?.value || '').trim().toLowerCase();
+  const groups = new Map();
+  sortedEmbeddedTabs().forEach((tab) => {
+    const appId = tabAppId(tab); const appName = CT_APP_NAMES[appId] || tab.name;
+    const name = tab.customName || tab.name;
+    if (query && !`${name} ${appName} ${tab.name}`.toLowerCase().includes(query)) return;
+    const group = groups.get(appId) || { appId, appName, rows: [], unread: 0 };
+    group.rows.push(tab); group.unread += tab.unread || 0; groups.set(appId, group);
+  });
+  const rows = [];
+  list.innerHTML = groups.size ? [...groups.values()].map((group) => `
+    <div class="sw-group"><div class="sw-group-head"><s class="tab-app tab-app-${group.appId}">${ctEscape(group.appName.slice(0, 1))}</s><b>${ctEscape(group.appName)}</b><span>${group.rows.length} 个账号${group.unread ? ` · <em>${group.unread} 条未读</em>` : ''}</span></div>
+    ${group.rows.map((tab) => { const index = rows.push(tab.id) - 1; const state = switcherState(tab); return `<div class="sw-row ${tab.id === activeEmbeddedTab ? 'is-current' : ''} ${index === ctSwitcherIndex ? 'is-focus' : ''}" role="option" data-switch-tab="${tab.id}" data-index="${index}"><i class="sw-dot ${state}"></i><span class="sw-name">${ctEscape(tab.customName || tab.name)}</span>${tab.id === activeEmbeddedTab ? '<small class="sw-current">当前</small>' : ''}${tab.unread ? `<em class="tab-unread">${tab.unread > 99 ? '99+' : tab.unread}</em>` : ''}<small class="sw-state ${state}">${NETWORK_STATE_LABELS[state] || '未知'}</small><button type="button" class="sw-close" data-switch-close="${tab.id}" title="关闭此账号窗口">×</button></div>`; }).join('')}
+    </div>`).join('') : `<div class="sw-empty">${query ? '没有匹配的账号' : '还没有打开任何账号'}</div>`;
+  list.dataset.rows = JSON.stringify(rows);
+  const total = sortedEmbeddedTabs().length; const unread = sortedEmbeddedTabs().reduce((sum, tab) => sum + (tab.unread || 0), 0);
+  $('#embeddedSwitcherSummary').textContent = `共 ${total} 个账号${unread ? ` · ${unread} 条未读` : ''}`;
+  list.querySelector('.sw-row.is-focus')?.scrollIntoView({ block: 'nearest' });
+}
+function openEmbeddedSwitcher(anchor) {
+  const switcher = $('#embeddedSwitcher'); if (!switcher) return;
+  $('#embeddedPicker').hidden = true; $('#embeddedTabMenu').hidden = true;
+  const toolbar = $('.embedded-toolbar'); const target = anchor || $('#embeddedAll');
+  const box = toolbar.getBoundingClientRect(); const rect = target.getBoundingClientRect();
+  const width = Math.min(420, box.width - 16);
+  switcher.style.left = `${Math.max(8, Math.min(rect.left - box.left, box.width - width - 8))}px`;
+  switcher.style.width = `${width}px`;
+  const ids = sortedEmbeddedTabs().map((tab) => tab.id); ctSwitcherIndex = Math.max(0, ids.indexOf(activeEmbeddedTab));
+  $('#embeddedSwitcherSearch').value = '';
+  switcher.hidden = false;
+  ['#embeddedAll', '#embeddedMore'].forEach((sel) => $(sel)?.setAttribute('aria-expanded', 'true'));
+  renderEmbeddedSwitcher();
+  requestAnimationFrame(() => $('#embeddedSwitcherSearch').focus());
+}
+function closeEmbeddedSwitcher() {
+  const switcher = $('#embeddedSwitcher'); if (!switcher || switcher.hidden) return;
+  switcher.hidden = true;
+  ['#embeddedAll', '#embeddedMore'].forEach((sel) => $(sel)?.setAttribute('aria-expanded', 'false'));
+}
+function toggleEmbeddedSwitcher(anchor) { if ($('#embeddedSwitcher').hidden) openEmbeddedSwitcher(anchor); else closeEmbeddedSwitcher(); }
+function switcherRows() { try { return JSON.parse($('#embeddedSwitcherList').dataset.rows || '[]'); } catch { return []; } }
+function bindEmbeddedSwitcher() {
+  const switcher = $('#embeddedSwitcher'); if (!switcher) return;
+  $('#embeddedAll').addEventListener('click', (event) => { event.stopPropagation(); toggleEmbeddedSwitcher($('#embeddedAll')); });
+  $('#embeddedMore').addEventListener('click', (event) => { event.stopPropagation(); toggleEmbeddedSwitcher($('#embeddedMore')); });
+  $('#embeddedSwitcherSearch').addEventListener('input', () => { ctSwitcherIndex = 0; renderEmbeddedSwitcher(); });
+  switcher.addEventListener('click', (event) => {
+    event.stopPropagation();
+    const close = event.target.closest('[data-switch-close]');
+    if (close) { closeEmbeddedSwitcher(); activeEmbeddedTab = close.dataset.switchClose; closeEmbeddedApp(); return; }
+    const row = event.target.closest('[data-switch-tab]');
+    if (row) { closeEmbeddedSwitcher(); activateEmbeddedTab(row.dataset.switchTab); return; }
+    if (event.target.closest('#embeddedSwitcherAdd')) { closeEmbeddedSwitcher(); goTo('appcenter'); }
+  });
+  switcher.addEventListener('contextmenu', (event) => { const row = event.target.closest('[data-switch-tab]'); if (row && typeof showEmbeddedTabMenu === 'function') { event.preventDefault(); closeEmbeddedSwitcher(); showEmbeddedTabMenu(row.dataset.switchTab, event); } });
+  $('#embeddedSwitcherSearch').addEventListener('keydown', (event) => {
+    const rows = switcherRows();
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); if (!rows.length) return; ctSwitcherIndex = (ctSwitcherIndex + (event.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length; renderEmbeddedSwitcher(); }
+    else if (event.key === 'Enter') { event.preventDefault(); const id = rows[Math.min(ctSwitcherIndex, rows.length - 1)]; if (id) { closeEmbeddedSwitcher(); activateEmbeddedTab(id); } }
+    else if (event.key === 'Escape') { event.preventDefault(); closeEmbeddedSwitcher(); }
+  });
+  document.addEventListener('click', (event) => { if (!event.target.closest('#embeddedSwitcher')) closeEmbeddedSwitcher(); });
+  document.addEventListener('keydown', (event) => {
+    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'k' && !$('#embeddedAppPanel').hidden && sortedEmbeddedTabs().length) { event.preventDefault(); toggleEmbeddedSwitcher(); }
+    else if (event.key === 'Escape') closeEmbeddedSwitcher();
+  });
+  if (typeof ResizeObserver === 'function') new ResizeObserver(scheduleFitEmbeddedTabs).observe($('#embeddedTabs'));
+  window.addEventListener('resize', scheduleFitEmbeddedTabs);
+}
 function bindAccountLayout() {
+  bindEmbeddedSwitcher();
   $('#embeddedAppRail')?.addEventListener('click', (event) => {
     const button = event.target.closest('[data-rail-app]'); if (!button) return;
     const appId = button.dataset.railApp;
