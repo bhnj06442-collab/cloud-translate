@@ -356,11 +356,14 @@
         <button class="btn btn-secondary btn-sm" id="embeddedClose">关闭</button>
       </div>
     </div>
-    <div class="signal-linking-notice" id="signalLinkingNotice" hidden role="note">Signal 官方不提供可嵌入的 Web 扫码登录页。请使用应用中心的“安装并打开”，由官方 Signal Desktop 显示真实二维码，再用手机 Signal → 设置 → 已连接设备 → 连接新设备进行扫描。</div>
+    <div class="signal-linking-notice" id="signalLinkingNotice" hidden role="note">
+      <div><strong>Signal 官方配对中心</strong><p>Signal 官方没有 Web 登录客户端，真实二维码只能由官方 Signal Desktop 生成。请先安装并启动官方桌面端，再用手机 Signal → 设置 → 已连接设备 → 连接新设备扫描二维码。</p></div>
+      <div class="signal-linking-actions"><button class="btn btn-primary btn-sm" id="signalOpenDesktop" type="button">启动官方 Signal Desktop</button><button class="btn btn-ghost btn-sm" id="signalOfficialHelp" type="button">官方说明</button></div>
+    </div>
     <div class="embedded-network-banner" id="embeddedNetworkBanner" hidden role="status" aria-live="polite">
       <span class="network-status-dot" id="embeddedNetworkDot"></span>
       <span id="embeddedNetworkMessage">正在连接应用…</span>
-      <button class="btn btn-ghost btn-sm" id="embeddedNetworkRetry" type="button">立即重试</button>
+      <div class="embedded-network-actions"><button class="btn btn-ghost btn-sm" id="embeddedDesktopFallback" type="button" hidden>安装并打开官方桌面版</button><button class="btn btn-ghost btn-sm" id="embeddedNetworkRetry" type="button">立即重试</button></div>
     </div>
     <div class="embedded-workspace">
       <div class="embedded-webview-wrap">

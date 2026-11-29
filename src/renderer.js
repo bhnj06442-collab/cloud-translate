@@ -15,6 +15,7 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { provider: 'fast', separate: true, sendMessage: true, enterChinese: true, confirm: true, blockChinese: true, punctuation: false, autoTranslate: true, history: true, ownMessage: true, accountGroup: true, accountPosition: '顶部', sendLanguage: '英语', translationStyle: '简洁 · 回翻校对', receiveLanguage: '自动检测', readLanguage: '中文（简体）', translationFont: 'system', translationSize: '14', translationColor: '#eaf7ff', translationBold: false };
 
 const RELEASE_NOTES = {
+  '1.0.44': { summary: 'Signal 官方配对中心与 WhatsApp 二维码诊断、恢复和桌面版兜底已升级。', items: ['应用内新增 Signal 官方配对中心和官方帮助入口；真实二维码仍由官方 Signal Desktop 生成，不伪造网页登录。', 'WhatsApp 增加二维码候选节点诊断、页面状态摘要和更长的生成等待时间，并继续执行缓存修复与 WebView 重建。', 'WhatsApp WebView 无法恢复时，可从应用内通过 Microsoft Store 官方来源安装并启动 WhatsApp Desktop。'] },
   '1.0.43': { summary: '翻译设置内容全部可见，WhatsApp 二维码恢复升级为 WebView 重建。', items: ['翻译设置取消必须展开才能查看的高级选项，面板改为可滚动且内容不会被固定高度裁切。', '翻译行为明确展示发送消息翻译、接收消息翻译、回车翻译、发送前确认和禁止中文发送。', 'WhatsApp 第一次恢复清理缓存服务数据并忽略缓存重载；第二次恢复直接重建 WebView，成功后会重置恢复计数。'] },
   '1.0.42': { summary: '针对 WhatsApp 二维码假通过和 Signal 安装启动失败进行强制修复。', items: ['WhatsApp 现在只把可见且达到实际尺寸的二维码判定为成功，并在首次恢复时清理 Service Worker、Cache Storage 和 AppCache，同时保留登录 Cookie。', 'Signal 安装明确区分 winget 官方源和 Microsoft Store 官方源；如果 Signal 已安装，点击后直接启动，不再重复安装。', 'Microsoft Store 版 Signal 使用精确应用名称启动，减少系统中存在多个 Signal 类应用时启动错误。'] },
   '1.0.41': { summary: 'WhatsApp 二维码恢复、Signal 官方安装和翻译设置体验进一步优化。', items: ['WhatsApp 增加二维码轮询，首次恢复只清理 WebView 缓存，并使用忽略缓存重载，不删除登录数据。', 'Signal 首选 OpenWhisperSystems.Signal，失败后自动切换官方 Microsoft Store 产品 ID，并返回每个通道的退出码与诊断详情。', '正式构建脚本只生成 Windows 安装版，不再生成免安装 ZIP；Signal 安装后增加启动等待与重试。'] },
@@ -805,27 +806,39 @@ function clearWhatsAppRecovery(id) {
   if (poller) clearInterval(poller);
   whatsappQrPollTimers.delete(id);
 }
-async function whatsappQrReady(view) {
+async function whatsappQrStatus(view) {
   if (!view?.executeJavaScript) return false;
   try {
-    return Boolean(await view.executeJavaScript(`(() => Array.from(document.querySelectorAll('canvas, [data-testid*="qr"], [data-ref*="qr"], img[src^="data:image/"]')).some((node) => { const rect = node.getBoundingClientRect(); const style = getComputedStyle(node); return rect.width >= 120 && rect.height >= 120 && style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity || 1) > 0; }))()`, true));
-  } catch { return false; }
+    return await view.executeJavaScript(`(() => {
+      const visible = (node) => { const rect = node.getBoundingClientRect(); const style = getComputedStyle(node); const intrinsic = node.tagName === 'CANVAS' ? (node.width >= 120 && node.height >= 120) : true; return intrinsic && rect.width >= 120 && rect.height >= 120 && style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity || 1) > 0;
+      };
+      const nodes = Array.from(document.querySelectorAll('canvas, svg, img, [data-testid*="qr"], [data-ref*="qr"]')).filter(visible);
+      return { ready: nodes.some((node) => node.tagName === 'CANVAS' || node.tagName === 'SVG' || /^data:image\\//.test(node.getAttribute('src') || '') || /qr/i.test(node.getAttribute('data-testid') || node.getAttribute('data-ref') || '')), title: document.title || '', readyState: document.readyState, text: (document.body?.innerText || '').slice(0, 260), candidates: nodes.slice(0, 8).map((node) => ({ tag: node.tagName, width: Math.round(node.getBoundingClientRect().width), height: Math.round(node.getBoundingClientRect().height) })) };
+    })()`, true);
+  } catch { return { ready: false, title: '', readyState: '', text: '', candidates: [] }; }
+}
+async function whatsappQrReady(view) {
+  const status = await whatsappQrStatus(view);
+  return Boolean(status?.ready);
 }
 function scheduleWhatsAppQrRecovery(tab, view) {
   clearWhatsAppRecovery(tab.id);
   const attempts = Number(tab.whatsappRecoveryAttempts || 0);
-  if (attempts >= 2) return;
+  if (attempts >= 2) { setTabNetworkState(tab.id, 'error'); return; }
   const startedAt = Date.now();
   whatsappQrPollTimers.set(tab.id, setInterval(async () => {
     if (embeddedViews.get(tab.id) !== view) { clearWhatsAppRecovery(tab.id); return; }
     if (await whatsappQrReady(view)) { tab.whatsappRecoveryAttempts = 0; saveEmbeddedMeta(); clearWhatsAppRecovery(tab.id); return; }
-    if (Date.now() - startedAt >= 11000) { const poller = whatsappQrPollTimers.get(tab.id); if (poller) clearInterval(poller); whatsappQrPollTimers.delete(tab.id); }
+    if (Date.now() - startedAt >= 26000) { const poller = whatsappQrPollTimers.get(tab.id); if (poller) clearInterval(poller); whatsappQrPollTimers.delete(tab.id); }
   }, 1200));
   whatsappRecoveryTimers.set(tab.id, setTimeout(async () => {
     if (embeddedViews.get(tab.id) !== view || await whatsappQrReady(view)) return;
     tab.whatsappRecoveryAttempts = attempts + 1;
     setTabNetworkState(tab.id, 'retrying');
+    const status = await whatsappQrStatus(view);
     toast(`WhatsApp 二维码仍未出现，正在执行第 ${tab.whatsappRecoveryAttempts} 次连接恢复…`, 'warn');
+    tab.whatsappDiagnostics = { ...status, capturedAt: new Date().toISOString() };
+    saveEmbeddedMeta();
     if (attempts === 0 && api.repairWhatsAppWebView) {
       const partition = view.getAttribute('partition');
       await api.repairWhatsAppWebView(partition).catch?.(() => null);
@@ -838,10 +851,11 @@ function scheduleWhatsAppQrRecovery(tab, view) {
       freshView.hidden = false;
       setEmbeddedBackgroundPolicy(freshView, false);
       renderEmbeddedTabs();
+      if (activeEmbeddedTab === tab.id) updateEmbeddedNetworkBanner();
       return;
     }
     if (view.reloadIgnoringCache) view.reloadIgnoringCache(); else view.reload?.();
-  }, 12000));
+  }, 28000));
 }
 function updateEmbeddedNetworkBanner() {
   const banner = $('#embeddedNetworkBanner');
@@ -855,12 +869,14 @@ function updateEmbeddedNetworkBanner() {
     connecting: '正在连接应用…',
     retrying: `网络波动，${tab.customName || tab.name} 将自动重连（第 ${reconnectAttempts.get(tab.id) || 1}/5 次）`,
     offline: '当前网络已断开，网络恢复后将自动重连',
-    error: '应用连接失败，已暂停自动重试，可手动重连'
+    error: tab.whatsappDiagnostics?.text ? `应用连接失败：${tab.whatsappDiagnostics.text.slice(0, 90)}` : '应用连接失败，已暂停自动重试，可手动重连'
   };
   banner.dataset.state = effectiveState;
   $('#embeddedNetworkDot').className = `network-status-dot ${effectiveState}`;
   $('#embeddedNetworkMessage').textContent = messages[effectiveState] || messages.connecting;
   $('#embeddedNetworkRetry').hidden = effectiveState === 'online' || effectiveState === 'connecting';
+  const fallback = $('#embeddedDesktopFallback');
+  if (fallback) fallback.hidden = !(tab.name === 'WhatsApp' && ['error', 'retrying'].includes(effectiveState));
   banner.hidden = effectiveState === 'online';
 }
 function setTabNetworkState(id, state) {
@@ -1040,12 +1056,35 @@ async function installAndLaunchSignal(button) {
     await new Promise((resolve) => setTimeout(resolve, 1800));
     let launched = await api.launchNativeCommunication?.('signal');
     if (!launched?.ok) { await new Promise((resolve) => setTimeout(resolve, 2500)); launched = await api.launchNativeCommunication?.('signal'); }
-    if (launched?.ok) toast('官方 Signal Desktop 已启动，请在官方窗口扫描真实二维码', 'success');
+    if (launched?.ok) {
+      toast('官方 Signal Desktop 已启动，请在官方窗口扫描真实二维码', 'success');
+      if (!Array.from(embeddedTabs.values()).some((tab) => tab.name === 'Signal')) openEmbeddedApp('Signal', 'https://signal.org/download/');
+    }
     else toast(`Signal 已安装但启动失败：${launched?.error || '请从开始菜单启动 Signal Desktop'}`, 'warn');
   } catch (error) {
     toast(`Signal 安装或启动失败：${error?.message || '请稍后重试'}`, 'warn');
   } finally {
     button.disabled = false;
+  }
+}
+async function installAndLaunchWhatsAppDesktop(button) {
+  if (button) button.disabled = true;
+  try {
+    toast('正在连接 Microsoft Store 官方 WhatsApp Desktop…', 'success');
+    const installed = await api.installCommunication?.('whatsapp');
+    if (!installed?.ok) {
+      toast(`WhatsApp Desktop 安装失败：${installed?.error || '请检查 Windows 软件源'}`, 'warn');
+      if (installed?.officialPage) await api.openExternal?.(installed.officialPage).catch?.(() => null);
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1800));
+    const launched = await api.launchNativeCommunication?.('whatsapp');
+    if (launched?.ok) toast('官方 WhatsApp Desktop 已启动，请使用手机完成扫码配对', 'success');
+    else toast(`WhatsApp Desktop 已安装但启动失败：${launched?.error || '请从开始菜单启动'}`, 'warn');
+  } catch (error) {
+    toast(`WhatsApp Desktop 操作失败：${error?.message || '请稍后重试'}`, 'warn');
+  } finally {
+    if (button) button.disabled = false;
   }
 }
 async function askConfirmation(title, message, acceptText = '确认') {
@@ -1212,6 +1251,9 @@ function bindAppCenter() {
   $('#embeddedTranslateSettingsClose').addEventListener('click', () => { $('#embeddedAppPanel').classList.remove('translation-open'); $('#embeddedTranslateToggle').setAttribute('aria-expanded','false'); $('#embeddedTranslateToggle').textContent='翻译设置'; });
   $('#embeddedAdvancedSettings')?.addEventListener('click', () => toast('当前使用 AI 翻译通道', 'success'));
   $('#embeddedNetworkRetry').addEventListener('click', () => { if (activeEmbeddedTab) { if (!embeddedViews.has(activeEmbeddedTab)) activateEmbeddedTab(activeEmbeddedTab); reconnectEmbeddedTab(activeEmbeddedTab, true); } });
+  $('#embeddedDesktopFallback')?.addEventListener('click', (event) => installAndLaunchWhatsAppDesktop(event.currentTarget));
+  $('#signalOpenDesktop')?.addEventListener('click', (event) => installAndLaunchSignal(event.currentTarget));
+  $('#signalOfficialHelp')?.addEventListener('click', () => api.openExternal?.('https://support.signal.org/hc/en-us/articles/360007320551-Linked-Devices'));
 }
 
 window.addEventListener('offline', () => {

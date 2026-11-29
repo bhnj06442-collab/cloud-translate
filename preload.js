@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld('hello', {
   clearWebViewData: (partition) => ipcRenderer.invoke('webview:clear-data', partition),
   clearWebViewCache: (partition) => ipcRenderer.invoke('webview:clear-cache', partition),
   repairWhatsAppWebView: (partition) => ipcRenderer.invoke('webview:repair-whatsapp', partition),
+  getWhatsAppDiagnostics: (webContentsId) => ipcRenderer.invoke('webview:whatsapp-diagnostics', webContentsId),
   checkUpdate: () => ipcRenderer.invoke('app:check-update'),
   downloadUpdate: (payload) => ipcRenderer.invoke('app:download-update', payload),
   installUpdate: (payload) => ipcRenderer.invoke('app:install-update', payload),

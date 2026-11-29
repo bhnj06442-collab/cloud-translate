@@ -443,6 +443,22 @@ ipcMain.handle('webview:memory', async (event, webContentsIds = []) => {
   return { ok: true, samples };
 });
 
+ipcMain.handle('webview:whatsapp-diagnostics', async (_event, webContentsId) => {
+  const id = Number(webContentsId);
+  const contents = Number.isInteger(id) ? require('electron').webContents.fromId(id) : null;
+  if (!contents || contents.getType() !== 'webview') return { ok: false, error: 'WhatsApp WebView 不存在' };
+  try {
+    const page = await contents.executeJavaScript(`(() => {
+      const visible = (node) => { const rect = node.getBoundingClientRect(); const style = getComputedStyle(node); return rect.width >= 80 && rect.height >= 40 && style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity || 1) > 0; };
+      const candidates = Array.from(document.querySelectorAll('canvas, svg, img, [data-testid*="qr"], [data-ref*="qr"]')).filter(visible).slice(0, 20).map((node) => ({ tag: node.tagName, width: Math.round(node.getBoundingClientRect().width), height: Math.round(node.getBoundingClientRect().height), id: node.id || '', testid: node.getAttribute('data-testid') || '', ref: node.getAttribute('data-ref') || '' }));
+      return { title: document.title || '', readyState: document.readyState, text: (document.body?.innerText || '').slice(0, 600), candidates };
+    })()`, true);
+    return { ok: true, id, url: contents.getURL(), ...page };
+  } catch (error) {
+    return { ok: false, id, url: contents.getURL(), error: error.message };
+  }
+});
+
 ipcMain.handle('app:launch-communication', async (_event, appId) => {
   const urls = {
     whatsapp: 'https://web.whatsapp.com/',
@@ -534,9 +550,33 @@ function launchSignalDesktop() {
   });
 }
 
+function launchWhatsAppDesktop() {
+  if (process.platform !== 'win32') return Promise.resolve({ ok: false, error: '官方 WhatsApp Desktop 启动目前仅支持 Windows' });
+  const candidates = [
+    path.join(process.env.LOCALAPPDATA || '', 'WhatsApp', 'WhatsApp.exe'),
+    path.join(process.env.LOCALAPPDATA || '', 'Programs', 'WhatsApp', 'WhatsApp.exe'),
+    path.join(process.env.ProgramFiles || '', 'WindowsApps', 'WhatsApp', 'WhatsApp.exe')
+  ].filter(Boolean);
+  const executable = candidates.find((candidate) => fs.existsSync(candidate));
+  if (executable) {
+    return new Promise((resolve) => {
+      const child = spawn(executable, [], { detached: true, stdio: 'ignore', windowsHide: false });
+      child.once('error', (error) => resolve({ ok: false, error: `WhatsApp Desktop 启动失败：${error.message}` }));
+      child.once('spawn', () => { child.unref(); resolve({ ok: true, native: true, via: 'WhatsApp.exe' }); });
+    });
+  }
+  return new Promise((resolve) => {
+    const command = '$app = Get-StartApps | Where-Object { $_.Name -eq "WhatsApp" -or $_.Name -eq "WhatsApp Beta" } | Select-Object -First 1; if (-not $app) { exit 1 }; Start-Process explorer.exe ("shell:AppsFolder\\" + $app.AppID)';
+    const launcher = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command], { detached: true, stdio: 'ignore', windowsHide: true });
+    launcher.once('error', (error) => resolve({ ok: false, error: `无法启动 WhatsApp Desktop：${error.message}` }));
+    launcher.once('close', (code) => resolve(code === 0 ? { ok: true, native: true, via: 'StartApps' } : { ok: false, error: '找不到已安装的官方 WhatsApp Desktop，请先安装。', officialPage: 'https://apps.microsoft.com/detail/9nksqgp7f2nh' }));
+  });
+}
+
 ipcMain.handle('app:launch-native-communication', async (_event, appId) => {
-  if (appId !== 'signal') return { ok: false, appId, error: '仅支持启动官方 Signal Desktop' };
-  return { appId, ...(await launchSignalDesktop()) };
+  if (appId === 'signal') return { appId, ...(await launchSignalDesktop()) };
+  if (appId === 'whatsapp') return { appId, ...(await launchWhatsAppDesktop()) };
+  return { ok: false, appId, error: '仅支持启动官方 Signal Desktop 或 WhatsApp Desktop' };
 });
 
 const UPDATE_HOSTS = new Set(['github.com', 'api.github.com']);
