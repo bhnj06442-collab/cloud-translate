@@ -14,6 +14,14 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.30': {
+    summary: '通讯应用界面改为应用本体全屏显示，翻译工具改为按需弹出。',
+    items: [
+      'WhatsApp、Telegram、Signal 默认占满云端翻译工作区，不再固定显示右侧翻译面板。',
+      '删除 SOURCE CHANNEL、BROWSER WORKSPACE 等混合工作台视觉干扰，保留顶部应用标签栏和加号。',
+      '点击顶部“翻译”按钮后才打开翻译抽屉，再次点击即可关闭，不影响通讯页面操作。'
+    ]
+  },
   '1.0.29': {
     summary: '翻译工作区、真实 Provider 接入、历史管理和 WebView 连续崩溃保护已上线。',
     items: [
@@ -791,7 +799,7 @@ function openEmbeddedApp(name, url) {
   saveEmbeddedMeta(); activateEmbeddedTab(id);
 }
 function closeEmbeddedApp() {
-  const panel = $('#embeddedAppPanel'); const closingId = activeEmbeddedTab; const keys = sortedEmbeddedTabs().map((tab) => tab.id); const closingIndex = keys.indexOf(closingId);
+  const panel = $('#embeddedAppPanel'); panel.classList.remove('translation-open'); $('#embeddedTranslateToggle').setAttribute('aria-expanded', 'false'); $('#embeddedTranslateToggle').textContent = '翻译'; const closingId = activeEmbeddedTab; const keys = sortedEmbeddedTabs().map((tab) => tab.id); const closingIndex = keys.indexOf(closingId);
   if (closingId) { clearReconnect(closingId); embeddedTabs.delete(closingId); embeddedViews.get(closingId)?.remove(); embeddedViews.delete(closingId); }
   const remaining = sortedEmbeddedTabs(); remaining.forEach((tab, index) => { tab.order = index; }); saveEmbeddedMeta();
   const next = remaining[Math.min(Math.max(closingIndex, 0), remaining.length - 1)];
@@ -859,6 +867,13 @@ function bindAppCenter() {
   });
   $('#embeddedBack').addEventListener('click', () => getActiveEmbeddedView()?.goBack?.());
   $('#embeddedReload').addEventListener('click', () => { if (activeEmbeddedTab && !embeddedViews.has(activeEmbeddedTab)) { activateEmbeddedTab(activeEmbeddedTab); reconnectEmbeddedTab(activeEmbeddedTab, true); } else getActiveEmbeddedView()?.reload?.(); });
+  $('#embeddedTranslateToggle').addEventListener('click', () => {
+    const panel = $('#embeddedAppPanel');
+    const open = !panel.classList.contains('translation-open');
+    panel.classList.toggle('translation-open', open);
+    $('#embeddedTranslateToggle').setAttribute('aria-expanded', String(open));
+    $('#embeddedTranslateToggle').textContent = open ? '关闭翻译' : '翻译';
+  });
   $('#embeddedClose').addEventListener('click', closeEmbeddedApp);
   $('#embeddedAdd').addEventListener('click', (event) => { event.stopPropagation(); showEmbeddedPicker(); });
   $('#embeddedPicker').addEventListener('click', async (event) => {

@@ -1479,3 +1479,11 @@ input[type="range"]::-webkit-slider-thumb {
 .setting-column { align-items:flex-start; }
 .provider-form { display:grid; grid-template-columns:150px 1.4fr 1fr 1.1fr auto; gap:8px; width:100%; margin-top:10px; }
 @media (max-width: 840px) { .translation-grid { grid-template-columns:1fr; } .provider-form { grid-template-columns:1fr 1fr; } .translation-provider-status { margin-left:0; } }
+
+/* ---------------------------- 通讯应用全屏与按需翻译抽屉 ---------------------------- */
+.embedded-workspace { position: relative; display: block; }
+.embedded-webview-wrap { width: 100%; height: 100%; }
+.embedded-app-panel:not(.translation-open) .embedded-translate-panel { display: none; }
+.embedded-app-panel.translation-open .embedded-translate-panel { display: flex; position: absolute; top: 0; right: 0; bottom: 0; z-index: 5; width: min(370px, 88vw); padding: 14px; overflow-y: auto; border-left: 1px solid var(--accent-line); background: color-mix(in srgb, var(--panel-solid) 94%, transparent); box-shadow: -18px 0 42px rgba(0,0,0,.3); }
+.embedded-app-panel.translation-open .embedded-translate-panel::before { content: "按需翻译"; display: block; color: var(--accent); font: 11px var(--mono); letter-spacing: 1px; margin-bottom: 2px; }
+@media (max-width: 760px) { .embedded-app-panel.translation-open .embedded-translate-panel { width: min(360px, 92vw); } }
