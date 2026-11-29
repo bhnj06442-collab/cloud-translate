@@ -14,6 +14,14 @@ const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
 
 const RELEASE_NOTES = {
+  '1.0.32': {
+    summary: '云端翻译应用图标焕新为科技蓝云朵，并同步更新 Windows 安装资源。',
+    items: [
+      '主窗口、系统托盘、安装包和 Windows 可执行文件统一使用全新的云朵图标。',
+      '云朵图标保留科技蓝渐变、网格和翻译连接线元素，提升小尺寸下的辨识度。',
+      '延续 1.0.31 的通讯应用多开、导航可用和顶部翻译工具布局优化。'
+    ]
+  },
   '1.0.31': {
     summary: '通讯应用工作区改为可并行多开，侧边栏可用，翻译工具改为顶部按需显示。',
     items: [

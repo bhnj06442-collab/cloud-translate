@@ -50,9 +50,8 @@ def font(size, bold=True):
 
 
 def make_icon(size=S):
-    # 深色底板
+    # 深色底板与柔和的蓝色光晕
     bg = Image.new("RGBA", (size, size), INK + (255,))
-    # 中心冷光
     glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     ImageDraw.Draw(glow).ellipse(
         [size * 0.06, size * 0.06, size * 0.94, size * 0.94], fill=(0, 90, 160, 120)
@@ -60,7 +59,7 @@ def make_icon(size=S):
     glow = glow.filter(ImageFilter.GaussianBlur(size * 0.12))
     bg = Image.alpha_composite(bg, glow)
 
-    # 网格
+    # 科技网格背景
     grid = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     gd = ImageDraw.Draw(grid)
     step = size // 12
@@ -70,36 +69,36 @@ def make_icon(size=S):
         gd.line([(0, i * step), (size, i * step)], fill=(0, 200, 255, a), width=max(1, size // 512))
     bg = Image.alpha_composite(bg, grid)
 
-    # 渐变球体
-    cx = cy = size // 2
-    r = int(size * 0.315)
-    ball = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    bd = ImageDraw.Draw(ball)
-    bd.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(255, 255, 255, 255))
+    # 云朵轮廓：底部圆角主体配合三个柔和的顶部云瓣
+    cloud_mask = Image.new("L", (size, size), 0)
+    cm = ImageDraw.Draw(cloud_mask)
+    x0, y0, x1, y1 = [int(v * size) for v in (0.16, 0.37, 0.84, 0.76)]
+    cm.rounded_rectangle([x0, y0, x1, y1], radius=int(size * 0.12), fill=255)
+    cm.ellipse([int(size * 0.20), int(size * 0.25), int(size * 0.52), int(size * 0.67)], fill=255)
+    cm.ellipse([int(size * 0.38), int(size * 0.13), int(size * 0.72), int(size * 0.68)], fill=255)
+    cm.ellipse([int(size * 0.58), int(size * 0.30), int(size * 0.88), int(size * 0.70)], fill=255)
+
+    # 云朵渐变填充
     grad = diag_gradient(size, CYAN, BLUE).convert("RGBA")
-    ball = Image.composite(grad, Image.new("RGBA", (size, size), (0, 0, 0, 0)), ball.split()[3])
+    cloud = Image.composite(grad, Image.new("RGBA", (size, size), (0, 0, 0, 0)), cloud_mask)
 
-    # 球体上的经线/纬线（挖空为深色）
-    lines = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    ld = ImageDraw.Draw(lines)
-    w = max(2, int(size * 0.016))
-    ink = INK + (210,)
-    ld.line([(cx - r, cy), (cx + r, cy)], fill=ink, width=w)                      # 赤道
-    ld.ellipse([cx - r, cy - int(r * 0.42), cx + r, cy + int(r * 0.42)], outline=ink, width=w)  # 中纬线
-    for k in (0.34, 0.68):
-        half = int(r * k)
-        ld.ellipse([cx - half, cy - r, cx + half, cy + r], outline=ink, width=w)  # 经线
-    ball = Image.alpha_composite(ball, lines)
-
-    # 球体外发光
-    halo = ball.filter(ImageFilter.GaussianBlur(size * 0.045))
+    # 云朵外发光
+    halo = cloud.filter(ImageFilter.GaussianBlur(size * 0.045))
     halo = Image.composite(
         Image.new("RGBA", (size, size), (0, 210, 255, 255)),
         Image.new("RGBA", (size, size), (0, 0, 0, 0)),
         halo.split()[3].point(lambda a: int(a * 0.55)),
     )
     bg = Image.alpha_composite(bg, halo)
-    bg = Image.alpha_composite(bg, ball)
+    bg = Image.alpha_composite(bg, cloud)
+
+    # 简洁的翻译/连接线条
+    detail = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    dd = ImageDraw.Draw(detail)
+    w = max(3, int(size * 0.014))
+    dd.line([(int(size * 0.31), int(size * 0.58)), (int(size * 0.69), int(size * 0.58))], fill=INK + (185,), width=w)
+    dd.line([(int(size * 0.42), int(size * 0.67)), (int(size * 0.58), int(size * 0.67))], fill=(255, 255, 255, 185), width=w)
+    bg = Image.alpha_composite(bg, detail)
 
     # 四角 HUD 标记
     hud = Image.new("RGBA", (size, size), (0, 0, 0, 0))
