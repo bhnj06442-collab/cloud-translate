@@ -7,6 +7,21 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+  <section class="auth-gate" id="authGate" hidden aria-label="云端翻译账户登录">
+    <div class="auth-glow auth-glow-a" aria-hidden="true"></div><div class="auth-glow auth-glow-b" aria-hidden="true"></div>
+    <div class="auth-card">
+      <div class="auth-brand"><div class="auth-logo"><img src="../assets/icon.png" alt="云端翻译 Logo" /></div><div><strong>云端翻译</strong><span>CLOUD TRANSLATE</span></div></div>
+      <div class="auth-copy"><span class="mono-label">SECURE ACCESS</span><h1 id="authTitle">登录云端翻译</h1><p id="authSubtitle">登录后继续使用你的翻译工作区和应用中心。</p></div>
+      <div class="auth-tabs"><button class="auth-tab is-active" id="authLoginTab" type="button">登录</button><button class="auth-tab" id="authRegisterTab" type="button">注册</button></div>
+      <form class="auth-form" id="authForm">
+        <label><span>用户名</span><input id="authUsername" name="username" type="text" maxlength="32" autocomplete="username" placeholder="可使用中文用户名" required /></label>
+        <label><span>密码</span><input id="authPassword" name="password" type="password" minlength="8" autocomplete="current-password" placeholder="至少 8 个字符" required /></label>
+        <p class="auth-hint" id="authHint">账户信息仅保存在本机安全数据目录中，更新应用不会清除登录状态。</p>
+        <p class="auth-error" id="authError" role="alert" hidden></p>
+        <button class="btn btn-primary auth-submit" id="authSubmit" type="submit">登录</button>
+      </form>
+    </div>
+  </section>
   <div class="app">
     <div class="fx-grid" aria-hidden="true"></div>
     <div class="fx-scan" aria-hidden="true"></div>
@@ -59,15 +74,16 @@
           <span class="pulse-dot"></span>
           <span class="mono-label">引擎在线</span>
           <span class="tag tag-success release-channel">正式版</span>
-          <span class="status-ver" id="sideVersion">v1.0.37</span>
+          <span class="status-ver" id="sideVersion">v1.0.39</span>
         </div>
 
         <div class="user-chip">
           <div class="avatar">CT</div>
           <div class="user-meta">
-            <strong>本地用户</strong>
-            <span>已连接</span>
+            <strong id="currentUsername">本地用户</strong>
+            <span>已登录 · 本机账户</span>
           </div>
+          <button class="user-logout" id="btnLogout" type="button" title="退出登录">↪</button>
         </div>
       </div>
     </aside>
@@ -131,7 +147,7 @@
             </div>
             <div class="card stat">
               <span class="stat-label">版本</span>
-              <strong class="stat-value" id="statVersion">v1.0.37</strong>
+              <strong class="stat-value" id="statVersion">v1.0.39</strong>
               <span class="stat-hint">Electron 桌面运行时</span>
             </div>
           </div>
@@ -288,7 +304,7 @@
           <div class="card pad about-card">
             <div class="about-logo"><img src="../assets/icon.png" alt="云端翻译" /></div>
             <div class="about-text">
-              <h2>云端翻译 <span class="tag" id="aboutVersionTag">v1.0.37</span></h2>
+              <h2>云端翻译 <span class="tag" id="aboutVersionTag">v1.0.39</span></h2>
               <p>云端翻译是一款干净、安全、注重隐私的桌面翻译工具。应用采用本地安全隔离设计，界面简洁，更新来源可验证，让日常翻译更安心。</p>
               <div class="row wrap gap-sm">
                 <button class="btn btn-secondary" id="btnCheckUpdate">检查更新</button>
@@ -358,10 +374,9 @@
           <button class="btn btn-ghost btn-sm" id="embeddedTranslateSettingsClose" type="button">×</button>
         </div>
         <div class="ai-translation-bar">
-          <strong>统一使用 AI 翻译</strong><span class="ai-model-separator">·</span>
-          <select id="embeddedProvider" aria-label="AI 翻译方案"><option value="fast">稳定高速 AI 翻译</option></select>
+          <strong>翻译通道</strong>
+          <select id="embeddedProvider" aria-label="翻译通道"><option value="fast">AI 翻译</option></select>
           <span class="ai-shared-label">所有窗口共用</span>
-          <button class="btn btn-ghost btn-sm" id="embeddedAdvancedSettings" type="button">打开 AI 翻译设置</button>
         </div>
         <div class="compact-settings-grid">
           <section class="compact-settings-card">
@@ -391,7 +406,7 @@
           <div class="compact-typography-head"><h3>译文显示</h3><small>自定义译文阅读样式</small></div>
           <div class="compact-typography-fields">
             <label>字体<select id="embeddedTranslationFont"><option value="system">系统无衬线</option><option value="inter">Inter</option><option value="segoe">Segoe UI</option><option value="microsoft-yahei">微软雅黑</option><option value="serif">思源宋体 / 衬线</option><option value="mono">等宽字体</option></select></label>
-            <label>字号<select id="embeddedTranslationSize"><option value="small">小</option><option value="medium">标准</option><option value="large">大</option><option value="xlarge">特大</option></select></label>
+            <label>字号<select id="embeddedTranslationSize"><option value="12">12 px</option><option value="14" selected>14 px</option><option value="16">16 px</option><option value="18">18 px</option><option value="20">20 px</option><option value="24">24 px</option></select></label>
             <label class="color-field">颜色<input id="embeddedTranslationColor" type="color" value="#eaf7ff" aria-label="译文颜色" /></label>
             <label class="inline-switch-label"><button class="switch" id="embeddedTranslationBoldSwitch" role="switch" aria-checked="false"><span></span></button><span>加粗</span></label>
           </div>
@@ -408,7 +423,7 @@
       <div class="update-copy">
         <span class="mono-label">SYSTEM UPDATE</span>
         <h2 id="updateTitle">发现云端翻译新版本</h2>
-        <p>当前版本 <strong id="updateCurrentVersion">v1.0.4</strong> 已准备好更新到 <strong id="updateNextVersion">v1.0.37</strong>。</p>
+        <p>当前版本 <strong id="updateCurrentVersion">v1.0.4</strong> 已准备好更新到 <strong id="updateNextVersion">v1.0.39</strong>。</p>
         <p class="update-note" id="updateStatus">点击“立即更新”后将在云端翻译内下载新版安装包，并进入安装流程。</p>
         <div class="update-progress" id="updateProgress" hidden>
           <div class="update-progress-head"><span>正在下载更新包</span><strong id="updateProgressText">0%</strong></div>

@@ -12,9 +12,11 @@ const STORE_KEY = 'cloudtranslate.settings.v1';
 const UPDATE_STORE_KEY = 'cloudtranslate.update.version';
 const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
-const DEFAULT_EMBEDDED_TRANSLATION = { provider: 'fast', separate: true, sendMessage: true, enterChinese: true, confirm: true, blockChinese: true, punctuation: false, autoTranslate: true, history: true, ownMessage: true, accountGroup: true, accountPosition: '顶部', sendLanguage: '英语', translationStyle: '简洁 · 回翻校对', receiveLanguage: '自动检测', readLanguage: '中文（简体）', translationFont: 'system', translationSize: 'medium', translationColor: '#eaf7ff', translationBold: false };
+const DEFAULT_EMBEDDED_TRANSLATION = { provider: 'fast', separate: true, sendMessage: true, enterChinese: true, confirm: true, blockChinese: true, punctuation: false, autoTranslate: true, history: true, ownMessage: true, accountGroup: true, accountPosition: '顶部', sendLanguage: '英语', translationStyle: '简洁 · 回翻校对', receiveLanguage: '自动检测', readLanguage: '中文（简体）', translationFont: 'system', translationSize: '14', translationColor: '#eaf7ff', translationBold: false };
 
 const RELEASE_NOTES = {
+  '1.0.39': { summary: '加入本机账户登录注册，更新保留登录状态。', items: ['首次使用需注册用户名和密码，用户名支持中文；未登录无法进入翻译器。', '账户密码使用主进程 scrypt 哈希保存到本机安全数据目录，不写入网页存储。', '登录状态在应用更新后保留，只有主动退出登录或卸载并清除应用数据后才需要重新登录。'] },
+  '1.0.38': { summary: '修复 WhatsApp 二维码恢复、Signal 安装流程，并重新整理翻译设置。', items: ['WhatsApp 使用与 Electron Chromium 匹配的兼容 User-Agent，并增加二维码检测和分阶段连接恢复。', 'Signal 改用官方 winget 包 OpenWhisperSystems.Signal 安装，不再错误指定 Microsoft Store 源。', '翻译设置改为翻译通道，并将字号改为 12、14、16、18、20、24 px 数字选择。'] },
   '1.0.37': { summary: '翻译设置新增译文显示样式自定义，并仅提供 Windows 安装版。', items: ['可自由选择译文字体、字号、文字颜色和加粗效果。', '样式设置按应用窗口保存，并即时预览和生效。', '本版本仅发布 Windows 安装版，移除免安装版。'] },
   '1.0.36': { summary: '新增系统语言切换，支持简体中文和 English。', items: ['设置 → 通用新增系统语言选项，支持简体中文与 English。', '切换语言后，导航、首页、应用中心、设置、安全监控和关于页面会立即更新，并自动保存语言偏好。', '保留 WhatsApp 二维码恢复和 Signal 官方桌面端配对流程。'] },
   '1.0.35': { summary: 'WhatsApp 二维码加载恢复和 Signal 官方桌面端配对流程已优化。', items: ['WhatsApp WebView 改用更兼容的 Chrome 浏览器特征，并增加首屏长时间加载检测、一次性恢复重载和明确的失败提示。', 'Signal 不再打开无法登录的伪 Web 页面；点击后通过 Windows 官方 Microsoft Store 包安装并启动 Signal Desktop，由官方桌面端显示真实配对二维码。', '翻译设置继续保持一屏简洁布局，统一使用稳定高速 AI 翻译方案，所有开关均可自由切换。'] },
@@ -306,6 +308,43 @@ function saveSettings() {
   } catch {
     /* 忽略存储异常 */
   }
+}
+
+let authMode = 'login';
+function setAuthMode(mode) {
+  authMode = mode === 'register' ? 'register' : 'login';
+  const register = authMode === 'register';
+  $('#authLoginTab')?.classList.toggle('is-active', !register); $('#authRegisterTab')?.classList.toggle('is-active', register);
+  $('#authTitle').textContent = register ? '创建本机账户' : '登录云端翻译';
+  $('#authSubtitle').textContent = register ? '注册后即可进入你的翻译工作区。' : '登录后继续使用你的翻译工作区和应用中心。';
+  $('#authSubmit').textContent = register ? '注册并进入' : '登录';
+  $('#authPassword').setAttribute('autocomplete', register ? 'new-password' : 'current-password');
+  $('#authHint').textContent = register ? '账户信息仅保存在本机安全数据目录中。密码不会保存到网页存储，也不会上传。' : '登录状态保存在本机安全数据目录中，更新应用不会清除登录状态。';
+  $('#authError').hidden = true;
+}
+function setAuthGate(authenticated, username = '') {
+  const gate = $('#authGate'); if (!gate) return;
+  gate.hidden = Boolean(authenticated);
+  if (authenticated) { $('#currentUsername').textContent = username || '本地用户'; $('#authPassword').value = ''; }
+}
+async function initializeAuth() {
+  const state = await api.authStatus?.().catch?.(() => null);
+  if (state?.authenticated) { setAuthGate(true, state.username); return; }
+  setAuthMode(state?.hasAccount ? 'login' : 'register'); setAuthGate(false);
+}
+function bindAuthEvents() {
+  $('#authLoginTab')?.addEventListener('click', () => setAuthMode('login'));
+  $('#authRegisterTab')?.addEventListener('click', () => setAuthMode('register'));
+  $('#authForm')?.addEventListener('submit', async (event) => {
+    event.preventDefault(); const submit = $('#authSubmit'); const error = $('#authError');
+    const username = $('#authUsername').value.trim(); const password = $('#authPassword').value;
+    submit.disabled = true; submit.textContent = authMode === 'register' ? '注册中…' : '登录中…'; error.hidden = true;
+    const result = authMode === 'register' ? await api.authRegister?.({ username, password }).catch?.(() => null) : await api.authLogin?.({ username, password }).catch?.(() => null);
+    submit.disabled = false; submit.textContent = authMode === 'register' ? '注册并进入' : '登录';
+    if (!result?.ok) { error.textContent = result?.error || '账户操作失败，请稍后重试。'; error.hidden = false; return; }
+    setAuthGate(true, result.username); toast(authMode === 'register' ? '本机账户已创建' : '登录成功', 'success');
+  });
+  $('#btnLogout')?.addEventListener('click', async () => { await api.authLogout?.().catch?.(() => null); $('#authUsername').value = ''; $('#authPassword').value = ''; setAuthMode('login'); setAuthGate(false); toast('已退出登录', 'success'); });
 }
 
 function applyLanguage() {
@@ -758,6 +797,24 @@ function clearWhatsAppRecovery(id) {
   if (timer) clearTimeout(timer);
   whatsappRecoveryTimers.delete(id);
 }
+async function whatsappQrReady(view) {
+  if (!view?.executeJavaScript) return false;
+  try {
+    return Boolean(await view.executeJavaScript(`Boolean(document.querySelector('canvas, [data-testid*="qr"], [data-ref*="qr"], img[src^="data:image/"]'))`, true));
+  } catch { return false; }
+}
+function scheduleWhatsAppQrRecovery(tab, view) {
+  clearWhatsAppRecovery(tab.id);
+  const attempts = Number(tab.whatsappRecoveryAttempts || 0);
+  if (attempts >= 2) return;
+  whatsappRecoveryTimers.set(tab.id, setTimeout(async () => {
+    if (embeddedViews.get(tab.id) !== view || await whatsappQrReady(view)) return;
+    tab.whatsappRecoveryAttempts = attempts + 1;
+    setTabNetworkState(tab.id, 'retrying');
+    toast(`WhatsApp 二维码仍未出现，正在执行第 ${tab.whatsappRecoveryAttempts} 次连接恢复…`, 'warn');
+    view.reload?.();
+  }, 12000));
+}
 function updateEmbeddedNetworkBanner() {
   const banner = $('#embeddedNetworkBanner');
   const tab = activeEmbeddedTab ? embeddedTabs.get(activeEmbeddedTab) : null;
@@ -822,17 +879,8 @@ function bindEmbeddedNetworkEvents(tab, view) {
   view.addEventListener('did-start-loading', () => setTabNetworkState(tab.id, 'connecting'));
   view.addEventListener('did-finish-load', () => {
     if (tab.name !== 'WhatsApp') return;
-    clearWhatsAppRecovery(tab.id);
     toast('WhatsApp 页面已加载，正在生成官方二维码…', 'success');
-    if (!tab.whatsappRecoveryUsed) {
-      whatsappRecoveryTimers.set(tab.id, setTimeout(() => {
-        if (embeddedViews.get(tab.id) !== view || tab.whatsappRecoveryUsed) return;
-        tab.whatsappRecoveryUsed = true;
-        setTabNetworkState(tab.id, 'retrying');
-        toast('WhatsApp 二维码加载时间过长，正在自动刷新连接…', 'warn');
-        view.reload?.();
-      }, 15000));
-    }
+    scheduleWhatsAppQrRecovery(tab, view);
   });
   view.addEventListener('did-stop-loading', () => {
     clearReconnect(tab.id);
@@ -893,7 +941,7 @@ function createEmbeddedView(tab) {
   view.id = `embeddedView-${tab.id}`;
   // 每个标签使用独立持久化分区，避免 WhatsApp/Telegram 将多开实例识别为同一窗口。
   view.setAttribute('partition', `persist:cloudtranslate-tab-${tab.id}`);
-  view.setAttribute('useragent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36');
+  view.setAttribute('useragent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36');
   view.setAttribute('httpreferrer', tab.url);
   view.setAttribute('allowpopups', '');
   view.setAttribute('src', tab.url);
@@ -980,15 +1028,16 @@ function embeddedTranslationSettings(tab) { return { ...DEFAULT_EMBEDDED_TRANSLA
 function applyEmbeddedTypography(tab) {
   const config = embeddedTranslationSettings(tab); const panel = $('#embeddedAppPanel'); if (!panel) return;
   const fonts = { system: 'system-ui, sans-serif', inter: 'Inter, system-ui, sans-serif', segoe: '"Segoe UI", system-ui, sans-serif', 'microsoft-yahei': '"Microsoft YaHei", sans-serif', serif: '"Noto Serif CJK SC", "Songti SC", serif', mono: 'ui-monospace, SFMono-Regular, Consolas, monospace' };
-  const sizes = { small: '12px', medium: '14px', large: '16px', xlarge: '18px' };
+  const sizes = { '12': '12px', '14': '14px', '16': '16px', '18': '18px', '20': '20px', '24': '24px' };
+  const normalizedSize = sizes[config.translationSize] ? config.translationSize : '14';
   panel.style.setProperty('--translation-font-family', fonts[config.translationFont] || fonts.system);
-  panel.style.setProperty('--translation-font-size', sizes[config.translationSize] || sizes.medium);
+  panel.style.setProperty('--translation-font-size', sizes[normalizedSize]);
   panel.style.setProperty('--translation-font-color', /^#[0-9a-f]{6}$/i.test(config.translationColor) ? config.translationColor : '#eaf7ff');
   panel.style.setProperty('--translation-font-weight', config.translationBold ? '700' : '400');
   const preview = $('#embeddedTypographyPreview');
-  if (preview) { preview.style.fontFamily = fonts[config.translationFont] || fonts.system; preview.style.fontSize = sizes[config.translationSize] || sizes.medium; preview.style.color = config.translationColor || '#eaf7ff'; preview.style.fontWeight = config.translationBold ? '700' : '400'; }
+  if (preview) { preview.style.fontFamily = fonts[config.translationFont] || fonts.system; preview.style.fontSize = sizes[normalizedSize]; preview.style.color = config.translationColor || '#eaf7ff'; preview.style.fontWeight = config.translationBold ? '700' : '400'; }
   const font = $('#embeddedTranslationFont'); const size = $('#embeddedTranslationSize'); const color = $('#embeddedTranslationColor'); const bold = $('#embeddedTranslationBoldSwitch');
-  if (font) font.value = config.translationFont; if (size) size.value = config.translationSize; if (color) color.value = config.translationColor; if (bold) { bold.classList.toggle('is-on', Boolean(config.translationBold)); bold.setAttribute('aria-checked', String(Boolean(config.translationBold))); }
+  if (font) font.value = config.translationFont; if (size) size.value = normalizedSize; if (color) color.value = config.translationColor; if (bold) { bold.classList.toggle('is-on', Boolean(config.translationBold)); bold.setAttribute('aria-checked', String(Boolean(config.translationBold))); }
 }
 function renderEmbeddedTranslationSettings() {
   const tab = activeEmbeddedTab ? embeddedTabs.get(activeEmbeddedTab) : null; if (!tab) return;
@@ -1129,7 +1178,7 @@ function bindAppCenter() {
   [['embeddedTranslationFont','translationFont'],['embeddedTranslationSize','translationSize'],['embeddedTranslationColor','translationColor']].forEach(([id,key]) => { const el=$(`#${id}`); if (el) el.addEventListener('change', (e) => { updateEmbeddedTranslation(key,e.target.value); applyEmbeddedTypography(activeEmbeddedTab ? embeddedTabs.get(activeEmbeddedTab) : null); }); });
   $('#embeddedTranslationBoldSwitch')?.addEventListener('click', (event) => { const on = !event.currentTarget.classList.contains('is-on'); event.currentTarget.classList.toggle('is-on', on); event.currentTarget.setAttribute('aria-checked', String(on)); updateEmbeddedTranslation('translationBold', on); applyEmbeddedTypography(activeEmbeddedTab ? embeddedTabs.get(activeEmbeddedTab) : null); });
   $('#embeddedTranslateSettingsClose').addEventListener('click', () => { $('#embeddedAppPanel').classList.remove('translation-open'); $('#embeddedTranslateToggle').setAttribute('aria-expanded','false'); $('#embeddedTranslateToggle').textContent='翻译设置'; });
-  $('#embeddedAdvancedSettings').addEventListener('click', () => toast('当前已使用稳定高速 AI 翻译方案，无需额外选择通道', 'success'));
+  $('#embeddedAdvancedSettings')?.addEventListener('click', () => toast('当前使用 AI 翻译通道', 'success'));
   $('#embeddedNetworkRetry').addEventListener('click', () => { if (activeEmbeddedTab) { if (!embeddedViews.has(activeEmbeddedTab)) activateEmbeddedTab(activeEmbeddedTab); reconnectEmbeddedTab(activeEmbeddedTab, true); } });
 }
 
@@ -1558,6 +1607,8 @@ function bindUpdateProgress() {
 
 function init() {
   applyTheme();
+  bindAuthEvents();
+  initializeAuth();
   syncNativeSettings();
   bindWindowControls();
   bindEvents();

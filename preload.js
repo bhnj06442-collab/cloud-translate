@@ -22,6 +22,10 @@ contextBridge.exposeInMainWorld('hello', {
     return () => ipcRenderer.removeListener('win:maximized-changed', handler);
   },
   getInfo: () => ipcRenderer.invoke('app:info'),
+  authStatus: () => ipcRenderer.invoke('auth:status'),
+  authRegister: (payload) => ipcRenderer.invoke('auth:register', payload),
+  authLogin: (payload) => ipcRenderer.invoke('auth:login', payload),
+  authLogout: () => ipcRenderer.invoke('auth:logout'),
   getSystemMemoryInfo: () => ipcRenderer.invoke('app:system-memory'),
   setNativeTheme: (theme) => ipcRenderer.invoke('theme:set', theme),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),

@@ -24,7 +24,45 @@ let securityWatcher = null;
 let securityWatchTimer = null;
 let lastSecurityAlertKey = '';
 let securityMonitorStarted = false;
-const WHATSAPP_WEB_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
+const WHATSAPP_WEB_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+const AUTH_FILE_NAME = 'cloudtranslate-account.json';
+
+function authFilePath() { return path.join(app.getPath('userData'), AUTH_FILE_NAME); }
+function readAuthRecord() {
+  try { const record = JSON.parse(fs.readFileSync(authFilePath(), 'utf8')); return record && typeof record === 'object' ? record : null; } catch { return null; }
+}
+function writeAuthRecord(record) {
+  const target = authFilePath();
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const temp = `${target}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(record, null, 2), { mode: 0o600 });
+  fs.renameSync(temp, target);
+}
+function hashAccountPassword(password, saltHex = crypto.randomBytes(16).toString('hex')) {
+  return { salt: saltHex, hash: crypto.scryptSync(password, saltHex, 64).toString('hex') };
+}
+function publicAuthState(record = readAuthRecord()) { return { authenticated: Boolean(record?.loggedIn), hasAccount: Boolean(record), username: record?.username || '' }; }
+
+ipcMain.handle('auth:status', () => publicAuthState());
+ipcMain.handle('auth:register', (_event, payload = {}) => {
+  const username = String(payload.username || '').trim(); const password = String(payload.password || '');
+  if (!username || username.length > 32 || !/\S/.test(username)) return { ok: false, error: '用户名不能为空，且不能超过 32 个字符。' };
+  if (password.length < 8) return { ok: false, error: '密码至少需要 8 个字符。' };
+  if (readAuthRecord()) return { ok: false, error: '本机已经存在账户，请直接登录。' };
+  const credentials = hashAccountPassword(password);
+  writeAuthRecord({ version: 1, username, ...credentials, loggedIn: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+  return { ok: true, ...publicAuthState() };
+});
+ipcMain.handle('auth:login', (_event, payload = {}) => {
+  const record = readAuthRecord(); const username = String(payload.username || '').trim(); const password = String(payload.password || '');
+  if (!record) return { ok: false, error: '尚未注册本机账户，请先注册。' };
+  if (username !== record.username) return { ok: false, error: '用户名或密码不正确。' };
+  const candidate = Buffer.from(hashAccountPassword(password, record.salt).hash, 'hex'); const expected = Buffer.from(record.hash, 'hex');
+  if (candidate.length !== expected.length || !crypto.timingSafeEqual(candidate, expected)) return { ok: false, error: '用户名或密码不正确。' };
+  record.loggedIn = true; record.updatedAt = new Date().toISOString(); writeAuthRecord(record);
+  return { ok: true, ...publicAuthState(record) };
+});
+ipcMain.handle('auth:logout', () => { const record = readAuthRecord(); if (record) { record.loggedIn = false; record.updatedAt = new Date().toISOString(); writeAuthRecord(record); } return { ok: true }; });
 
 function isAllowedEmbeddedUrl(value) {
   try {
@@ -399,7 +437,7 @@ ipcMain.handle('app:launch-communication', async (_event, appId) => {
 
 const COMMUNICATION_PACKAGES = {
   whatsapp: { id: '9NKSQGP7F2NH', page: 'https://apps.microsoft.com/detail/9nksqgp7f2nh' },
-  signal: { id: 'XP89119P9F2PCQ', page: 'https://apps.microsoft.com/detail/xp89119p9f2pcq' },
+  signal: { id: 'OpenWhisperSystems.Signal', page: 'https://signal.org/download/windows/' },
   telegram: { id: '9NZTWSQNTD0S', page: 'https://apps.microsoft.com/detail/9nztwsqntd0s' }
 };
 
@@ -408,7 +446,7 @@ ipcMain.handle('app:install-communication', async (event, appId) => {
   if (!packageInfo) return { ok: false, appId, error: '不支持的通讯应用' };
   if (process.platform !== 'win32') return { ok: false, appId, error: '真实安装目前仅支持 Windows', officialPage: packageInfo.page };
   if (communicationInstalls.has(appId)) return { ok: false, appId, error: '该应用正在安装中' };
-  const args = ['install', '--id', packageInfo.id, '--exact', '--source', 'msstore', '--accept-source-agreements', '--accept-package-agreements', '--silent'];
+  const args = ['install', '--id', packageInfo.id, '--exact', '--accept-source-agreements', '--accept-package-agreements', '--silent'];
   const sender = event.sender;
   const task = new Promise((resolve) => {
     let output = '';
