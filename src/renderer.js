@@ -12,9 +12,10 @@ const STORE_KEY = 'cloudtranslate.settings.v1';
 const UPDATE_STORE_KEY = 'cloudtranslate.update.version';
 const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
-const DEFAULT_EMBEDDED_TRANSLATION = { provider: 'fast', separate: true, sendMessage: true, enterChinese: true, confirm: true, blockChinese: true, punctuation: false, autoTranslate: true, history: true, ownMessage: true, accountGroup: true, accountPosition: '顶部', sendLanguage: '英语', translationStyle: '简洁 · 回翻校对', receiveLanguage: '自动检测', readLanguage: '中文（简体）', translationFont: 'system', translationSize: '14', translationColor: '#eaf7ff', translationBold: false };
+const DEFAULT_EMBEDDED_TRANSLATION = { v: 2, separate: false, enterTranslate: true, confirm: true, blockChinese: true, noPunctuation: false, stripPeriod: false, sendTarget: 'en-US', boxStyle: 'compact-back', autoTranslate: true, history: true, ownMessage: true, receiveSource: 'auto', readTarget: 'zh-CN', showActions: true, divider: true, fontFamily: '', fontSize: 15, color: '', bold: false, italic: false };
 
 const RELEASE_NOTES = {
+  '1.0.47': { summary: 'WhatsApp / Telegram 聊天内实时翻译上线，翻译设置全面重做并真正生效，新增字符额度明细页面。', items: ['接收的外文消息会在原文下方画一条实线，实线下方显示中文译文，可一键刷新或复制；打开会话时自动翻译屏幕上的历史记录。', '输入框输入中文后按回车自动翻译成目标语言，并弹出含回翻中文的二次确认；确认无误后再按一次回车发送，Esc 取消。', '英语区分美式、英式和通用三种，美式与英式会自动统一拼写（如 color / colour）。', '翻译设置按市面翻译器重做：发送消息、接收与阅读、账号布局、译文字体四个分区，点开即可看到全部选项，字体、字号、颜色、加粗、斜体实时作用到聊天译文。', '左侧栏新增“字符额度”：显示总额度、累计消耗、余额，按发送翻译、回翻校对、接收翻译、历史记录分类统计，每日消耗和每一笔明细都可筛选查询。', '设置页新增 AI 翻译通道，可选接入兼容 OpenAI 的大模型进一步提升译文质量；相同内容命中本地缓存时不重复扣额度。'] },
   '1.0.46': { summary: 'WhatsApp 回到应用内网页标签并修复二维码刷新；官方 Signal Desktop 真正嵌入标签区域并支持多账号。', items: ['修复 WhatsApp 二维码出不来：不再在 28 秒后自动清理缓存或重建 WebView 打断首次加载，改用标准 Chrome 浏览器标识、去掉自定义 Referer，并关闭后台节流。', 'WhatsApp 二维码过期时自动点击“重新加载二维码”；长时间未出现时只做一次保留缓存的刷新，不会影响已登录会话。', 'Signal 每个标签使用独立账号目录启动官方 Signal Desktop，窗口嵌入当前标签并只显示 Signal 内容，可多开“Signal 2”“Signal 3”等多个账号，也可右键重命名。', '关闭 Signal 标签会先安全退出对应 Signal 进程并彻底删除该账号数据；退出或更新翻译器前会自动安全关闭所有 Signal 实例。', '旧版 WhatsApp Desktop 标签自动迁移回应用内 WhatsApp 并保留名称；安全监控跳过通讯缓存目录，减少主进程卡顿。'] },
   '1.0.45': { summary: 'Signal 与 WhatsApp 官方 Windows Desktop 已支持应用内原生挂载。', items: ['WhatsApp 从软件端 WebView 切换为 Microsoft Store 官方 WhatsApp Desktop，扫码二维码由官方客户端生成。', 'Signal 和 WhatsApp 官方桌面窗口会挂载到云端翻译的应用标签区域，并在窗口调整、最大化和标签切换时同步尺寸。', '保留账户、翻译设置、标签排序和重命名；Telegram 继续使用 WebView。Windows 原生窗口挂载需在 Windows 安装版上验证。'] },
   '1.0.44': { summary: 'Signal 官方配对中心与 WhatsApp 二维码诊断、恢复和桌面版兜底已升级。', items: ['应用内新增 Signal 官方配对中心和官方帮助入口；真实二维码仍由官方 Signal Desktop 生成，不伪造网页登录。', 'WhatsApp 增加二维码候选节点诊断、页面状态摘要和更长的生成等待时间，并继续执行缓存修复与 WebView 重建。', 'WhatsApp WebView 无法恢复时，可从应用内通过 Microsoft Store 官方来源安装并启动 WhatsApp Desktop。'] },
@@ -272,18 +273,22 @@ const DEFAULT_SETTINGS = {
   translationProvider: 'demo',
   translationEndpoint: '',
   translationModel: '',
-  translationApiKey: ''
+  translationApiKey: '',
+  sharedTranslation: null,
+  accountPosition: 'top',
+  accountGroup: true
 };
 
 const PAGE_TITLES = {
   home: '首页',
   translate: '翻译工作区',
   appcenter: '应用中心',
+  quota: '字符额度',
   settings: '设置',
   security: '安全诊断',
   about: '关于'
 };
-const PAGE_TITLES_EN = { home: 'Home', translate: 'Translator', appcenter: 'App Center', settings: 'Settings', security: 'Security', about: 'About' };
+const PAGE_TITLES_EN = { home: 'Home', translate: 'Translator', appcenter: 'App Center', quota: 'Character Quota', settings: 'Settings', security: 'Security', about: 'About' };
 
 const THEME_LABELS = { dark: '赛博深色', light: '冰川浅色' };
 const THEME_LABELS_EN = { dark: 'Cyber Dark', light: 'Glacier Light' };
@@ -359,7 +364,7 @@ function applyLanguage() {
   const text = (selector, zh, english) => { const node = $(selector); if (node) node.textContent = en ? english : zh; };
   const attr = (selector, name, zh, english) => { const node = $(selector); if (node) node.setAttribute(name, en ? english : zh); };
   document.documentElement.lang = en ? 'en' : 'zh-CN';
-  const nav = { home: ['首页', 'Home'], appcenter: ['应用中心', 'App Center'], settings: ['设置', 'Settings'], security: ['安全监控', 'Security'], about: ['关于', 'About'] };
+  const nav = { home: ['首页', 'Home'], appcenter: ['应用中心', 'App Center'], quota: ['字符额度', 'Quota'], settings: ['设置', 'Settings'], security: ['安全监控', 'Security'], about: ['关于', 'About'] };
   Object.entries(nav).forEach(([page, labels]) => text(`.nav-item[data-page="${page}"] span`, labels[0], labels[1]));
   text('#page-home .hero-sub', '多语言即时互译工作台。界面框架、主题系统与应用中心已就绪，打开应用即可在同一工作区内处理沟通内容。', 'An instant multilingual translation workspace with an integrated app center for everyday communication.');
   text('#btnGoAppCenter', '进入应用中心', 'Open App Center');
@@ -518,6 +523,7 @@ function goTo(page) {
   $$('.nav-item').forEach((el) => el.classList.toggle('is-active', el.dataset.page === page));
   $('#pageTitle').textContent = (settings.language === 'en-US' ? PAGE_TITLES_EN : PAGE_TITLES)[page];
   $('#content').scrollTop = 0;
+  if (page === 'quota' && typeof renderQuotaPage === 'function') renderQuotaPage();
   if (typeof syncAllNativeTabsNow === 'function') syncAllNativeTabsNow();
 }
 
@@ -793,7 +799,7 @@ function restoreEmbeddedMeta() {
       name = 'WhatsApp'; url = /^https:\/\/web\.whatsapp\.com(\/|$)/i.test(savedUrl) ? savedUrl : 'https://web.whatsapp.com/'; if (item.native || url !== savedUrl) migrated = true;
     } else if (/^https:\/\/web\.telegram\.org(\/|$)/i.test(savedUrl)) { name = savedName || 'Telegram'; }
     else { migrated = true; return; } // 没有有效地址的旧版坏标签直接丢弃，避免恢复成空白窗口。
-    embeddedTabs.set(id, { id, name, appId, native, url, customName: item.customName || name, order: Number.isFinite(item.order) ? item.order : index, createdAt: Number(item.createdAt) || Date.now() + index, theme: item.theme || 'dark', accent: item.accent || 'cyber', lastUsedAt: Number(item.lastUsedAt) || 0, networkState: 'connecting', nativeState: native ? 'idle' : '', translation: { ...DEFAULT_EMBEDDED_TRANSLATION, ...(item.translation || {}) } });
+    embeddedTabs.set(id, { id, name, appId, native, url, customName: item.customName || name, order: Number.isFinite(item.order) ? item.order : index, createdAt: Number(item.createdAt) || Date.now() + index, theme: item.theme || 'dark', accent: item.accent || 'cyber', lastUsedAt: Number(item.lastUsedAt) || 0, networkState: 'connecting', nativeState: native ? 'idle' : '', translation: migrateTranslation(item.translation) });
   });
   if (migrated) saveEmbeddedMeta();
 }
@@ -802,7 +808,7 @@ function renderEmbeddedTabs() {
   const tabs = $('#embeddedTabs');
   const add = $('#embeddedAdd');
   tabs.querySelectorAll('.embedded-tab').forEach((node) => node.remove());
-  sortedEmbeddedTabs().forEach((tab) => {
+  visibleEmbeddedTabs(sortedEmbeddedTabs()).forEach((tab) => {
     const button = document.createElement('button');
     button.className = `embedded-tab ${tab.id === activeEmbeddedTab ? 'is-active' : ''} ${tab.suspended ? 'is-suspended' : ''}`;
     button.dataset.tabId = tab.id;
@@ -811,9 +817,10 @@ function renderEmbeddedTabs() {
     button.setAttribute('aria-selected', String(tab.id === activeEmbeddedTab));
     // 尚未加载或因内存预算休眠的网页标签没有 WebView，显示“休眠”，点击后立即恢复，避免误显示为“连接中”。
     const state = !tab.native && !embeddedViews.has(tab.id) ? 'sleeping' : (tab.networkState || 'connecting');
-    button.innerHTML = `<span>${tab.customName || tab.name}</span><b class="tab-network-state ${state}" title="${NETWORK_STATE_LABELS[state] || '未知'}">${NETWORK_STATE_LABELS[state] || '未知'}</b><i data-tab-close="${tab.id}" title="关闭标签">×</i>`;
+    button.innerHTML = `<span>${ctEscape(tab.customName || tab.name)}</span>${tab.unread ? `<em class="tab-unread" title="${tab.unread} 条未读">${tab.unread > 99 ? '99+' : tab.unread}</em>` : ''}<b class="tab-network-state ${state}" title="${NETWORK_STATE_LABELS[state] || '未知'}">${NETWORK_STATE_LABELS[state] || '未知'}</b><i data-tab-close="${tab.id}" title="关闭标签">×</i>`;
     tabs.insertBefore(button, add);
   });
+  renderAppRail();
 }
 
 function clearReconnect(id) {
@@ -1172,6 +1179,7 @@ function createEmbeddedView(tab) {
   view.setAttribute('src', tab.url);
   view.addEventListener('dom-ready', () => setEmbeddedBackgroundPolicy(view, tab.id !== activeEmbeddedTab));
   bindEmbeddedNetworkEvents(tab, view);
+  attachChatBridge(tab, view);
   view.addEventListener('did-navigate', (event) => { if (event.url) { tab.url = event.url; saveEmbeddedMeta(); } });
   view.addEventListener('did-navigate-in-page', (event) => { if (event.url) { tab.url = event.url; saveEmbeddedMeta(); } });
   view.addEventListener('did-fail-load', (event) => { if (event.errorCode !== -3 && event.isMainFrame !== false) toast(`${tab.customName || tab.name} 页面加载失败（${event.errorCode}），请点击“刷新”重试`, 'warn'); });
@@ -1213,7 +1221,7 @@ function applyEmbeddedTheme(tab) {
 }
 function activateEmbeddedTab(id) {
   const panel = $('#embeddedAppPanel'); const tab = embeddedTabs.get(id); if (!tab) return;
-  activeEmbeddedTab = id; tab.lastUsedAt = ++embeddedUsageClock; panel.hidden = false; panel.classList.remove('app-center-mode'); applyEmbeddedTheme(tab); $('#signalLinkingNotice').hidden = true; const view = embeddedViews.get(id) || createEmbeddedView(tab);
+  activeEmbeddedTab = id; ctState.appFilter = tabAppId(tab); tab.lastUsedAt = ++embeddedUsageClock; panel.hidden = false; panel.classList.remove('app-center-mode'); applyEmbeddedTheme(tab); $('#signalLinkingNotice').hidden = true; const view = embeddedViews.get(id) || createEmbeddedView(tab);
   embeddedViews.forEach((item, viewId) => { item.hidden = viewId !== id; setEmbeddedBackgroundPolicy(item, viewId !== id); });
   setEmbeddedBackgroundPolicy(view, false); scheduleNativeSync(); enforceEmbeddedMemoryBudget(); renderEmbeddedTabs(); updateEmbeddedNetworkBanner(); renderEmbeddedTranslationSettings();
 }
@@ -1256,32 +1264,6 @@ async function askConfirmation(title, message, acceptText = '确认') {
     $('#confirmAccept').onclick = () => finish(true); $('#confirmCancel').onclick = () => finish(false);
   });
 }
-function embeddedTranslationSettings(tab) { return { ...DEFAULT_EMBEDDED_TRANSLATION, ...(tab?.translation || {}) }; }
-function applyEmbeddedTypography(tab) {
-  const config = embeddedTranslationSettings(tab); const panel = $('#embeddedAppPanel'); if (!panel) return;
-  const fonts = { system: 'system-ui, sans-serif', inter: 'Inter, system-ui, sans-serif', segoe: '"Segoe UI", system-ui, sans-serif', 'microsoft-yahei': '"Microsoft YaHei", sans-serif', serif: '"Noto Serif CJK SC", "Songti SC", serif', mono: 'ui-monospace, SFMono-Regular, Consolas, monospace' };
-  const sizes = { '12': '12px', '14': '14px', '16': '16px', '18': '18px', '20': '20px', '24': '24px' };
-  const normalizedSize = sizes[config.translationSize] ? config.translationSize : '14';
-  panel.style.setProperty('--translation-font-family', fonts[config.translationFont] || fonts.system);
-  panel.style.setProperty('--translation-font-size', sizes[normalizedSize]);
-  panel.style.setProperty('--translation-font-color', /^#[0-9a-f]{6}$/i.test(config.translationColor) ? config.translationColor : '#eaf7ff');
-  panel.style.setProperty('--translation-font-weight', config.translationBold ? '700' : '400');
-  const preview = $('#embeddedTypographyPreview');
-  if (preview) { preview.style.fontFamily = fonts[config.translationFont] || fonts.system; preview.style.fontSize = sizes[normalizedSize]; preview.style.color = config.translationColor || '#eaf7ff'; preview.style.fontWeight = config.translationBold ? '700' : '400'; }
-  const font = $('#embeddedTranslationFont'); const size = $('#embeddedTranslationSize'); const color = $('#embeddedTranslationColor'); const bold = $('#embeddedTranslationBoldSwitch');
-  if (font) font.value = config.translationFont; if (size) size.value = normalizedSize; if (color) color.value = config.translationColor; if (bold) { bold.classList.toggle('is-on', Boolean(config.translationBold)); bold.setAttribute('aria-checked', String(Boolean(config.translationBold))); }
-}
-function renderEmbeddedTranslationSettings() {
-  const tab = activeEmbeddedTab ? embeddedTabs.get(activeEmbeddedTab) : null; if (!tab) return;
-  const config = embeddedTranslationSettings(tab); const label = tab.customName || tab.name;
-  $('#translationWindowTitle').textContent = label; $('#embeddedProvider').value = 'fast';
-  const switches = [['embeddedSeparateSwitch',config.separate],['embeddedSendSwitch',config.sendMessage],['embeddedEnterSwitch',config.enterChinese],['embeddedConfirmSwitch',config.confirm],['embeddedBlockChineseSwitch',config.blockChinese],['embeddedPunctuationSwitch',config.punctuation],['embeddedAutoTranslateSwitch',config.autoTranslate],['embeddedHistorySwitch',config.history],['embeddedOwnMessageSwitch',config.ownMessage],['embeddedAccountGroupSwitch',config.accountGroup]];
-  switches.forEach(([id,on]) => { const el=$(`#${id}`); if (!el) return; el.classList.toggle('is-on',Boolean(on)); el.setAttribute('aria-checked',String(Boolean(on))); });
-  [['embeddedAccountPosition','accountPosition'],['embeddedSendLanguage','sendLanguage'],['embeddedTranslationStyle','translationStyle'],['embeddedReceiveLanguage','receiveLanguage'],['embeddedReadLanguage','readLanguage']].forEach(([id,key]) => { const el=$(`#${id}`); if (el && config[key]) el.value=config[key]; });
-  applyEmbeddedTypography(tab);
-}
-function updateEmbeddedTranslation(key, value) { const tab=activeEmbeddedTab ? embeddedTabs.get(activeEmbeddedTab) : null; if (!tab) return; tab.translation={...embeddedTranslationSettings(tab),[key]:value}; saveEmbeddedMeta(); }
-
 async function closeEmbeddedApp() {
   const closingId = activeEmbeddedTab;
   const closingTab = closingId ? embeddedTabs.get(closingId) : null;
@@ -1371,6 +1353,8 @@ function bindAppCenter() {
     panel.classList.toggle('translation-open', open);
     $('#embeddedTranslateToggle').setAttribute('aria-expanded', String(open));
     $('#embeddedTranslateToggle').textContent = open ? '关闭设置' : '翻译设置';
+    if (open) renderEmbeddedTranslationSettings();
+    if (typeof scheduleNativeSync === 'function') scheduleNativeSync();
   });
   $('#embeddedClose').addEventListener('click', closeEmbeddedApp);
   $('#embeddedAdd').addEventListener('click', (event) => { event.stopPropagation(); goTo('appcenter'); });
@@ -1406,13 +1390,6 @@ function bindAppCenter() {
     if (!event.target.closest('#embeddedTabMenu') && !event.target.closest('[data-tab-id]')) $('#embeddedTabMenu').hidden = true;
   });
   $('#embeddedTranslateButton')?.addEventListener('click', translateEmbeddedMessage);
-  const settingSwitches = { embeddedSeparateSwitch:'separate', embeddedSendSwitch:'sendMessage', embeddedEnterSwitch:'enterChinese', embeddedConfirmSwitch:'confirm', embeddedBlockChineseSwitch:'blockChinese', embeddedPunctuationSwitch:'punctuation', embeddedAutoTranslateSwitch:'autoTranslate', embeddedHistorySwitch:'history', embeddedOwnMessageSwitch:'ownMessage', embeddedAccountGroupSwitch:'accountGroup' };
-  Object.entries(settingSwitches).forEach(([id,key]) => { const el=$(`#${id}`); if (!el) return; el.onclick = (e) => { const on=!e.currentTarget.classList.contains('is-on'); e.currentTarget.classList.toggle('is-on',on); e.currentTarget.setAttribute('aria-checked',String(on)); updateEmbeddedTranslation(key,on); }; });
-  [['embeddedAccountPosition','accountPosition'],['embeddedSendLanguage','sendLanguage'],['embeddedTranslationStyle','translationStyle'],['embeddedReceiveLanguage','receiveLanguage'],['embeddedReadLanguage','readLanguage']].forEach(([id,key]) => { const el=$(`#${id}`); if (el) el.addEventListener('change', (e) => updateEmbeddedTranslation(key,e.target.value)); });
-  [['embeddedTranslationFont','translationFont'],['embeddedTranslationSize','translationSize'],['embeddedTranslationColor','translationColor']].forEach(([id,key]) => { const el=$(`#${id}`); if (el) el.addEventListener('change', (e) => { updateEmbeddedTranslation(key,e.target.value); applyEmbeddedTypography(activeEmbeddedTab ? embeddedTabs.get(activeEmbeddedTab) : null); }); });
-  $('#embeddedTranslationBoldSwitch')?.addEventListener('click', (event) => { const on = !event.currentTarget.classList.contains('is-on'); event.currentTarget.classList.toggle('is-on', on); event.currentTarget.setAttribute('aria-checked', String(on)); updateEmbeddedTranslation('translationBold', on); applyEmbeddedTypography(activeEmbeddedTab ? embeddedTabs.get(activeEmbeddedTab) : null); });
-  $('#embeddedTranslateSettingsClose').addEventListener('click', () => { $('#embeddedAppPanel').classList.remove('translation-open'); $('#embeddedTranslateToggle').setAttribute('aria-expanded','false'); $('#embeddedTranslateToggle').textContent='翻译设置'; });
-  $('#embeddedAdvancedSettings')?.addEventListener('click', () => toast('当前使用 AI 翻译通道', 'success'));
   $('#embeddedNetworkRetry').addEventListener('click', async () => {
     const tab = activeEmbeddedTab ? embeddedTabs.get(activeEmbeddedTab) : null; if (!tab) return;
     if (tab.native) { if (tab.nativeState === 'not-installed') installSignalForTab(tab); else startSignalTab(tab); return; }
@@ -1868,6 +1845,7 @@ function init() {
   restoreEmbeddedMeta();
   renderApps();
   renderEmbeddedTabs();
+  initChatTranslationUi();
   renderHomeRelease(currentAppInfo?.version || '1.0.21');
   fillAppInfo().then((info) => {
     currentAppInfo = info;

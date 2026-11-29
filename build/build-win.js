@@ -55,7 +55,7 @@ function download(url, dest) {
 
 function copyApp() {
   fs.mkdirSync(APP_DIR, { recursive: true });
-  for (const item of ['main.js', 'preload.js']) {
+  for (const item of ['main.js', 'preload.js', 'translator-engine.js', 'quota-ledger.js']) {
     fs.copyFileSync(path.join(ROOT, item), path.join(APP_DIR, item));
   }
   for (const dir of ['src', 'assets']) {

@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, shell, nativeTheme, Menu, Tray, session } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, nativeTheme, Menu, Tray, session, net, safeStorage, clipboard } = require('electron');
 const path = require('path');
 const https = require('https');
 const fs = require('fs');
@@ -8,6 +8,10 @@ const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const APP_VERSION = require(path.join(__dirname, 'package.json')).version;
 const RELEASE_REPO = 'bhnj06442-collab/cloud-translate';
+const { TranslatorEngine } = require(path.join(__dirname, 'translator-engine.js'));
+const { QuotaLedger } = require(path.join(__dirname, 'quota-ledger.js'));
+let translatorEngine = null;
+let quotaLedger = null;
 
 const isMac = process.platform === 'darwin';
 const APP_NAME = '云端翻译';
@@ -68,9 +72,12 @@ ipcMain.handle('auth:login', (_event, payload = {}) => {
 });
 ipcMain.handle('auth:logout', () => { const record = readAuthRecord(); if (record) { record.loggedIn = false; record.updatedAt = new Date().toISOString(); writeAuthRecord(record); } return { ok: true }; });
 
+// 仅供开发测试：未打包运行时允许本地模拟页面验证聊天翻译注入，安装版永远不会启用。
+const TEST_WEBVIEW_ORIGIN = !app.isPackaged && /^http:\/\/127\.0\.0\.1:\d+$/.test(String(process.env.CLOUDTRANSLATE_TEST_WEBVIEW_ORIGIN || '')) ? process.env.CLOUDTRANSLATE_TEST_WEBVIEW_ORIGIN : '';
 function isAllowedEmbeddedUrl(value) {
   try {
     const url = new URL(String(value || ''));
+    if (TEST_WEBVIEW_ORIGIN && url.origin === TEST_WEBVIEW_ORIGIN) return true;
     return url.protocol === 'https:' && /^(web\.whatsapp\.com|web\.telegram\.org|signal\.org)$/i.test(url.hostname);
   } catch {
     return false;
@@ -78,7 +85,7 @@ function isAllowedEmbeddedUrl(value) {
 }
 
 const SECURITY_WEBVIEW_HOSTS = ['web.whatsapp.com', 'web.telegram.org', 'signal.org'];
-const SECURITY_SCAN_FILES = ['main.js', 'preload.js', 'src/index.html', 'src/renderer.js', 'package.json'];
+const SECURITY_SCAN_FILES = ['main.js', 'preload.js', 'src/index.html', 'src/renderer.js', 'src/chat-translation-ui.js', 'src/webview-translate.js', 'translator-engine.js', 'quota-ledger.js', 'package.json'];
 const SECURITY_QUARANTINE_DIR = 'security-quarantine';
 const SECURITY_SUSPICIOUS_EXTENSIONS = /\.(exe|dll|ps1|vbs|cmd|bat|scr|com|hta|js|jse|wsf)$/i;
 // Chromium 会话存储与 Signal 账号目录会在二维码生成、消息同步时高频写入，单独排除以免监控扫描阻塞主进程。
@@ -185,7 +192,9 @@ function createWindow() {
       event.preventDefault();
       return;
     }
-    delete webPreferences.preload;
+    // 只允许注入云端翻译自带的聊天翻译脚本：运行在隔离世界和沙箱中，页面脚本无法访问。
+    webPreferences.preload = path.join(__dirname, 'src', 'webview-translate.js');
+    webPreferences.sandbox = true;
     webPreferences.nodeIntegration = false;
     webPreferences.contextIsolation = true;
     webPreferences.webSecurity = true;
@@ -237,6 +246,51 @@ function createWindow() {
   });
 }
 
+/* ---------------------------- 聊天翻译与字符额度 ---------------------------- */
+let quotaNotifyTimer = null;
+function initTranslationServices() {
+  if (translatorEngine) return;
+  const userDataDir = app.getPath('userData');
+  translatorEngine = new TranslatorEngine({ net, safeStorage, userDataDir });
+  quotaLedger = new QuotaLedger({ userDataDir, ownerName: () => readAuthRecord()?.username || '' });
+  quotaLedger.onChange((summary) => {
+    clearTimeout(quotaNotifyTimer);
+    quotaNotifyTimer = setTimeout(() => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('quota:changed', summary); }, 300);
+  });
+}
+function isTrustedChatWebview(sender) {
+  try { return sender && sender.getType() === 'webview' && mainWindow && !mainWindow.isDestroyed() && sender.hostWebContents === mainWindow.webContents; } catch { return false; }
+}
+function isMainRenderer(sender) { return Boolean(mainWindow && !mainWindow.isDestroyed() && sender === mainWindow.webContents); }
+const CHAT_TRANSLATE_KINDS = new Set(['send', 'send-back', 'receive', 'history', 'manual']);
+async function runChatTranslation(payload = {}, kindFallback = 'manual') {
+  initTranslationServices();
+  const kind = CHAT_TRANSLATE_KINDS.has(payload.kind) ? payload.kind : kindFallback;
+  const text = String(payload.text || '');
+  const options = { noPunctuation: Boolean(payload.options?.noPunctuation), stripPeriod: Boolean(payload.options?.stripPeriod) };
+  const meta = { kind, app: payload.appName || payload.appId || '', tab: payload.tabLabel || '', preview: text, source: payload.source, target: payload.target };
+  return translatorEngine.translate({ text, source: String(payload.source || 'auto'), target: String(payload.target || 'zh-CN'), options, force: Boolean(payload.force), reserve: (chars) => quotaLedger.reserve(chars, meta) });
+}
+ipcMain.handle('ct-translate:request', async (event, payload = {}) => {
+  if (!isTrustedChatWebview(event.sender)) return { ok: false, error: '未授权的翻译请求' };
+  return runChatTranslation(payload, 'receive');
+});
+ipcMain.handle('ct-translate:copy', (event, text) => {
+  if (!isTrustedChatWebview(event.sender) && !isMainRenderer(event.sender)) return { ok: false };
+  clipboard.writeText(String(text || '').slice(0, 20000)); return { ok: true };
+});
+ipcMain.handle('translator:config', () => { initTranslationServices(); return translatorEngine.publicConfig(); });
+ipcMain.handle('translator:update', (event, patch = {}) => { if (!isMainRenderer(event.sender)) return { ok: false, error: '未授权' }; initTranslationServices(); return translatorEngine.updateConfig(patch); });
+ipcMain.handle('translator:translate', (event, payload = {}) => { if (!isMainRenderer(event.sender)) return { ok: false, error: '未授权' }; return runChatTranslation({ ...payload, kind: 'manual' }, 'manual'); });
+ipcMain.handle('translator:clear-cache', (event) => { if (!isMainRenderer(event.sender)) return { ok: false }; initTranslationServices(); return translatorEngine.clearCache(); });
+ipcMain.handle('quota:summary', () => { initTranslationServices(); return quotaLedger.summary(); });
+ipcMain.handle('quota:daily', (_event, query = {}) => { initTranslationServices(); return quotaLedger.daily(query); });
+ipcMain.handle('quota:records', (_event, query = {}) => { initTranslationServices(); return quotaLedger.records(query); });
+ipcMain.handle('quota:adjustments', (_event, query = {}) => { initTranslationServices(); return quotaLedger.adjustments(query); });
+ipcMain.handle('quota:requests', () => { initTranslationServices(); return quotaLedger.requests(); });
+ipcMain.handle('quota:submit-request', (event, payload = {}) => { if (!isMainRenderer(event.sender)) return { ok: false, error: '未授权' }; initTranslationServices(); return quotaLedger.submitRequest(payload); });
+app.on('will-quit', () => { try { translatorEngine?.flushCache(); quotaLedger?.saveNow(); } catch { /* 退出时尽力保存 */ } });
+
 function notifySecurityMonitor(reason = '应用数据发生变化') {
   clearTimeout(securityWatchTimer);
   securityWatchTimer = setTimeout(() => {
@@ -271,6 +325,7 @@ function startSecurityMonitor() {
 
 app.whenReady().then(() => {
   if (!isMac) Menu.setApplicationMenu(null);
+  initTranslationServices();
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() !== 'webview') return;
     if (typeof contents.setUserAgent === 'function') contents.setUserAgent(WHATSAPP_WEB_USER_AGENT);

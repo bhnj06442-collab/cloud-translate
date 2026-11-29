@@ -75,4 +75,20 @@ contextBridge.exposeInMainWorld('hello', {
   },
   quarantineSecurityFile: (filePath) => ipcRenderer.invoke('security:quarantine', filePath)
   ,translateWithProvider: (payload) => ipcRenderer.invoke('translation:request', payload)
+  ,translatorConfig: () => ipcRenderer.invoke('translator:config')
+  ,updateTranslatorConfig: (patch) => ipcRenderer.invoke('translator:update', patch)
+  ,translateText: (payload) => ipcRenderer.invoke('translator:translate', payload)
+  ,clearTranslationCache: () => ipcRenderer.invoke('translator:clear-cache')
+  ,quotaSummary: () => ipcRenderer.invoke('quota:summary')
+  ,quotaDaily: (query) => ipcRenderer.invoke('quota:daily', query)
+  ,quotaRecords: (query) => ipcRenderer.invoke('quota:records', query)
+  ,quotaAdjustments: (query) => ipcRenderer.invoke('quota:adjustments', query)
+  ,quotaRequests: () => ipcRenderer.invoke('quota:requests')
+  ,submitQuotaRequest: (payload) => ipcRenderer.invoke('quota:submit-request', payload)
+  ,onQuotaChanged: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const handler = (_event, payload) => cb(payload);
+    ipcRenderer.on('quota:changed', handler);
+    return () => ipcRenderer.removeListener('quota:changed', handler);
+  }
 });
