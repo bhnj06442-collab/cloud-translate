@@ -11,7 +11,8 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const INITIAL_GRANT = 1000000;
+const INITIAL_GRANT = 100000;
+const LEGACY_V1047_GRANT = 1000000;
 const RECORD_LIMIT = 20000;
 const KIND_LABELS = { send: '发送翻译', 'send-back': '回翻校对', receive: '接收翻译', history: '历史记录翻译', manual: '手动翻译' };
 const KINDS = Object.keys(KIND_LABELS);
@@ -40,7 +41,7 @@ class QuotaLedger {
     try { data = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { data = null; }
     if (!data || typeof data !== 'object' || data.version !== 1) {
       const now = Date.now();
-      data = { version: 1, createdAt: now, granted: INITIAL_GRANT, consumed: 0, balance: INITIAL_GRANT, adjustments: [{ id: crypto.randomUUID(), at: now, delta: INITIAL_GRANT, balanceAfter: INITIAL_GRANT, reason: '新账号赠送永久字符额度' }], requests: [], daily: {}, records: [], byKind: {} };
+      data = { version: 1, grantPolicy: 2, createdAt: now, granted: INITIAL_GRANT, consumed: 0, balance: INITIAL_GRANT, adjustments: [{ id: crypto.randomUUID(), at: now, delta: INITIAL_GRANT, balanceAfter: INITIAL_GRANT, reason: '新用户赠送永久字符额度' }], requests: [], daily: {}, records: [], byKind: {} };
       this.data = data; this.saveNow();
     }
     data.adjustments = Array.isArray(data.adjustments) ? data.adjustments : [];
@@ -48,6 +49,18 @@ class QuotaLedger {
     data.records = Array.isArray(data.records) ? data.records : [];
     data.daily = data.daily && typeof data.daily === 'object' ? data.daily : {};
     data.byKind = data.byKind && typeof data.byKind === 'object' ? data.byKind : {};
+    // v1.0.47 首发时新账号赠送 100 万字符；现统一为每位新用户 10 万字符。
+    // 仅修正首发版本自动发放的那一笔赠送，其它调整记录保持不变。
+    if (data.grantPolicy !== 2) {
+      const welcome = data.adjustments.find((item) => item && item.delta === LEGACY_V1047_GRANT && /新账号赠送/.test(item.reason || ''));
+      if (welcome && data.granted >= LEGACY_V1047_GRANT) {
+        const diff = LEGACY_V1047_GRANT - INITIAL_GRANT;
+        welcome.delta = INITIAL_GRANT; welcome.balanceAfter = INITIAL_GRANT; welcome.reason = '新用户赠送永久字符额度';
+        data.granted -= diff; data.balance = Math.max(0, data.balance - diff);
+      }
+      data.grantPolicy = 2;
+      this.data = data; this.saveNow();
+    }
     return data;
   }
   saveNow() {

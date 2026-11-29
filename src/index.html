@@ -325,16 +325,16 @@
             </div>
           </div>
           <div class="card pad" id="aiTranslationCard">
-            <div class="card-head"><h2>AI 翻译设置</h2><span class="tag" id="aiChannelStatus">智能高速通道</span></div>
+            <div class="card-head"><h2>AI 翻译设置</h2><span class="tag" id="aiChannelStatus">AI 大模型翻译</span></div>
             <div class="setting-row">
-              <div class="setting-text"><strong>AI 翻译通道</strong><p>所有聊天窗口共用。智能高速通道使用 Google 神经网络翻译，主备线路自动切换，速度最快最稳定。</p></div>
+              <div class="setting-text"><strong>AI 翻译通道</strong><p>所有聊天窗口共用，默认使用 AI 大模型翻译。填写下方服务信息后即可启用；未配置或服务不可用时，自动由智能高速通道（Google 神经网络翻译）接替，聊天翻译不会中断。</p></div>
               <select id="aiChannelSelect" class="setting-select" aria-label="AI 翻译通道"></select>
             </div>
             <div class="ai-custom-fields" id="aiCustomFields">
               <label>服务地址（HTTPS，OpenAI 兼容）<input id="aiEndpoint" type="url" placeholder="https://api.openai.com/v1" autocomplete="off" /></label>
               <label>模型名称<input id="aiModel" type="text" placeholder="例如 gpt-4.1-mini" autocomplete="off" /></label>
               <label>API 密钥<input id="aiApiKey" type="password" placeholder="已保存的密钥不会显示，留空表示不修改" autocomplete="off" /></label>
-              <p class="setting-hint">密钥使用 Windows 系统加密保存在本机。自定义大模型不可用时会自动回落到智能高速通道，不会中断聊天翻译。</p>
+              <p class="setting-hint">密钥使用 Windows 系统加密保存在本机。AI 大模型不可用时会自动回落到智能高速通道，不会中断聊天翻译。</p>
             </div>
             <div class="ai-test-row">
               <input id="aiTestText" type="text" value="How are you? Nice to meet you." aria-label="测试文本" />
@@ -462,7 +462,7 @@
           <button class="cts-close" id="embeddedTranslateSettingsClose" type="button" title="关闭">×</button>
         </header>
         <div class="cts-channel">
-          <div class="cts-channel-name">统一使用 AI 翻译 · <b id="translationChannelName">智能高速通道</b></div>
+          <div class="cts-channel-name">统一使用 AI 翻译 · <b id="translationChannelName">AI 大模型翻译</b></div>
           <label class="cts-channel-select">AI翻译通道<select id="embeddedProvider" aria-label="AI翻译通道"></select></label>
           <span class="cts-tag">所有窗口共用</span>
           <button class="cts-link" id="embeddedAdvancedSettings" type="button">打开 AI 翻译设置</button>

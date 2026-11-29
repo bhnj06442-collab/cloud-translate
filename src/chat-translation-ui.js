@@ -9,12 +9,12 @@ const CT_FALLBACK_LANGUAGES = [
   ['ja', '日语'], ['ko', '韩语'], ['es', '西班牙语'], ['pt', '葡萄牙语'], ['fr', '法语'], ['de', '德语'], ['it', '意大利语'], ['ru', '俄语'], ['ar', '阿拉伯语'],
   ['th', '泰语'], ['vi', '越南语'], ['id', '印尼语'], ['ms', '马来语'], ['tr', '土耳其语'], ['hi', '印地语']
 ].map(([id, name]) => ({ id, name }));
-const CT_FALLBACK_CHANNELS = [{ id: 'smart', name: '智能高速通道', detail: 'Google 神经网络翻译 · 主备线路自动切换' }];
+const CT_FALLBACK_CHANNELS = [{ id: 'ai', name: 'AI 大模型翻译', detail: '默认通道 · 未配置时自动使用智能高速通道' }, { id: 'smart', name: '智能高速通道', detail: 'Google 神经网络翻译 · 主备线路自动切换' }];
 const CT_LEGACY_LANGUAGE = { '英语': 'en-US', '日语': 'ja', '韩语': 'ko', '自动检测': 'auto', '中文（简体）': 'zh-CN', '中文（繁体）': 'zh-TW' };
 const CT_LEGACY_FONT = { system: '', inter: 'Arial', segoe: 'Segoe UI', 'microsoft-yahei': 'Microsoft YaHei', serif: 'SimSun', mono: 'Consolas' };
 const CT_LEGACY_STYLE = { '简洁 · 回翻校对': 'compact-back', '简洁': 'compact', '正式': 'detail' };
 const CT_BOOL_KEYS = ['enterTranslate', 'confirm', 'blockChinese', 'noPunctuation', 'stripPeriod', 'autoTranslate', 'history', 'ownMessage', 'showActions', 'divider', 'bold', 'italic'];
-const ctState = { info: null, languages: CT_FALLBACK_LANGUAGES, channels: CT_FALLBACK_CHANNELS, channel: 'smart', appFilter: '', quota: null, quotaPages: { daily: 1, records: 1, adjust: 1 }, quotaRefreshTimer: null, quotaWarnAt: 0 };
+const ctState = { info: null, languages: CT_FALLBACK_LANGUAGES, channels: CT_FALLBACK_CHANNELS, channel: 'ai', appFilter: '', quota: null, quotaPages: { daily: 1, records: 1, adjust: 1 }, quotaRefreshTimer: null, quotaWarnAt: 0 };
 
 function ctEscape(value) { return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])); }
 function ctNumber(value) { return Number(value || 0).toLocaleString('zh-CN'); }
@@ -117,7 +117,8 @@ function fillChannelSelect(select) {
   select.innerHTML = ctState.channels.map((item) => `<option value="${ctEscape(item.id)}">${ctEscape(item.name)}</option>`).join('');
   select.value = ctState.channel;
 }
-function channelName() { return ctState.channels.find((item) => item.id === ctState.channel)?.name || '智能高速通道'; }
+function channelName() { return ctState.channels.find((item) => item.id === ctState.channel)?.name || 'AI 大模型翻译'; }
+function channelLabel() { const pending = ctState.channel === 'ai' && ctState.info && !ctState.info.aiReady; return pending ? `${channelName()}（待配置，暂由智能高速通道翻译）` : channelName(); }
 function setSwitch(el, on) { if (!el) return; el.classList.toggle('is-on', Boolean(on)); el.setAttribute('aria-checked', String(Boolean(on))); }
 function previewFont(c) {
   const preview = $('#embeddedTypographyPreview'); if (!preview) return;
@@ -138,7 +139,7 @@ function renderEmbeddedTranslationSettings() {
   $('#translationScope').textContent = own.separate ? '仅此窗口' : '全部窗口';
   setSwitch($('#embeddedSeparateSwitch'), own.separate);
   $('#translationNativeNote').hidden = !tab.native;
-  $('#translationChannelName').textContent = channelName();
+  $('#translationChannelName').textContent = channelLabel();
   const provider = $('#embeddedProvider'); if (provider && provider.options.length !== ctState.channels.length) fillChannelSelect(provider); if (provider) provider.value = ctState.channel;
   $$('[data-ct-key]', panel).forEach((el) => {
     const key = el.dataset.ctKey; const value = c[key];
@@ -164,7 +165,7 @@ function toggleSeparate() {
 async function setTranslatorChannel(channel) {
   const result = await Promise.resolve(api.updateTranslatorConfig?.({ channel })).catch(() => null);
   if (result?.ok) { ctState.channel = result.config.channel; ctState.info = result.config; }
-  if (channel === 'ai' && result?.config && !result.config.aiReady) toast('自定义 AI 大模型尚未配置完整，未配置前将自动使用智能高速通道', 'warn');
+  if (channel === 'ai' && result?.config && !result.config.aiReady) toast('AI 大模型尚未配置完整，配置前将自动使用智能高速通道翻译', 'warn');
   renderEmbeddedTranslationSettings(); renderAiSettings();
 }
 function bindTranslationPanel() {
@@ -248,7 +249,7 @@ function renderAiSettings() {
   const select = $('#aiChannelSelect'); if (!select) return;
   fillChannelSelect(select);
   const info = ctState.info || {};
-  $('#aiChannelStatus').textContent = channelName();
+  $('#aiChannelStatus').textContent = channelLabel();
   $('#aiCustomFields').classList.toggle('is-disabled', ctState.channel !== 'ai');
   if (document.activeElement !== $('#aiEndpoint')) $('#aiEndpoint').value = info.ai?.endpoint || '';
   if (document.activeElement !== $('#aiModel')) $('#aiModel').value = info.ai?.model || '';
@@ -265,13 +266,13 @@ function bindAiSettings() {
     if (!result?.ok) { toast(result?.error || 'AI 翻译设置保存失败', 'warn'); return; }
     ctState.info = result.config; ctState.channel = result.config.channel; $('#aiApiKey').value = '';
     renderAiSettings(); renderEmbeddedTranslationSettings();
-    toast(result.config.channel === 'ai' && !result.config.aiReady ? '已保存。自定义大模型信息不完整，暂时使用智能高速通道' : 'AI 翻译设置已保存，所有窗口立即生效', result.config.channel === 'ai' && !result.config.aiReady ? 'warn' : 'success');
+    toast(result.config.channel === 'ai' && !result.config.aiReady ? '已保存。AI 大模型信息不完整，暂时使用智能高速通道翻译' : 'AI 翻译设置已保存，所有窗口立即生效', result.config.channel === 'ai' && !result.config.aiReady ? 'warn' : 'success');
   });
   $('#aiTestButton').addEventListener('click', async () => {
     const text = $('#aiTestText').value.trim(); if (!text) return;
     showAiResult('正在翻译…');
     const result = await Promise.resolve(api.translateText?.({ text, source: 'auto', target: 'zh-CN' })).catch((error) => ({ ok: false, error: error?.message }));
-    if (result?.ok) showAiResult(`<strong>${ctEscape(result.text)}</strong><span>${result.cached ? '命中缓存 · 未扣字符' : `通道：${ctEscape(result.channel === 'ai' ? '自定义 AI 大模型' : '智能高速通道')} · 用时 ${result.latencyMs || 0} ms · 消耗 ${result.chars} 字符`}</span>`);
+    if (result?.ok) showAiResult(`<strong>${ctEscape(result.text)}</strong><span>${result.cached ? '命中缓存 · 未扣字符' : `通道：${ctEscape(result.channel === 'ai' ? 'AI 大模型翻译' : '智能高速通道')} · 用时 ${result.latencyMs || 0} ms · 消耗 ${result.chars} 字符`}</span>`);
     else showAiResult(`翻译失败：${ctEscape(result?.error || '未知错误')}`, true);
   });
   $('#aiClearCache').addEventListener('click', async () => { await Promise.resolve(api.clearTranslationCache?.()).catch(() => null); toast('翻译缓存已清空', 'success'); });
@@ -376,7 +377,7 @@ async function initChatTranslationUi() {
   bindTranslationPanel(); bindAccountLayout(); bindAiSettings(); bindQuotaPage();
   const info = await Promise.resolve(api.translatorConfig?.()).catch(() => null);
   if (info) {
-    ctState.info = info; ctState.channel = info.channel || 'smart';
+    ctState.info = info; ctState.channel = info.channel || 'ai';
     if (Array.isArray(info.languages) && info.languages.length) ctState.languages = info.languages;
     if (Array.isArray(info.channels) && info.channels.length) ctState.channels = info.channels;
     $$('#translationSettingsPanel select[data-lang-list]').forEach((select) => fillLanguageSelect(select, select.dataset.langList === 'source'));

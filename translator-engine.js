@@ -47,9 +47,9 @@ const LANGUAGES = [
 const LANGUAGE_MAP = new Map(LANGUAGES.map((item) => [item.id, item]));
 
 const CHANNELS = [
+  { id: 'ai', name: 'AI 大模型翻译', detail: '默认通道 · OpenAI 兼容接口，未配置或不可用时自动使用智能高速通道' },
   { id: 'smart', name: '智能高速通道', detail: 'Google 神经网络翻译 · 主备线路自动切换' },
-  { id: 'google', name: 'Google 神经网络翻译', detail: '固定使用 Google 翻译主线路' },
-  { id: 'ai', name: '自定义 AI 大模型', detail: 'OpenAI 兼容接口，需要在设置中填写服务地址、模型和密钥' }
+  { id: 'google', name: 'Google 神经网络翻译', detail: '固定使用 Google 翻译主线路' }
 ];
 
 /* ---------------------------- 英式 / 美式拼写 ---------------------------- */
@@ -125,15 +125,19 @@ class TranslatorEngine {
     this.maxConcurrent = 6;
     this.stats = { requests: 0, failures: 0, lastLatencyMs: 0, lastChannel: '' };
     this.config = this.loadConfig();
+    if (this.pendingConfigSave) { this.pendingConfigSave = false; this.saveConfig(); }
     this.loadCache();
   }
 
   /* ---------- 配置 ---------- */
   loadConfig() {
-    const fallback = { channel: 'smart', ai: { endpoint: '', model: '', apiKeyEncrypted: '', apiKeyPlain: '' } };
+    const fallback = { channel: 'ai', channelPolicy: 2, ai: { endpoint: '', model: '', apiKeyEncrypted: '', apiKeyPlain: '' } };
     try {
       const raw = JSON.parse(fs.readFileSync(this.configFile, 'utf8'));
-      return { ...fallback, ...raw, ai: { ...fallback.ai, ...(raw.ai || {}) } };
+      const merged = { ...fallback, ...raw, ai: { ...fallback.ai, ...(raw.ai || {}) } };
+      // 默认通道统一改为 AI 大模型翻译（v1.0.48 起），旧配置迁移一次。
+      if (raw.channelPolicy !== 2) { merged.channel = 'ai'; merged.channelPolicy = 2; this.pendingConfigSave = true; }
+      return merged;
     } catch { return fallback; }
   }
   saveConfig() {
@@ -154,7 +158,7 @@ class TranslatorEngine {
   publicConfig() {
     const ai = this.config.ai || {};
     return {
-      channel: CHANNELS.some((item) => item.id === this.config.channel) ? this.config.channel : 'smart',
+      channel: CHANNELS.some((item) => item.id === this.config.channel) ? this.config.channel : 'ai',
       channels: CHANNELS,
       languages: LANGUAGES.map(({ id, name }) => ({ id, name })),
       ai: { endpoint: ai.endpoint || '', model: ai.model || '', hasKey: Boolean(this.aiApiKey()) },
@@ -288,7 +292,7 @@ class TranslatorEngine {
     const translated = data?.choices?.[0]?.message?.content?.trim();
     if (!response.ok || !translated) throw new Error(data?.error?.message || `AI 服务返回 ${response.status}`);
     this.stats.lastChannel = 'ai';
-    return { text: translated, detected: sourceInfo.code };
+    return { text: translated, detected: sourceInfo.code, via: 'ai' };
   }
 
   /**
@@ -302,7 +306,7 @@ class TranslatorEngine {
     const sourceInfo = LANGUAGE_MAP.get(source) || LANGUAGE_MAP.get('auto');
     const targetInfo = LANGUAGE_MAP.get(target) || LANGUAGE_MAP.get('zh-CN');
     if (targetInfo.id === 'auto') return { ok: false, error: '目标语言不能是自动检测' };
-    let channel = channelOverride || this.config.channel || 'smart';
+    let channel = channelOverride || this.config.channel || 'ai';
     if (channel === 'ai' && !this.aiReady()) channel = 'smart';
     const key = this.cacheKey(channel, sourceInfo.id, targetInfo.id, options, clean);
     if (!force) {
@@ -325,11 +329,12 @@ class TranslatorEngine {
       if (targetInfo.variant) output = applyEnglishVariant(output, targetInfo.variant);
       output = applyPunctuationRules(output, options);
       const detected = baseCode(result.detected || sourceInfo.code);
+      const usedChannel = channel === 'ai' && result.via !== 'ai' ? 'smart' : channel;
       this.stats.requests += 1; this.stats.lastLatencyMs = Date.now() - startedAt;
       const sameLanguage = detected && detected !== 'auto' && detected === baseCode(targetInfo.code) && !targetInfo.variant && !options.noPunctuation && !options.stripPeriod;
-      this.writeCache(key, { text: output, detected, at: Date.now() });
+      if (usedChannel === channel) this.writeCache(key, { text: output, detected, at: Date.now() });
       ticket.commit?.();
-      return { ok: true, text: output, detected, sameLanguage, cached: false, chars, channel, latencyMs: this.stats.lastLatencyMs };
+      return { ok: true, text: output, detected, sameLanguage, cached: false, chars, channel: usedChannel, latencyMs: this.stats.lastLatencyMs };
     } catch (error) {
       ticket.release?.();
       this.stats.failures += 1;
