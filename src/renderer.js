@@ -12,9 +12,10 @@ const STORE_KEY = 'cloudtranslate.settings.v1';
 const UPDATE_STORE_KEY = 'cloudtranslate.update.version';
 const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
-const DEFAULT_EMBEDDED_TRANSLATION = { provider: 'fast', separate: true, sendMessage: true, enterChinese: true, confirm: true, blockChinese: true, punctuation: false, autoTranslate: true, history: true, ownMessage: true, accountGroup: true, accountPosition: '顶部', sendLanguage: '英语', translationStyle: '简洁 · 回翻校对', receiveLanguage: '自动检测', readLanguage: '中文（简体）' };
+const DEFAULT_EMBEDDED_TRANSLATION = { provider: 'fast', separate: true, sendMessage: true, enterChinese: true, confirm: true, blockChinese: true, punctuation: false, autoTranslate: true, history: true, ownMessage: true, accountGroup: true, accountPosition: '顶部', sendLanguage: '英语', translationStyle: '简洁 · 回翻校对', receiveLanguage: '自动检测', readLanguage: '中文（简体）', translationFont: 'system', translationSize: 'medium', translationColor: '#eaf7ff', translationBold: false };
 
 const RELEASE_NOTES = {
+  '1.0.37': { summary: '翻译设置新增译文显示样式自定义，并仅提供 Windows 安装版。', items: ['可自由选择译文字体、字号、文字颜色和加粗效果。', '样式设置按应用窗口保存，并即时预览和生效。', '本版本仅发布 Windows 安装版，移除免安装版。'] },
   '1.0.36': { summary: '新增系统语言切换，支持简体中文和 English。', items: ['设置 → 通用新增系统语言选项，支持简体中文与 English。', '切换语言后，导航、首页、应用中心、设置、安全监控和关于页面会立即更新，并自动保存语言偏好。', '保留 WhatsApp 二维码恢复和 Signal 官方桌面端配对流程。'] },
   '1.0.35': { summary: 'WhatsApp 二维码加载恢复和 Signal 官方桌面端配对流程已优化。', items: ['WhatsApp WebView 改用更兼容的 Chrome 浏览器特征，并增加首屏长时间加载检测、一次性恢复重载和明确的失败提示。', 'Signal 不再打开无法登录的伪 Web 页面；点击后通过 Windows 官方 Microsoft Store 包安装并启动 Signal Desktop，由官方桌面端显示真实配对二维码。', '翻译设置继续保持一屏简洁布局，统一使用稳定高速 AI 翻译方案，所有开关均可自由切换。'] },
   '1.0.34': { summary: '安全监控、通讯加载体验、关闭提示和翻译设置全面升级。', items: ['新增透明实时安全监控，仅覆盖云端翻译自身数据和通讯会话分区，异常时即时提醒并支持用户确认隔离。', 'WhatsApp 与其他通讯标签增加更明确的加载/重连状态；Signal 显示官方桌面端二维码配对说明，不伪造 Web 登录页。', '翻译按钮更名为翻译设置，新增窗口名称、AI 服务、通道、翻译类型、发送消息和标点规则配置。', '关闭标签改用科技蓝确认弹窗，右键编辑名称和标签设置体验同步优化。'] },
@@ -976,6 +977,19 @@ async function askConfirmation(title, message, acceptText = '确认') {
   });
 }
 function embeddedTranslationSettings(tab) { return { ...DEFAULT_EMBEDDED_TRANSLATION, ...(tab?.translation || {}) }; }
+function applyEmbeddedTypography(tab) {
+  const config = embeddedTranslationSettings(tab); const panel = $('#embeddedAppPanel'); if (!panel) return;
+  const fonts = { system: 'system-ui, sans-serif', inter: 'Inter, system-ui, sans-serif', segoe: '"Segoe UI", system-ui, sans-serif', 'microsoft-yahei': '"Microsoft YaHei", sans-serif', serif: '"Noto Serif CJK SC", "Songti SC", serif', mono: 'ui-monospace, SFMono-Regular, Consolas, monospace' };
+  const sizes = { small: '12px', medium: '14px', large: '16px', xlarge: '18px' };
+  panel.style.setProperty('--translation-font-family', fonts[config.translationFont] || fonts.system);
+  panel.style.setProperty('--translation-font-size', sizes[config.translationSize] || sizes.medium);
+  panel.style.setProperty('--translation-font-color', /^#[0-9a-f]{6}$/i.test(config.translationColor) ? config.translationColor : '#eaf7ff');
+  panel.style.setProperty('--translation-font-weight', config.translationBold ? '700' : '400');
+  const preview = $('#embeddedTypographyPreview');
+  if (preview) { preview.style.fontFamily = fonts[config.translationFont] || fonts.system; preview.style.fontSize = sizes[config.translationSize] || sizes.medium; preview.style.color = config.translationColor || '#eaf7ff'; preview.style.fontWeight = config.translationBold ? '700' : '400'; }
+  const font = $('#embeddedTranslationFont'); const size = $('#embeddedTranslationSize'); const color = $('#embeddedTranslationColor'); const bold = $('#embeddedTranslationBoldSwitch');
+  if (font) font.value = config.translationFont; if (size) size.value = config.translationSize; if (color) color.value = config.translationColor; if (bold) { bold.classList.toggle('is-on', Boolean(config.translationBold)); bold.setAttribute('aria-checked', String(Boolean(config.translationBold))); }
+}
 function renderEmbeddedTranslationSettings() {
   const tab = activeEmbeddedTab ? embeddedTabs.get(activeEmbeddedTab) : null; if (!tab) return;
   const config = embeddedTranslationSettings(tab); const label = tab.customName || tab.name;
@@ -983,6 +997,7 @@ function renderEmbeddedTranslationSettings() {
   const switches = [['embeddedSeparateSwitch',config.separate],['embeddedSendSwitch',config.sendMessage],['embeddedEnterSwitch',config.enterChinese],['embeddedConfirmSwitch',config.confirm],['embeddedBlockChineseSwitch',config.blockChinese],['embeddedPunctuationSwitch',config.punctuation],['embeddedAutoTranslateSwitch',config.autoTranslate],['embeddedHistorySwitch',config.history],['embeddedOwnMessageSwitch',config.ownMessage],['embeddedAccountGroupSwitch',config.accountGroup]];
   switches.forEach(([id,on]) => { const el=$(`#${id}`); if (!el) return; el.classList.toggle('is-on',Boolean(on)); el.setAttribute('aria-checked',String(Boolean(on))); });
   [['embeddedAccountPosition','accountPosition'],['embeddedSendLanguage','sendLanguage'],['embeddedTranslationStyle','translationStyle'],['embeddedReceiveLanguage','receiveLanguage'],['embeddedReadLanguage','readLanguage']].forEach(([id,key]) => { const el=$(`#${id}`); if (el && config[key]) el.value=config[key]; });
+  applyEmbeddedTypography(tab);
 }
 function updateEmbeddedTranslation(key, value) { const tab=activeEmbeddedTab ? embeddedTabs.get(activeEmbeddedTab) : null; if (!tab) return; tab.translation={...embeddedTranslationSettings(tab),[key]:value}; saveEmbeddedMeta(); }
 
@@ -1111,6 +1126,8 @@ function bindAppCenter() {
   const settingSwitches = { embeddedSeparateSwitch:'separate', embeddedSendSwitch:'sendMessage', embeddedEnterSwitch:'enterChinese', embeddedConfirmSwitch:'confirm', embeddedBlockChineseSwitch:'blockChinese', embeddedPunctuationSwitch:'punctuation', embeddedAutoTranslateSwitch:'autoTranslate', embeddedHistorySwitch:'history', embeddedOwnMessageSwitch:'ownMessage', embeddedAccountGroupSwitch:'accountGroup' };
   Object.entries(settingSwitches).forEach(([id,key]) => { const el=$(`#${id}`); if (!el) return; el.onclick = (e) => { const on=!e.currentTarget.classList.contains('is-on'); e.currentTarget.classList.toggle('is-on',on); e.currentTarget.setAttribute('aria-checked',String(on)); updateEmbeddedTranslation(key,on); }; });
   [['embeddedAccountPosition','accountPosition'],['embeddedSendLanguage','sendLanguage'],['embeddedTranslationStyle','translationStyle'],['embeddedReceiveLanguage','receiveLanguage'],['embeddedReadLanguage','readLanguage']].forEach(([id,key]) => { const el=$(`#${id}`); if (el) el.addEventListener('change', (e) => updateEmbeddedTranslation(key,e.target.value)); });
+  [['embeddedTranslationFont','translationFont'],['embeddedTranslationSize','translationSize'],['embeddedTranslationColor','translationColor']].forEach(([id,key]) => { const el=$(`#${id}`); if (el) el.addEventListener('change', (e) => { updateEmbeddedTranslation(key,e.target.value); applyEmbeddedTypography(activeEmbeddedTab ? embeddedTabs.get(activeEmbeddedTab) : null); }); });
+  $('#embeddedTranslationBoldSwitch')?.addEventListener('click', (event) => { const on = !event.currentTarget.classList.contains('is-on'); event.currentTarget.classList.toggle('is-on', on); event.currentTarget.setAttribute('aria-checked', String(on)); updateEmbeddedTranslation('translationBold', on); applyEmbeddedTypography(activeEmbeddedTab ? embeddedTabs.get(activeEmbeddedTab) : null); });
   $('#embeddedTranslateSettingsClose').addEventListener('click', () => { $('#embeddedAppPanel').classList.remove('translation-open'); $('#embeddedTranslateToggle').setAttribute('aria-expanded','false'); $('#embeddedTranslateToggle').textContent='翻译设置'; });
   $('#embeddedAdvancedSettings').addEventListener('click', () => toast('当前已使用稳定高速 AI 翻译方案，无需额外选择通道', 'success'));
   $('#embeddedNetworkRetry').addEventListener('click', () => { if (activeEmbeddedTab) { if (!embeddedViews.has(activeEmbeddedTab)) activateEmbeddedTab(activeEmbeddedTab); reconnectEmbeddedTab(activeEmbeddedTab, true); } });
