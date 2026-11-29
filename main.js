@@ -5,7 +5,7 @@ const path = require('path');
 const https = require('https');
 const fs = require('fs');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const APP_VERSION = require(path.join(__dirname, 'package.json')).version;
 const RELEASE_REPO = 'bhnj06442-collab/cloud-translate';
 
@@ -294,6 +294,19 @@ ipcMain.handle('app:info', () => ({
 
 ipcMain.handle('security:scan', () => securityScan());
 ipcMain.handle('security:quarantine', (_event, filePath) => quarantineUserDataFile(filePath));
+ipcMain.handle('security:windows-status', () => new Promise((resolve) => {
+  if (process.platform !== 'win32') return resolve({ ok: false, supported: false, error: 'Windows 安全状态检查仅支持 Windows。' });
+  const script = '$d=Get-MpComputerStatus | Select-Object AMServiceEnabled,AntivirusEnabled,RealTimeProtectionEnabled,AntivirusSignatureLastUpdated; $f=Get-NetFirewallProfile | Select-Object Name,Enabled; [pscustomobject]@{defender=$d;firewall=$f;checkedAt=(Get-Date).ToString("o")} | ConvertTo-Json -Depth 5 -Compress';
+  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true, timeout: 12000, maxBuffer: 1024 * 1024 }, (error, stdout) => {
+    if (error) return resolve({ ok: false, supported: true, error: `无法读取 Windows 安全状态：${error.message}` });
+    try { resolve({ ok: true, supported: true, ...JSON.parse(stdout) }); }
+    catch { resolve({ ok: false, supported: true, error: 'Windows 安全状态返回格式无效。' }); }
+  });
+}));
+ipcMain.handle('security:open-windows', () => {
+  if (process.platform !== 'win32') return { ok: false, error: '当前平台没有 Windows 安全中心。' };
+  return Promise.resolve(shell.openExternal('windowsdefender:')).then((error) => error ? { ok: false, error } : { ok: true });
+});
 
 ipcMain.handle('translation:request', async (_event, payload = {}) => {
   const endpoint = String(payload.endpoint || '').trim();

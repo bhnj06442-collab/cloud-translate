@@ -1,7 +1,7 @@
 {
   "name": "cloudtranslate",
   "productName": "云端翻译",
-  "version": "1.0.35",
+  "version": "1.0.36",
   "description": "云端翻译 - 赛博科技蓝风格的多语言翻译工作台",
   "main": "main.js",
   "author": {

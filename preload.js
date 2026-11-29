@@ -48,6 +48,8 @@ contextBridge.exposeInMainWorld('hello', {
   },
   applyUpdate: (version) => ipcRenderer.invoke('app:apply-update', version),
   securityScan: () => ipcRenderer.invoke('security:scan'),
+  securityWindowsStatus: () => ipcRenderer.invoke('security:windows-status'),
+  openWindowsSecurity: () => ipcRenderer.invoke('security:open-windows'),
   onSecurityAlert: (cb) => {
     if (typeof cb !== 'function') return () => {};
     const handler = (_event, payload) => cb(payload);

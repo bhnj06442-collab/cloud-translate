@@ -15,6 +15,7 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { provider: 'fast', separate: true, sendMessage: true, enterChinese: true, confirm: true, blockChinese: true, punctuation: false, autoTranslate: true, history: true, ownMessage: true, accountGroup: true, accountPosition: '顶部', sendLanguage: '英语', translationStyle: '简洁 · 回翻校对', receiveLanguage: '自动检测', readLanguage: '中文（简体）' };
 
 const RELEASE_NOTES = {
+  '1.0.36': { summary: '新增系统语言切换，支持简体中文和 English。', items: ['设置 → 通用新增系统语言选项，支持简体中文与 English。', '切换语言后，导航、首页、应用中心、设置、安全监控和关于页面会立即更新，并自动保存语言偏好。', '保留 WhatsApp 二维码恢复和 Signal 官方桌面端配对流程。'] },
   '1.0.35': { summary: 'WhatsApp 二维码加载恢复和 Signal 官方桌面端配对流程已优化。', items: ['WhatsApp WebView 改用更兼容的 Chrome 浏览器特征，并增加首屏长时间加载检测、一次性恢复重载和明确的失败提示。', 'Signal 不再打开无法登录的伪 Web 页面；点击后通过 Windows 官方 Microsoft Store 包安装并启动 Signal Desktop，由官方桌面端显示真实配对二维码。', '翻译设置继续保持一屏简洁布局，统一使用稳定高速 AI 翻译方案，所有开关均可自由切换。'] },
   '1.0.34': { summary: '安全监控、通讯加载体验、关闭提示和翻译设置全面升级。', items: ['新增透明实时安全监控，仅覆盖云端翻译自身数据和通讯会话分区，异常时即时提醒并支持用户确认隔离。', 'WhatsApp 与其他通讯标签增加更明确的加载/重连状态；Signal 显示官方桌面端二维码配对说明，不伪造 Web 登录页。', '翻译按钮更名为翻译设置，新增窗口名称、AI 服务、通道、翻译类型、发送消息和标点规则配置。', '关闭标签改用科技蓝确认弹窗，右键编辑名称和标签设置体验同步优化。'] },
   '1.0.33': {
@@ -257,6 +258,7 @@ const DEFAULT_SETTINGS = {
   minimizeToTray: false,
   notifications: true,
   autoStart: false,
+  language: 'zh-CN',
   translationProvider: 'demo',
   translationEndpoint: '',
   translationModel: '',
@@ -271,8 +273,10 @@ const PAGE_TITLES = {
   security: '安全诊断',
   about: '关于'
 };
+const PAGE_TITLES_EN = { home: 'Home', translate: 'Translator', appcenter: 'App Center', settings: 'Settings', security: 'Security', about: 'About' };
 
 const THEME_LABELS = { dark: '赛博深色', light: '冰川浅色' };
+const THEME_LABELS_EN = { dark: 'Cyber Dark', light: 'Glacier Light' };
 
 let settings = loadSettings();
 const startedAt = Date.now();
@@ -288,7 +292,8 @@ function loadSettings() {
   try {
     const raw = localStorage.getItem(STORE_KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw), autoUpdate: true };
+    const parsed = JSON.parse(raw);
+    return { ...DEFAULT_SETTINGS, ...parsed, language: parsed.language === 'en-US' ? 'en-US' : 'zh-CN', autoUpdate: true };
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
@@ -300,6 +305,89 @@ function saveSettings() {
   } catch {
     /* 忽略存储异常 */
   }
+}
+
+function applyLanguage() {
+  const en = settings.language === 'en-US';
+  const text = (selector, zh, english) => { const node = $(selector); if (node) node.textContent = en ? english : zh; };
+  const attr = (selector, name, zh, english) => { const node = $(selector); if (node) node.setAttribute(name, en ? english : zh); };
+  document.documentElement.lang = en ? 'en' : 'zh-CN';
+  const nav = { home: ['首页', 'Home'], appcenter: ['应用中心', 'App Center'], settings: ['设置', 'Settings'], security: ['安全监控', 'Security'], about: ['关于', 'About'] };
+  Object.entries(nav).forEach(([page, labels]) => text(`.nav-item[data-page="${page}"] span`, labels[0], labels[1]));
+  text('#page-home .hero-sub', '多语言即时互译工作台。界面框架、主题系统与应用中心已就绪，打开应用即可在同一工作区内处理沟通内容。', 'An instant multilingual translation workspace with an integrated app center for everyday communication.');
+  text('#btnGoAppCenter', '进入应用中心', 'Open App Center');
+  text('#page-appcenter .page-head h1', '应用中心', 'App Center');
+  text('#page-appcenter .page-head p', 'WhatsApp 和 Telegram 在云端翻译内部打开；Signal 使用官方桌面端显示真实二维码。', 'WhatsApp and Telegram open inside Cloud Translate; Signal uses the official desktop app for its real QR code.');
+  attr('#appSearch', 'placeholder', '搜索应用或标签…', 'Search apps or tags…');
+  text('#appEmpty p', '没有匹配的应用，换个关键词试试。', 'No matching apps. Try another keyword.');
+  text('#page-settings .page-head h1', '设置', 'Settings');
+  text('#page-settings .page-head p', '所有偏好保存在本地，重启应用后自动恢复。', 'Preferences are stored locally and restored after restart.');
+  text('#page-security .page-head h1', '安全实时监控中心', 'Security Monitor');
+  text('#page-security .page-head p', '透明监控云端翻译自身数据与通讯会话分区。发现异常时立即提醒，由你确认处理。', 'Cloud Translate data and communication sessions are monitored transparently. You decide how to handle alerts.');
+  text('#page-security .security-summary .stat-label', '安全防护', 'Protection');
+  text('#securityScore', '持续监测中', 'Monitoring');
+  text('#securityScanMeta', '仅监控云端翻译自身数据和通讯会话分区，发现风险时提醒你确认处理。', 'Only Cloud Translate data and communication sessions are monitored. You decide how to handle alerts.');
+  text('#page-security .security-live-indicator', '监控中', 'Monitoring');
+  text('#btnSecurityScan', '立即检查', 'Check now');
+  text('#page-security .security-windows-card .card-head h2', 'Windows 系统安全状态', 'Windows security status');
+  text('#page-security .security-windows-card .stat-label:nth-of-type(1)', 'Microsoft Defender', 'Microsoft Defender');
+  text('#page-security .security-windows-card .stat-label:nth-of-type(2)', 'Windows 防火墙', 'Windows Firewall');
+  text('#securityDefenderStatus', '待检查', 'Not checked');
+  text('#securityFirewallStatus', '待检查', 'Not checked');
+  text('#page-security .security-note', '只读取 Windows Defender 和防火墙状态，不修改系统设置，不接管电脑，也不会扫描你的私人文件。', 'Reads Windows Defender and firewall status only. It does not change system settings, control your computer, or scan private files.');
+  text('#btnWindowsSecurityCheck', '立即检查', 'Check now');
+  text('#btnOpenWindowsSecurity', '打开 Windows 安全中心', 'Open Windows Security');
+  text('#page-about .page-head h1', '关于', 'About');
+  text('#page-about .page-head p', '云端翻译 · Cloud Translate', 'Cloud Translate');
+  text('#btnCheckUpdate', '检查更新', 'Check for updates');
+  text('#themeLabel', en ? THEME_LABELS_EN[resolvedTheme()] : THEME_LABELS[resolvedTheme()], en ? THEME_LABELS_EN[resolvedTheme()] : THEME_LABELS[resolvedTheme()]);
+  text('#statTheme', en ? THEME_LABELS_EN[resolvedTheme()] : THEME_LABELS[resolvedTheme()], en ? THEME_LABELS_EN[resolvedTheme()] : THEME_LABELS[resolvedTheme()]);
+  text('#themeSegment button[data-theme-value="light"]', '浅色', 'Light');
+  text('#themeSegment button[data-theme-value="dark"]', '深色', 'Dark');
+  text('#themeSegment button[data-theme-value="system"]', '跟随系统', 'System');
+  text('#embeddedTranslateToggle', $('#embeddedAppPanel')?.classList.contains('translation-open') ? '关闭设置' : '翻译设置', $('#embeddedAppPanel')?.classList.contains('translation-open') ? 'Close settings' : 'Translation settings');
+  text('#embeddedReload', '刷新', 'Refresh');
+  text('#embeddedClose', '关闭', 'Close');
+
+  const settingRows = $$('#page-settings .setting-row');
+  const rows = en ? [
+    ['Theme mode', 'Cyber Dark / Glacier Light, or follow the system.'],
+    ['Neon accent', 'Used for highlights, buttons and effects.'],
+    ['Background grid', 'Show the tech grid and scan-line atmosphere.'],
+    ['Interface motion', 'Disable transitions and light effects to reduce motion.'],
+    ['System language', 'Choose the Cloud Translate display language. The choice is saved.'],
+    ['Enable notifications', 'Allow update and runtime status notifications.'],
+    ['Start with system', 'Launch Cloud Translate automatically when you sign in to Windows.'],
+    ['Minimize to tray on close', 'Keep Cloud Translate running in the background for quick recovery.'],
+    ['Automatic update checks', 'Sync versions on startup, restore and focus, then notify you about updates.'],
+    ['Reset all settings', 'Restore the default theme, accent and motion preferences.']
+  ] : [
+    ['主题模式', '赛博深色 / 冰川浅色，或跟随系统。'],
+    ['霓虹主题色', '用于高亮、按钮与光效。'],
+    ['背景网格', '显示科技网格与扫描线氛围。'],
+    ['界面动效', '关闭后减少过渡与光效动画。'],
+    ['系统语言', '切换云端翻译界面的显示语言，重启后仍会保留。'],
+    ['启用通知', '允许云端翻译显示更新和运行状态通知。'],
+    ['开机自启动', '登录 Windows 后自动启动云端翻译。'],
+    ['关闭时最小化到托盘', '开启后保留云端翻译在后台运行，方便快速恢复窗口。'],
+    ['自动检查更新', '应用启动、恢复显示或重新获得焦点时自动同步版本，发现更新后立即提醒。'],
+    ['重置全部设置', '恢复默认主题、霓虹色与动效偏好。']
+  ];
+  settingRows.forEach((row, index) => {
+    const strong = $('.setting-text strong', row); const paragraph = $('.setting-text p', row); const copy = rows[index];
+    if (strong && copy) { if (index === 8 && strong.firstChild) strong.firstChild.nodeValue = `${copy[0]} `; else strong.textContent = copy[0]; }
+    if (paragraph && copy) paragraph.textContent = copy[1];
+  });
+  text('#page-settings > .card:nth-of-type(2) .card-head h2', '外观', 'Appearance');
+  text('#page-settings > .card:nth-of-type(3) .card-head h2', '通用', 'General');
+  const forcedTag = $('.tag', settingRows[8]); if (forcedTag) forcedTag.textContent = en ? 'Always on' : '系统强制开启';
+  text('#btnReset', '重置', 'Reset');
+  const languageSelect = $('#systemLanguage');
+  if (languageSelect) { languageSelect.value = settings.language; languageSelect.setAttribute('aria-label', en ? 'System language' : '系统语言'); }
+  const titles = en ? PAGE_TITLES_EN : PAGE_TITLES;
+  const activePage = $('.page.is-active')?.id?.replace('page-', '');
+  if (activePage && titles[activePage]) $('#pageTitle').textContent = titles[activePage];
+  if (typeof renderApps === 'function' && $('#appGrid')) renderApps();
 }
 
 /* ---------------------------- 主题 ---------------------------- */
@@ -351,6 +439,7 @@ function applyTheme() {
   if (api.setNativeTheme) {
     Promise.resolve(api.setNativeTheme(settings.theme)).catch(() => {});
   }
+  applyLanguage();
 }
 
 function syncNativeSettings() {
@@ -380,7 +469,7 @@ function goTo(page) {
   }
   $$('.page').forEach((el) => el.classList.toggle('is-active', el.id === `page-${page}`));
   $$('.nav-item').forEach((el) => el.classList.toggle('is-active', el.dataset.page === page));
-  $('#pageTitle').textContent = PAGE_TITLES[page];
+  $('#pageTitle').textContent = (settings.language === 'en-US' ? PAGE_TITLES_EN : PAGE_TITLES)[page];
   $('#content').scrollTop = 0;
 }
 
@@ -577,17 +666,17 @@ const GLYPHS = {
 const APPS = [
   {
     id: 'whatsapp', name: 'WhatsApp', version: 'v2.26', category: 'communication',
-    desc: '连接 WhatsApp 桌面端，集中处理消息、文件与跨语言沟通。',
+    desc: '连接 WhatsApp 桌面端，集中处理消息、文件与跨语言沟通。', descEn: 'Connect WhatsApp for messages, files and multilingual communication.',
     tags: ['通讯', '消息'], rating: 4.8, size: '118 MB', glyph: 'whatsapp'
   },
   {
     id: 'signal', name: 'Signal', version: 'v7.4', category: 'communication',
-    desc: '安装并启动官方 Signal Desktop，由官方窗口显示真实二维码完成设备配对。',
+    desc: '安装并启动官方 Signal Desktop，由官方窗口显示真实二维码完成设备配对。', descEn: 'Install Signal Desktop and pair your device with its official QR code.',
     tags: ['隐私', '安全'], rating: 4.8, size: '96 MB', glyph: 'signal'
   },
   {
     id: 'telegram', name: 'Telegram', version: 'v5.10', category: 'communication',
-    desc: '快速连接 Telegram，管理频道、群组与多设备消息内容。',
+    desc: '快速连接 Telegram，管理频道、群组与多设备消息内容。', descEn: 'Connect Telegram to manage channels, groups and multi-device messages.',
     tags: ['频道', '群组'], rating: 4.7, size: '104 MB', glyph: 'telegram'
   }
 ];
@@ -613,15 +702,16 @@ const NETWORK_STATE_LABELS = { online: '在线', connecting: '连接中', retryi
 
 function appCardHtml(app) {
   const tagHtml = app.tags.map((t) => `<span class="tag tag-muted">${t}</span>`).join('');
+  const english = settings.language === 'en-US';
   return `
     <article class="app-card" data-id="${app.id}">
       <div class="app-card-top">
         <div class="app-icon">${GLYPHS[app.glyph] || GLYPHS.engine}</div>
         <div class="app-title"><strong>${app.name}</strong><span class="mono-label">${app.version} · 通讯应用</span></div>
       </div>
-      <p class="app-desc">${app.desc}</p>
+      <p class="app-desc">${english ? app.descEn : app.desc}</p>
       <div class="app-tags">${tagHtml}</div>
-      <div class="app-foot"><span class="app-stat">★ ${app.rating} · ${app.size}</span><button class="btn btn-primary btn-sm" data-action="open">${app.id === 'signal' ? '安装并打开' : '打开'}</button></div>
+      <div class="app-foot"><span class="app-stat">★ ${app.rating} · ${app.size}</span><button class="btn btn-primary btn-sm" data-action="open">${english ? (app.id === 'signal' ? 'Install & open' : 'Open') : (app.id === 'signal' ? '安装并打开' : '打开')}</button></div>
     </article>`;
 }
 
@@ -1249,14 +1339,35 @@ async function showSecurityAlert(payload) { const files = payload?.files || []; 
 
 是否立即打开安全监控中心查看证据？`, '查看并处理'); if (ok) { goTo('security'); renderSecurityScan(payload.result); } }
 
+function renderWindowsSecurityStatus(result) {
+  const en = settings.language === 'en-US';
+  const meta = $('#securityWindowsMeta'); const defender = $('#securityDefenderStatus'); const firewall = $('#securityFirewallStatus');
+  if (!meta || !defender || !firewall) return;
+  if (!result?.ok) {
+    meta.textContent = en ? 'Unavailable' : '暂不可用';
+    defender.textContent = result?.supported === false ? (en ? 'Windows only' : '仅支持 Windows') : (en ? 'Check failed' : '检查失败');
+    firewall.textContent = en ? 'Check failed' : '检查失败';
+    return;
+  }
+  const d = result.defender || {};
+  const f = Array.isArray(result.firewall) ? result.firewall : [result.firewall].filter(Boolean);
+  const defenderOn = Boolean(d.AMServiceEnabled && d.AntivirusEnabled && d.RealTimeProtectionEnabled);
+  const firewallOn = f.length > 0 && f.every((item) => Boolean(item.Enabled));
+  defender.textContent = defenderOn ? (en ? 'Protected' : '防护正常') : (en ? 'Needs attention' : '需要关注');
+  firewall.textContent = firewallOn ? (en ? 'Enabled' : '已启用') : (en ? 'Needs attention' : '需要关注');
+  defender.className = defenderOn ? 'security-pass' : 'security-warn'; firewall.className = firewallOn ? 'security-pass' : 'security-warn';
+  meta.textContent = result.checkedAt ? new Date(result.checkedAt).toLocaleTimeString() : (en ? 'Checked' : '已检查');
+}
+
 async function runSecurityScan() {
   const button = $('#btnSecurityScan');
   button.disabled = true;
-  button.textContent = '扫描中…';
-  const result = await api.securityScan?.().catch?.(() => null);
+  button.textContent = settings.language === 'en-US' ? 'Checking…' : '检查中…';
+  const [result, windowsStatus] = await Promise.all([api.securityScan?.().catch?.(() => null), api.securityWindowsStatus?.().catch?.(() => null)]);
   if (result) renderSecurityScan(result); else toast('安全诊断 IPC 未响应', 'warn');
+  renderWindowsSecurityStatus(windowsStatus);
   button.disabled = false;
-  button.textContent = '重新扫描';
+  button.textContent = settings.language === 'en-US' ? 'Check again' : '重新检查';
 }
 
 function showReleaseAnnouncement(version) {
@@ -1321,6 +1432,13 @@ function bindEvents() {
     toast('霓虹主题色已更新');
   });
 
+  $('#systemLanguage')?.addEventListener('change', (event) => {
+    settings.language = event.target.value === 'en-US' ? 'en-US' : 'zh-CN';
+    saveSettings();
+    applyLanguage();
+    toast(settings.language === 'en-US' ? 'Language changed to English' : '系统语言已切换为简体中文', 'success');
+  });
+
   $('#gridSwitch').addEventListener('click', () => {
     settings.grid = !settings.grid;
     saveSettings();
@@ -1370,6 +1488,20 @@ function bindEvents() {
 
   $('#btnGoAppCenter').addEventListener('click', () => goTo('appcenter'));
   $('#btnSecurityScan').addEventListener('click', runSecurityScan);
+  $('#btnWindowsSecurityCheck')?.addEventListener('click', async () => {
+    const button = $('#btnWindowsSecurityCheck');
+    button.disabled = true;
+    button.textContent = settings.language === 'en-US' ? 'Checking…' : '检查中…';
+    const result = await api.securityWindowsStatus?.().catch?.(() => null);
+    renderWindowsSecurityStatus(result);
+    button.disabled = false;
+    button.textContent = settings.language === 'en-US' ? 'Check now' : '立即检查';
+    if (!result?.ok) toast(result?.error || (settings.language === 'en-US' ? 'Windows security status is unavailable' : 'Windows 安全状态暂不可用'), 'warn');
+  });
+  $('#btnOpenWindowsSecurity')?.addEventListener('click', async () => {
+    const result = await api.openWindowsSecurity?.().catch?.(() => null);
+    if (!result?.ok) toast(result?.error || (settings.language === 'en-US' ? 'Unable to open Windows Security' : '无法打开 Windows 安全中心'), 'warn');
+  });
   api.onSecurityAlert?.(showSecurityAlert);
 
   // 其他示例开关
