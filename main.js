@@ -370,7 +370,7 @@ ipcMain.handle('translation:request', async (_event, payload = {}) => {
   });
 });
 
-ipcMain.handle('app:system-memory', () => app.getSystemMemoryInfo());
+ipcMain.handle('app:system-memory', () => typeof process.getSystemMemoryInfo === 'function' ? process.getSystemMemoryInfo() : { free: 0, total: 0 });
 
 ipcMain.handle('theme:set', (_event, theme) => {
   if (['light', 'dark', 'system'].includes(theme)) nativeTheme.themeSource = theme;

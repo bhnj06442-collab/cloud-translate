@@ -15,6 +15,7 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { provider: 'fast', separate: true, sendMessage: true, enterChinese: true, confirm: true, blockChinese: true, punctuation: false, autoTranslate: true, history: true, ownMessage: true, accountGroup: true, accountPosition: '顶部', sendLanguage: '英语', translationStyle: '简洁 · 回翻校对', receiveLanguage: '自动检测', readLanguage: '中文（简体）', translationFont: 'system', translationSize: '14', translationColor: '#eaf7ff', translationBold: false };
 
 const RELEASE_NOTES = {
+  '1.0.40': { summary: '修复翻译设置加粗开关实际渲染和 Electron 内存接口兼容性。', items: ['修复嵌入翻译设置开关被通用开关逻辑重复绑定的问题。', '加粗选项现在会真实保存并应用 700 字重。', '修复部分 Electron 环境中系统内存接口不存在时的控制台错误。'] },
   '1.0.39': { summary: '加入本机账户登录注册，更新保留登录状态。', items: ['首次使用需注册用户名和密码，用户名支持中文；未登录无法进入翻译器。', '账户密码使用主进程 scrypt 哈希保存到本机安全数据目录，不写入网页存储。', '登录状态在应用更新后保留，只有主动退出登录或卸载并清除应用数据后才需要重新登录。'] },
   '1.0.38': { summary: '修复 WhatsApp 二维码恢复、Signal 安装流程，并重新整理翻译设置。', items: ['WhatsApp 使用与 Electron Chromium 匹配的兼容 User-Agent，并增加二维码检测和分阶段连接恢复。', 'Signal 改用官方 winget 包 OpenWhisperSystems.Signal 安装，不再错误指定 Microsoft Store 源。', '翻译设置改为翻译通道，并将字号改为 12、14、16、18、20、24 px 数字选择。'] },
   '1.0.37': { summary: '翻译设置新增译文显示样式自定义，并仅提供 Windows 安装版。', items: ['可自由选择译文字体、字号、文字颜色和加粗效果。', '样式设置按应用窗口保存，并即时预览和生效。', '本版本仅发布 Windows 安装版，移除免安装版。'] },
@@ -1572,6 +1573,7 @@ function bindEvents() {
 
   // 其他示例开关
   $$('.switch:not(:disabled)').forEach((sw) => {
+    if (sw.closest('#embeddedAppPanel')) return;
     if (sw.id === 'motionSwitch' || sw.id === 'gridSwitch' || sw.id === 'autoUpdateSwitch' || sw.id === 'traySwitch' || sw.id === 'notificationSwitch' || sw.id === 'autoStartSwitch') return;
     sw.addEventListener('click', () => {
       const on = !sw.classList.contains('is-on');
