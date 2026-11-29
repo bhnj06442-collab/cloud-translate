@@ -1,18 +1,27 @@
-# 云端翻译 v1.0.41
+# 云端翻译 v1.0.42
 
 发布日期：2026-11-29
 
-本版本继续以正式版维护，重点优化 WhatsApp 二维码加载恢复、Signal 官方安装启动和翻译设置的稳定性与清晰度。
+本版本针对 WhatsApp 二维码无法显示，以及 Signal 已安装仍无法打开的问题进行强制修复。
 
-## 主要改动
+## WhatsApp 二维码
 
-- WhatsApp 二维码加入连续检测轮询，不再只依赖一次固定等待。
-- WhatsApp 首次恢复时仅清理对应 WebView 分区缓存，不清理登录数据；随后优先使用忽略缓存重载，减少二维码长时间空白或加载失败。
-- Signal 安装保留官方 `OpenWhisperSystems.Signal` winget 包作为首选。失败后自动尝试官方 Microsoft Store 产品 ID `XP89119P9F2PC`。
-- Signal 安装失败时返回各通道的退出码、输出详情和官方安装入口，不再只显示笼统的“安装失败”。安装成功后增加等待和启动重试，改善刚安装完成时无法打开的问题。
-- 翻译设置继续采用“翻译通道、翻译行为、译文样式、高级选项”的清晰分区。译文字体、数字字号、颜色和加粗仍会即时保存并应用到当前应用窗口。
-- Windows 正式构建脚本不再生成免安装 ZIP，构建清单只保留 Windows 安装版及其 SHA-256。
+- 二维码检测不再把页面中任意隐藏 canvas 视为成功。
+- 只有可见、宽高均至少 120 px 的二维码元素才会判定为已加载。
+- 首次恢复会清理对应 WebView 的缓存、Service Worker、Cache Storage、AppCache、文件缓存和着色器缓存。
+- 恢复流程保留 Cookie、本地存储和 IndexedDB，尽量不影响已完成的 WhatsApp 登录状态。
+- 清理后使用忽略缓存重新加载，并继续执行二维码轮询和重连。
 
-## 安全与兼容性
+## Signal 官方安装与启动
 
-Signal 不被伪造为网页二维码，也不会将未经确认来源的第三方二进制直接捆绑进云端翻译安装包。Signal 登录二维码由官方 Signal Desktop 生成。WhatsApp 的缓存恢复不会删除持久登录数据。
+- 首选 `winget` 的官方 `OpenWhisperSystems.Signal` 包，并明确指定 `winget` 源。
+- 失败后尝试 Signal 官方 Windows 页面指向的 Microsoft Store 产品 ID `XP89119P9F2PCQ`，并明确指定 `msstore` 源。
+- 如果 Signal 已经安装，点击应用中心会直接启动，不再重复安装。
+- Microsoft Store 版本使用精确的 Start Apps 名称启动，避免误启动其他同名或相似应用。
+- 仍不捆绑未经确认来源的第三方二进制。Signal 官方 Windows 下载页明确指向 Microsoft Store，二维码和配对界面由官方 Signal Desktop 提供。
+
+## 验证
+
+- JavaScript 语法检查通过。
+- 全新用户数据下 WhatsApp 可见二维码检测通过。
+- 中文账户注册、持久登录、翻译字体和字号回归测试通过。

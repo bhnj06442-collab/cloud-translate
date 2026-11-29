@@ -412,6 +412,19 @@ ipcMain.handle('webview:clear-cache', async (_event, partitionName) => {
   catch (error) { return { ok: false, partition, error: error.message }; }
 });
 
+ipcMain.handle('webview:repair-whatsapp', async (_event, partitionName) => {
+  const partition = String(partitionName || '');
+  if (!/^persist:cloudtranslate-tab-[a-z0-9-]+$/i.test(partition)) return { ok: false, error: '无效的通讯应用分区' };
+  try {
+    const guestSession = session.fromPartition(partition);
+    await guestSession.clearCache();
+    await guestSession.clearStorageData({ storages: ['appcache', 'filesystem', 'shadercache', 'serviceworkers', 'cachestorage'] });
+    return { ok: true, partition, preserved: ['cookies', 'localstorage', 'indexdb'] };
+  } catch (error) {
+    return { ok: false, partition, error: error.message };
+  }
+});
+
 ipcMain.handle('webview:memory', async (event, webContentsIds = []) => {
   if (!Array.isArray(webContentsIds)) return { ok: false, error: '参数必须是数组' };
   const ids = webContentsIds.map(Number).filter((id) => Number.isInteger(id) && id > 0).slice(0, 12);
@@ -448,9 +461,9 @@ const COMMUNICATION_PACKAGES = {
   telegram: { id: '9NZTWSQNTD0S', page: 'https://apps.microsoft.com/detail/9nztwsqntd0s' }
 };
 
-function runWingetInstall(id, sender, appId, attempt, page) {
+function runWingetInstall(id, source, sender, appId, attempt, page) {
   return new Promise((resolve) => {
-    const args = ['install', '--id', id, '--exact', '--accept-source-agreements', '--accept-package-agreements', '--silent'];
+    const args = ['install', '--id', id, '--exact', '--source', source, '--accept-source-agreements', '--accept-package-agreements', '--silent'];
     let output = '';
     const installer = spawn('winget', args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const sendProgress = (percent, message) => { if (!sender.isDestroyed()) sender.send('app:install-progress', { appId, percent, message }); };
@@ -467,11 +480,15 @@ ipcMain.handle('app:install-communication', async (event, appId) => {
   if (!packageInfo) return { ok: false, appId, error: '不支持的通讯应用' };
   if (process.platform !== 'win32') return { ok: false, appId, error: '真实安装目前仅支持 Windows', officialPage: packageInfo.page };
   if (communicationInstalls.has(appId)) return { ok: false, appId, error: '该应用正在安装中' };
+  if (appId === 'signal') {
+    const alreadyRunning = await launchSignalDesktop();
+    if (alreadyRunning?.ok) return { ok: true, appId, installed: true, alreadyInstalled: true, method: alreadyRunning.via || 'Signal Desktop' };
+  }
   const sender = event.sender;
   const task = new Promise((resolve) => {
     (async () => {
-      const attempts = [await runWingetInstall(packageInfo.id, sender, appId, 1, packageInfo.page)];
-      if (!attempts[0].ok && appId === 'signal' && packageInfo.storeId) attempts.push(await runWingetInstall(packageInfo.storeId, sender, appId, 2, packageInfo.page));
+      const attempts = [await runWingetInstall(packageInfo.id, 'winget', sender, appId, 1, packageInfo.page)];
+      if (!attempts[0].ok && appId === 'signal' && packageInfo.storeId) attempts.push(await runWingetInstall(packageInfo.storeId, 'msstore', sender, appId, 2, packageInfo.page));
       const successful = attempts.find((item) => item.ok);
       if (successful) {
         if (!sender.isDestroyed()) sender.send('app:install-progress', { appId, percent: 100, message: '安装完成' });
@@ -508,9 +525,9 @@ function launchSignalDesktop() {
       child.once('spawn', () => { child.unref(); resolve({ ok: true, native: true, executable }); });
     });
   }
-  // Microsoft Store 包的可执行文件路径可能被系统隐藏，使用 Start Apps 注册表入口启动。
+  // Microsoft Store 包的可执行文件路径可能被系统隐藏，使用精确的 Start Apps 注册表入口启动。
   return new Promise((resolve) => {
-    const command = '$app = Get-StartApps | Where-Object { $_.Name -match "Signal" } | Select-Object -First 1; if (-not $app) { exit 1 }; Start-Process ("shell:AppsFolder\\" + $app.AppID)';
+    const command = '$app = Get-StartApps | Where-Object { $_.Name -eq "Signal" -or $_.Name -eq "Signal Private Messenger" } | Select-Object -First 1; if (-not $app) { exit 1 }; Start-Process explorer.exe ("shell:AppsFolder\\" + $app.AppID)';
     const launcher = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command], { detached: true, stdio: 'ignore', windowsHide: true });
     launcher.once('error', (error) => resolve({ ok: false, error: `无法启动 Signal Desktop：${error.message}` }));
     launcher.once('close', (code) => resolve(code === 0 ? { ok: true, native: true, via: 'StartApps' } : { ok: false, error: '找不到已安装的 Signal Desktop，请先点击安装。', officialPage: 'https://signal.org/download/' }));
