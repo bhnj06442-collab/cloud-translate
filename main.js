@@ -20,6 +20,10 @@ let tray = null;
 let minimizeToTray = false;
 let isQuitting = false;
 let isInstallingUpdate = false;
+let securityWatcher = null;
+let securityWatchTimer = null;
+let lastSecurityAlertKey = '';
+let securityMonitorStarted = false;
 
 function isAllowedEmbeddedUrl(value) {
   try {
@@ -33,6 +37,7 @@ function isAllowedEmbeddedUrl(value) {
 const SECURITY_WEBVIEW_HOSTS = ['web.whatsapp.com', 'web.telegram.org', 'signal.org'];
 const SECURITY_SCAN_FILES = ['main.js', 'preload.js', 'src/index.html', 'src/renderer.js', 'package.json'];
 const SECURITY_QUARANTINE_DIR = 'security-quarantine';
+const SECURITY_SUSPICIOUS_EXTENSIONS = /\.(exe|dll|ps1|vbs|cmd|bat|scr|com|hta|js|jse|wsf)$/i;
 
 function isPathInside(parent, candidate) {
   const relative = path.relative(path.resolve(parent), path.resolve(candidate));
@@ -58,8 +63,20 @@ function securityScan() {
   add('packaging', writableInstall ? 'info' : 'pass', '安装包运行状态', writableInstall ? '当前为开发/未打包运行模式，文件完整性结论仅供开发诊断。' : '当前为已打包应用运行模式。', writableInstall ? '发布版本应使用签名安装包' : '当前配置安全');
   const userData = app.getPath('userData');
   let reviewFiles = [];
-  try { reviewFiles = fs.readdirSync(userData, { withFileTypes: true }).filter((entry) => entry.isFile() && /\.(exe|dll|ps1|vbs|cmd|bat)$/i.test(entry.name)).map((entry) => path.join(userData, entry.name)).slice(0, 20); } catch { /* 诊断不能因目录读取失败而阻塞应用 */ }
-  add('user-data-review', reviewFiles.length ? 'warn' : 'pass', '应用数据目录检查', reviewFiles.length ? `发现 ${reviewFiles.length} 个位于应用数据目录根部的可执行脚本或二进制文件。它们不会被自动删除，需要用户逐项确认。` : '未发现位于应用数据目录根部的可执行脚本或二进制文件。', reviewFiles.length ? '仅可隔离到应用专属隔离目录' : '当前未发现需要隔离的项目');
+  const collect = (dir, depth = 0) => {
+    if (depth > 3 || reviewFiles.length >= 100) return;
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const candidate = path.join(dir, entry.name);
+      if (entry.name === SECURITY_QUARANTINE_DIR || isPathInside(path.join(userData, SECURITY_QUARANTINE_DIR), candidate)) continue;
+      if (entry.isDirectory()) collect(candidate, depth + 1);
+      else if (entry.isFile() && SECURITY_SUSPICIOUS_EXTENSIONS.test(entry.name)) reviewFiles.push(candidate);
+      if (reviewFiles.length >= 100) break;
+    }
+  };
+  collect(userData);
+  add('user-data-review', reviewFiles.length ? 'warn' : 'pass', '应用数据目录检查', reviewFiles.length ? `在云端翻译自身数据目录及通讯会话数据中发现 ${reviewFiles.length} 个需要复核的脚本或二进制文件。不会自动删除，需要你逐项确认。` : '未发现位于云端翻译自身数据范围内的可疑脚本或二进制文件。', reviewFiles.length ? '查看证据后，可逐项隔离；删除前仍需再次确认' : '当前未发现需要隔离的项目');
   return { ok: true, scannedAt: new Date().toISOString(), appVersion: APP_VERSION, userData, hashes, reviewFiles, findings };
 }
 
@@ -159,6 +176,38 @@ function createWindow() {
   });
 }
 
+function notifySecurityMonitor(reason = '应用数据发生变化') {
+  clearTimeout(securityWatchTimer);
+  securityWatchTimer = setTimeout(() => {
+    const result = securityScan();
+    const suspicious = result.reviewFiles || [];
+    const key = suspicious.map((file) => `${file}:${sha256FileSync(file) || ''}`).join('|');
+    if (suspicious.length && key !== lastSecurityAlertKey && mainWindow && !mainWindow.isDestroyed()) {
+      lastSecurityAlertKey = key;
+      mainWindow.webContents.send('security:alert', { reason, result, files: suspicious });
+    }
+  }, 320);
+}
+
+function startSecurityMonitor() {
+  if (securityMonitorStarted) return;
+  securityMonitorStarted = true;
+  const userData = app.getPath('userData');
+  try {
+    securityWatcher = fs.watch(userData, { recursive: true }, (_event, filename) => {
+      if (!filename || String(filename).includes(SECURITY_QUARANTINE_DIR)) return;
+      notifySecurityMonitor(`监控范围内文件发生变化：${filename}`);
+    });
+    securityWatcher.on('error', () => {});
+  } catch {
+    try {
+      securityWatcher = fs.watch(userData, (_event, filename) => {
+        if (filename && !String(filename).includes(SECURITY_QUARANTINE_DIR)) notifySecurityMonitor(`应用数据目录发生变化：${filename}`);
+      });
+    } catch { /* 当前平台不支持文件监听时仍可手动扫描 */ }
+  }
+}
+
 app.whenReady().then(() => {
   if (!isMac) Menu.setApplicationMenu(null);
   app.on('web-contents-created', (_event, contents) => {
@@ -172,6 +221,7 @@ app.whenReady().then(() => {
     });
   });
   createWindow();
+  startSecurityMonitor();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -322,6 +372,7 @@ ipcMain.handle('webview:memory', async (event, webContentsIds = []) => {
 ipcMain.handle('app:launch-communication', async (_event, appId) => {
   const urls = {
     whatsapp: 'https://web.whatsapp.com/',
+    // Signal 没有官方 Web 客户端；二维码只在官方 Signal Desktop 首次注册/重装流程中出现。
     signal: 'https://signal.org/download/',
     telegram: 'https://web.telegram.org/'
   };

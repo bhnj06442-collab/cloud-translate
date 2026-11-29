@@ -47,6 +47,12 @@ contextBridge.exposeInMainWorld('hello', {
   },
   applyUpdate: (version) => ipcRenderer.invoke('app:apply-update', version),
   securityScan: () => ipcRenderer.invoke('security:scan'),
+  onSecurityAlert: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const handler = (_event, payload) => cb(payload);
+    ipcRenderer.on('security:alert', handler);
+    return () => ipcRenderer.removeListener('security:alert', handler);
+  },
   quarantineSecurityFile: (filePath) => ipcRenderer.invoke('security:quarantine', filePath)
   ,translateWithProvider: (payload) => ipcRenderer.invoke('translation:request', payload)
 });

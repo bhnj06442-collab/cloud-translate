@@ -36,7 +36,7 @@
         </button>
         <button class="nav-item" data-page="security">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 19 6v5.2c0 4.7-2.8 8.2-7 9.8-4.2-1.6-7-5.1-7-9.8V6l7-3Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m8.8 12 2.1 2.1 4.5-4.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <span>安全诊断</span>
+          <span>安全监控</span>
         </button>
         <button class="nav-item" data-page="about">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 11v5.5M12 7.6v.2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
@@ -58,7 +58,7 @@
         <div class="status-strip">
           <span class="pulse-dot"></span>
           <span class="mono-label">ENGINE ONLINE</span>
-          <span class="status-ver" id="sideVersion">v1.0.21</span>
+          <span class="status-ver" id="sideVersion">v1.0.34</span>
         </div>
 
         <div class="user-chip">
@@ -130,7 +130,7 @@
             </div>
             <div class="card stat">
               <span class="stat-label">版本</span>
-              <strong class="stat-value" id="statVersion">v1.0.21</strong>
+              <strong class="stat-value" id="statVersion">v1.0.34</strong>
               <span class="stat-hint">Electron 桌面运行时</span>
             </div>
           </div>
@@ -243,20 +243,20 @@
         <!-- ---------------------------- 安全诊断 ---------------------------- -->
         <section class="page" id="page-security">
           <div class="page-head">
-            <h1>安全诊断中心</h1>
-            <p>只读检查应用隔离、更新来源、核心文件和应用数据目录，不会扫描或修改系统文件。</p>
+            <h1>安全实时监控中心</h1>
+            <p>透明监控云端翻译自身数据与通讯会话分区。发现异常时立即提醒，由你确认处理。</p>
           </div>
           <div class="card pad security-summary">
             <div><span class="stat-label">保护状态</span><strong class="security-score" id="securityScore">尚未扫描</strong><p id="securityScanMeta">点击扫描开始诊断。</p></div>
-            <button class="btn btn-primary" id="btnSecurityScan">开始扫描</button>
+            <div class="security-summary-actions"><span class="security-live-indicator"><i></i>监控中</span><button class="btn btn-primary" id="btnSecurityScan">立即扫描</button></div>
           </div>
           <div class="card pad">
-            <div class="card-head"><h2>诊断结果</h2><span class="tag tag-muted">检测优先 · 不自动删除</span></div>
+            <div class="card-head"><h2>诊断结果</h2><span class="tag tag-success">实时监控 · 用户确认</span></div>
             <div class="security-findings" id="securityFindings"><div class="empty-state"><p>扫描结果将在这里显示。</p></div></div>
           </div>
           <div class="card pad">
             <div class="card-head"><h2>用户确认式风险隔离</h2><span class="tag tag-warning">仅限应用数据目录</span></div>
-            <p class="security-note">发现可疑应用数据文件时，必须由你逐项确认。隔离操作只会把文件移动到云端翻译专属隔离目录，绝不删除系统文件、注册表、WMI 项目或用户文件。</p>
+            <p class="security-note">监控范围仅限云端翻译自身 userData、通讯 WebView 会话及隔离目录。发现可疑文件后会展示路径、类型和哈希证据；默认优先隔离，不会静默删除，也不会触碰系统文件、注册表、WMI 或其他用户文件。</p>
             <div id="securityReviewFiles" class="security-files"><span class="muted">扫描后显示可供复核的文件。</span></div>
           </div>
         </section>
@@ -271,7 +271,7 @@
           <div class="card pad about-card">
             <div class="about-logo"><img src="../assets/icon.png" alt="云端翻译" /></div>
             <div class="about-text">
-              <h2>云端翻译 <span class="tag" id="aboutVersionTag">v1.0.21</span></h2>
+              <h2>云端翻译 <span class="tag" id="aboutVersionTag">v1.0.34</span></h2>
               <p>云端翻译是一款干净、安全、注重隐私的桌面翻译工具。应用采用本地安全隔离设计，界面简洁，更新来源可验证，让日常翻译更安心。</p>
               <div class="row wrap gap-sm">
                 <button class="btn btn-secondary" id="btnCheckUpdate">检查更新</button>
@@ -318,11 +318,12 @@
         </div>
       </div>
       <div class="embedded-actions">
-        <button class="btn btn-secondary btn-sm" id="embeddedTranslateToggle" aria-expanded="false">翻译</button>
+        <button class="btn btn-secondary btn-sm" id="embeddedTranslateToggle" aria-expanded="false">翻译设置</button>
         <button class="btn btn-ghost btn-sm" id="embeddedReload">刷新</button>
         <button class="btn btn-secondary btn-sm" id="embeddedClose">关闭</button>
       </div>
     </div>
+    <div class="signal-linking-notice" id="signalLinkingNotice" hidden role="note">Signal 官方不提供 Web 扫码登录页。请安装并打开官方 Signal Desktop，在桌面端显示二维码后，用手机 Signal → 设置 → 已连接设备 → 连接新设备进行扫描。</div>
     <div class="embedded-network-banner" id="embeddedNetworkBanner" hidden role="status" aria-live="polite">
       <span class="network-status-dot" id="embeddedNetworkDot"></span>
       <span id="embeddedNetworkMessage">正在连接应用…</span>
@@ -334,17 +335,21 @@
         <div id="embeddedViewHost"></div>
       </div>
       <aside class="embedded-translate-panel">
-        <div class="embedded-section-label"><span>实时翻译</span><span class="mono-label">TRANSLATION</span></div>
-        <div class="embedded-language-row">
-          <select id="embeddedSourceLang"><option value="auto">自动检测</option><option value="zh">中文</option><option value="en">English</option><option value="ja">日本語</option></select>
-          <span>→</span>
-          <select id="embeddedTargetLang"><option value="zh">中文</option><option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option></select>
+        <div class="translation-settings-head"><div><span class="mono-label">WINDOW CONFIGURATION</span><h2>翻译设置</h2></div><span class="tag tag-neon">AI TRANSLATION</span></div>
+        <div class="translation-window-card"><span class="field-label">窗口标题</span><strong id="translationWindowTitle">—</strong><span class="field-label">应用名称</span><input id="translationAppName" type="text" maxlength="40" placeholder="使用原应用名称" /></div>
+        <div class="translation-settings-grid">
+          <label class="field"><span class="field-label">翻译服务</span><select id="embeddedProvider"><option value="google">谷歌翻译</option><option value="openai">OpenAI-compatible</option><option value="demo">本地演示</option></select></label>
+          <label class="field"><span class="field-label">翻译通道</span><select id="embeddedChannel"><option>标准通道</option><option>快速通道</option><option>隐私通道</option></select></label>
+          <label class="field"><span class="field-label">翻译类型</span><select id="embeddedTranslationType"><option>消息翻译</option><option>双向翻译</option><option>仅中文翻译</option></select></label>
+          <label class="field"><span class="field-label">默认标点符号</span><select id="embeddedPunctuation"><option value="default">保留默认标点</option><option value="none">不使用任何标点符号</option><option value="no-period">去掉句末句号</option></select></label>
         </div>
-        <textarea id="embeddedSourceText" placeholder="输入或粘贴需要翻译的消息…"></textarea>
-        <button class="btn btn-primary" id="embeddedTranslateButton">翻译消息</button>
-        <div class="embedded-output-label">译文</div>
-        <div class="embedded-output" id="embeddedOutputText">译文会显示在这里</div>
-        <p class="embedded-hint">通讯内容与翻译工作台分区显示，方便边聊边译。</p>
+        <div class="translation-option-list">
+          <label><span><strong>发送消息</strong><small>允许翻译结果直接进入发送框</small></span><button class="switch" id="embeddedSendSwitch" role="switch" aria-checked="false"><span></span></button></label>
+          <label><span><strong>回车翻译中文</strong><small>按 Enter 时将输入内容翻译为中文</small></span><button class="switch is-on" id="embeddedEnterSwitch" role="switch" aria-checked="true"><span></span></button></label>
+          <label><span><strong>二次确认</strong><small>发送前再次确认译文</small></span><button class="switch is-on" id="embeddedConfirmSwitch" role="switch" aria-checked="true"><span></span></button></label>
+          <label><span><strong>禁止发送中文</strong><small>阻止中文译文直接发送</small></span><button class="switch" id="embeddedBlockChineseSwitch" role="switch" aria-checked="false"><span></span></button></label>
+        </div>
+        <p class="embedded-hint">设置按当前应用标签单独保存。关闭此面板不会影响通讯页面本身。</p>
       </aside>
     </div>
   </section>
@@ -355,7 +360,7 @@
       <div class="update-copy">
         <span class="mono-label">SYSTEM UPDATE</span>
         <h2 id="updateTitle">发现云端翻译新版本</h2>
-        <p>当前版本 <strong id="updateCurrentVersion">v1.0.4</strong> 已准备好更新到 <strong id="updateNextVersion">v1.0.21</strong>。</p>
+        <p>当前版本 <strong id="updateCurrentVersion">v1.0.4</strong> 已准备好更新到 <strong id="updateNextVersion">v1.0.34</strong>。</p>
         <p class="update-note" id="updateStatus">点击“立即更新”后将在云端翻译内下载新版安装包，并进入安装流程。</p>
         <div class="update-progress" id="updateProgress" hidden>
           <div class="update-progress-head"><span>正在下载更新包</span><strong id="updateProgressText">0%</strong></div>
@@ -384,6 +389,8 @@
     </section>
   </div>
 
+  <div class="confirm-overlay" id="renameOverlay" hidden><section class="confirm-dialog rename-dialog" role="dialog" aria-modal="true" aria-labelledby="renameTitle"><div class="confirm-mark">✎</div><div class="confirm-copy"><span class="mono-label">TAB PERSONALIZATION</span><h2 id="renameTitle">编辑任务栏名称</h2><p>为当前应用标签设置一个容易识别的名称。</p><input id="renameInput" class="rename-input" type="text" maxlength="40" autocomplete="off" /></div><div class="confirm-actions"><button class="btn btn-ghost" id="renameCancel">取消</button><button class="btn btn-primary" id="renameAccept">保存名称</button></div></section></div>
+  <div class="confirm-overlay" id="confirmOverlay" hidden><section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="confirmTitle"><div class="confirm-mark">!</div><div class="confirm-copy"><span class="mono-label">USER CONFIRMATION</span><h2 id="confirmTitle">请确认操作</h2><p id="confirmMessage"></p></div><div class="confirm-actions"><button class="btn btn-ghost" id="confirmCancel">取消</button><button class="btn btn-primary" id="confirmAccept">确认</button></div></section></div>
   <div class="toast-wrap" id="toastWrap" aria-live="polite"></div>
   <script src="renderer.js"></script>
 </body>

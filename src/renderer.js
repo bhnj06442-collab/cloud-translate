@@ -12,8 +12,10 @@ const STORE_KEY = 'cloudtranslate.settings.v1';
 const UPDATE_STORE_KEY = 'cloudtranslate.update.version';
 const RELEASE_NOTICE_KEY = 'cloudtranslate.release-notice.version';
 const UPDATE_BASELINE_VERSION = '1.0.0';
+const DEFAULT_EMBEDDED_TRANSLATION = { provider: 'google', channel: '标准通道', type: '消息翻译', sendMessage: false, enterChinese: true, confirm: true, blockChinese: false, punctuation: 'default' };
 
 const RELEASE_NOTES = {
+  '1.0.34': { summary: '安全监控、通讯加载体验、关闭提示和翻译设置全面升级。', items: ['新增透明实时安全监控，仅覆盖云端翻译自身数据和通讯会话分区，异常时即时提醒并支持用户确认隔离。', 'WhatsApp 与其他通讯标签增加更明确的加载/重连状态；Signal 显示官方桌面端二维码配对说明，不伪造 Web 登录页。', '翻译按钮更名为翻译设置，新增窗口名称、AI 服务、通道、翻译类型、发送消息和标点规则配置。', '关闭标签改用科技蓝确认弹窗，右键编辑名称和标签设置体验同步优化。'] },
   '1.0.33': {
     summary: '通讯应用多开、关闭清理和应用中心返回流程完成优化，品牌图标升级为古风云端风格。',
     items: [
@@ -632,7 +634,7 @@ function loadEmbeddedMeta() {
   try { return JSON.parse(localStorage.getItem(APP_TAB_META_KEY) || '{}'); } catch { return {}; }
 }
 function saveEmbeddedMeta() {
-  try { localStorage.setItem(APP_TAB_META_KEY, JSON.stringify(Object.fromEntries(Array.from(embeddedTabs.values()).map((tab, index) => [tab.id, { customName: tab.customName, order: index, createdAt: tab.createdAt, theme: tab.theme, accent: tab.accent, lastUsedAt: tab.lastUsedAt || 0 }])))); } catch { /* ignore */ }
+  try { localStorage.setItem(APP_TAB_META_KEY, JSON.stringify(Object.fromEntries(Array.from(embeddedTabs.values()).map((tab, index) => [tab.id, { customName: tab.customName, order: index, createdAt: tab.createdAt, theme: tab.theme, accent: tab.accent, lastUsedAt: tab.lastUsedAt || 0, translation: tab.translation || DEFAULT_EMBEDDED_TRANSLATION }])))); } catch { /* ignore */ }
 }
 function sortedEmbeddedTabs() { return Array.from(embeddedTabs.values()).sort((a, b) => (a.order - b.order) || (a.createdAt - b.createdAt)); }
 function renderEmbeddedTabs() {
@@ -720,6 +722,7 @@ function reconnectEmbeddedTabs() {
 }
 function bindEmbeddedNetworkEvents(tab, view) {
   view.addEventListener('did-start-loading', () => setTabNetworkState(tab.id, 'connecting'));
+  view.addEventListener('did-finish-load', () => { if (tab.name === 'WhatsApp') toast('WhatsApp 页面已加载，二维码由官方页面生成', 'success'); });
   view.addEventListener('did-stop-loading', () => {
     clearReconnect(tab.id);
     setTabNetworkState(tab.id, 'online');
@@ -822,24 +825,42 @@ function applyEmbeddedTheme(tab) {
 }
 function activateEmbeddedTab(id) {
   const panel = $('#embeddedAppPanel'); const tab = embeddedTabs.get(id); if (!tab) return;
-  activeEmbeddedTab = id; tab.lastUsedAt = ++embeddedUsageClock; panel.hidden = false; panel.classList.remove('app-center-mode'); applyEmbeddedTheme(tab); const view = embeddedViews.get(id) || createEmbeddedView(tab);
+  activeEmbeddedTab = id; tab.lastUsedAt = ++embeddedUsageClock; panel.hidden = false; panel.classList.remove('app-center-mode'); applyEmbeddedTheme(tab); $('#signalLinkingNotice').hidden = tab.name !== 'Signal'; const view = embeddedViews.get(id) || createEmbeddedView(tab);
   embeddedViews.forEach((item, viewId) => { item.hidden = viewId !== id; setEmbeddedBackgroundPolicy(item, viewId !== id); });
-  setEmbeddedBackgroundPolicy(view, false); enforceEmbeddedMemoryBudget(); renderEmbeddedTabs(); updateEmbeddedNetworkBanner();
+  setEmbeddedBackgroundPolicy(view, false); enforceEmbeddedMemoryBudget(); renderEmbeddedTabs(); updateEmbeddedNetworkBanner(); renderEmbeddedTranslationSettings();
 }
 function openEmbeddedApp(name, url) {
   if (!/^https:\/\/(web\.whatsapp\.com|web\.telegram\.org|signal\.org)(\/|$)/i.test(url)) { toast('通讯应用地址不受信任', 'warn'); return; }
   const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'app';
   const id = `${base}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  embeddedTabs.set(id, { id, name, url, customName: name, order: embeddedTabs.size, createdAt: Date.now(), theme: 'dark', accent: 'cyber', lastUsedAt: 0, networkState: 'connecting' });
+  embeddedTabs.set(id, { id, name, url, customName: name, order: embeddedTabs.size, createdAt: Date.now(), theme: 'dark', accent: 'cyber', lastUsedAt: 0, networkState: 'connecting', translation: { ...DEFAULT_EMBEDDED_TRANSLATION } });
   saveEmbeddedMeta(); activateEmbeddedTab(id);
 }
+async function askConfirmation(title, message, acceptText = '确认') {
+  return new Promise((resolve) => {
+    const overlay = $('#confirmOverlay'); if (!overlay) return resolve(window.confirm(message));
+    $('#confirmTitle').textContent = title; $('#confirmMessage').textContent = message; $('#confirmAccept').textContent = acceptText; overlay.hidden = false;
+    const finish = (value) => { overlay.hidden = true; $('#confirmAccept').onclick = null; $('#confirmCancel').onclick = null; resolve(value); };
+    $('#confirmAccept').onclick = () => finish(true); $('#confirmCancel').onclick = () => finish(false);
+  });
+}
+function embeddedTranslationSettings(tab) { return { ...DEFAULT_EMBEDDED_TRANSLATION, ...(tab?.translation || {}) }; }
+function renderEmbeddedTranslationSettings() {
+  const tab = activeEmbeddedTab ? embeddedTabs.get(activeEmbeddedTab) : null; if (!tab) return;
+  const config = embeddedTranslationSettings(tab); const label = tab.customName || tab.name;
+  $('#translationWindowTitle').textContent = label; $('#translationAppName').value = tab.customName || tab.name;
+  $('#embeddedProvider').value = config.provider; $('#embeddedChannel').value = config.channel; $('#embeddedTranslationType').value = config.type; $('#embeddedPunctuation').value = config.punctuation;
+  [['embeddedSendSwitch',config.sendMessage],['embeddedEnterSwitch',config.enterChinese],['embeddedConfirmSwitch',config.confirm],['embeddedBlockChineseSwitch',config.blockChinese]].forEach(([id,on]) => { const el=$(`#${id}`); el.classList.toggle('is-on',on); el.setAttribute('aria-checked',String(on)); });
+}
+function updateEmbeddedTranslation(key, value) { const tab=activeEmbeddedTab ? embeddedTabs.get(activeEmbeddedTab) : null; if (!tab) return; tab.translation={...embeddedTranslationSettings(tab),[key]:value}; saveEmbeddedMeta(); }
+
 async function closeEmbeddedApp() {
   const closingId = activeEmbeddedTab;
   const closingTab = closingId ? embeddedTabs.get(closingId) : null;
   if (!closingId || !closingTab) return;
   const label = closingTab.customName || closingTab.name;
-  if (!window.confirm(`确定关闭“${label}”吗？\n\n关闭后将永久删除此窗口的登录会话、缓存和本地数据，不能恢复。`)) return;
-  const panel = $('#embeddedAppPanel'); panel.classList.remove('translation-open', 'app-center-mode'); $('#embeddedTranslateToggle').setAttribute('aria-expanded', 'false'); $('#embeddedTranslateToggle').textContent = '翻译'; const keys = sortedEmbeddedTabs().map((tab) => tab.id); const closingIndex = keys.indexOf(closingId);
+  if (!await askConfirmation('关闭应用标签', `确定关闭“${label}”吗？关闭后将永久删除此窗口的登录会话、缓存和本地数据，不能恢复。`, '确认关闭')) return;
+  const panel = $('#embeddedAppPanel'); panel.classList.remove('translation-open', 'app-center-mode'); $('#embeddedTranslateToggle').setAttribute('aria-expanded', 'false'); $('#embeddedTranslateToggle').textContent = '翻译设置'; const keys = sortedEmbeddedTabs().map((tab) => tab.id); const closingIndex = keys.indexOf(closingId);
   const view = embeddedViews.get(closingId);
   const partition = view?.getAttribute('partition') || `persist:cloudtranslate-tab-${closingId}`;
   if (view) { view.stop?.(); view.remove(); embeddedViews.delete(closingId); }
@@ -851,10 +872,11 @@ async function closeEmbeddedApp() {
 }
 function editEmbeddedTabName(id) {
   const tab = embeddedTabs.get(id); if (!tab) return;
-  const next = window.prompt('编辑任务栏名称', tab.customName || tab.name);
-  if (next === null) return;
-  const value = next.trim(); if (!value) { toast('名称不能为空', 'warn'); return; }
-  tab.customName = value.slice(0, 40); saveEmbeddedMeta(); renderEmbeddedTabs(); toast('任务栏名称已更新', 'success');
+  const overlay = $('#renameOverlay'); const input = $('#renameInput');
+  input.value = tab.customName || tab.name; overlay.hidden = false; input.focus(); input.select();
+  const finish = (save) => { overlay.hidden = true; $('#renameAccept').onclick = null; $('#renameCancel').onclick = null; if (!save) return; const value = input.value.trim(); if (!value) { toast('名称不能为空', 'warn'); return; } tab.customName = value.slice(0, 40); saveEmbeddedMeta(); renderEmbeddedTabs(); renderEmbeddedTranslationSettings(); toast('任务栏名称已更新', 'success'); };
+  $('#renameAccept').onclick = () => finish(true); $('#renameCancel').onclick = () => finish(false);
+  input.onkeydown = (event) => { if (event.key === 'Enter') finish(true); if (event.key === 'Escape') finish(false); };
 }
 function showEmbeddedTabMenu(id, event) {
   const menu = $('#embeddedTabMenu'); const tab = embeddedTabs.get(id); if (!tab) return;
@@ -905,7 +927,7 @@ function bindAppCenter() {
     const btn = e.target.closest('button[data-action="open"]'); if (!btn) return;
     const app = APPS.find((a) => a.id === btn.closest('.app-card')?.dataset.id); if (!app || openingApps.has(app.id)) return;
     openingApps.add(app.id); btn.disabled = true;
-    try { const launched = await api.launchCommunication?.(app.id); if (launched?.ok && launched.embedded) { openEmbeddedApp(app.name, launched.url); toast(`已在云端翻译内打开 ${app.name}`, 'success'); } else toast(`${app.name} 页面未打开`, 'warn'); }
+    try { const launched = await api.launchCommunication?.(app.id); if (launched?.ok && launched.embedded) { openEmbeddedApp(app.name, launched.url); toast(app.id === 'signal' ? 'Signal 官方二维码只在 Signal Desktop 首次配对流程中提供' : `已在云端翻译内打开 ${app.name}`, app.id === 'signal' ? 'warn' : 'success'); } else toast(`${app.name} 页面未打开`, 'warn'); }
     catch { toast(`${app.name} 启动失败`, 'warn'); }
     openingApps.delete(app.id); btn.disabled = false;
   });
@@ -915,7 +937,7 @@ function bindAppCenter() {
     const open = !panel.classList.contains('translation-open');
     panel.classList.toggle('translation-open', open);
     $('#embeddedTranslateToggle').setAttribute('aria-expanded', String(open));
-    $('#embeddedTranslateToggle').textContent = open ? '关闭翻译' : '翻译';
+    $('#embeddedTranslateToggle').textContent = open ? '关闭设置' : '翻译设置';
   });
   $('#embeddedClose').addEventListener('click', closeEmbeddedApp);
   $('#embeddedAdd').addEventListener('click', (event) => { event.stopPropagation(); goTo('appcenter'); });
@@ -924,7 +946,7 @@ function bindAppCenter() {
     const app = APPS.find((item) => item.id === button.dataset.pickerApp); if (!app) return;
     $('#embeddedPicker').hidden = true;
     const launched = await api.launchCommunication?.(app.id).catch?.(() => null);
-    if (launched?.ok && launched.embedded) openEmbeddedApp(app.name, launched.url); else toast(`${app.name} 页面未打开`, 'warn');
+    if (launched?.ok && launched.embedded) { openEmbeddedApp(app.name, launched.url); if (app.id === 'signal') toast('Signal 扫码需使用官方 Signal Desktop，当前页面为官方下载入口', 'warn'); } else toast(`${app.name} 页面未打开`, 'warn');
   });
   $('#embeddedTabs').addEventListener('click', (event) => {
     const close = event.target.closest('[data-tab-close]'); if (close) { activeEmbeddedTab = close.dataset.tabClose; closeEmbeddedApp(); return; }
@@ -951,7 +973,10 @@ function bindAppCenter() {
     if (!event.target.closest('#embeddedPicker') && !event.target.closest('#embeddedAdd')) $('#embeddedPicker').hidden = true;
     if (!event.target.closest('#embeddedTabMenu') && !event.target.closest('[data-tab-id]')) $('#embeddedTabMenu').hidden = true;
   });
-  $('#embeddedTranslateButton').addEventListener('click', translateEmbeddedMessage);
+  $('#embeddedTranslateButton')?.addEventListener('click', translateEmbeddedMessage);
+  $('#translationAppName').addEventListener('input', (e) => { const tab=activeEmbeddedTab ? embeddedTabs.get(activeEmbeddedTab) : null; if (!tab) return; tab.customName=e.target.value.trim().slice(0,40) || tab.name; $('#translationWindowTitle').textContent=tab.customName; saveEmbeddedMeta(); renderEmbeddedTabs(); });
+  [['embeddedProvider','provider'],['embeddedChannel','channel'],['embeddedTranslationType','type'],['embeddedPunctuation','punctuation']].forEach(([id,key]) => $(`#${id}`).addEventListener('change', (e) => updateEmbeddedTranslation(key,e.target.value)));
+  ['embeddedSendSwitch','embeddedEnterSwitch','embeddedConfirmSwitch','embeddedBlockChineseSwitch'].forEach((id) => $(`#${id}`).addEventListener('click', (e) => { const on=!e.currentTarget.classList.contains('is-on'); e.currentTarget.classList.toggle('is-on',on); e.currentTarget.setAttribute('aria-checked',String(on)); updateEmbeddedTranslation({embeddedSendSwitch:'sendMessage',embeddedEnterSwitch:'enterChinese',embeddedConfirmSwitch:'confirm',embeddedBlockChineseSwitch:'blockChinese'}[id],on); }));
   $('#embeddedNetworkRetry').addEventListener('click', () => { if (activeEmbeddedTab) { if (!embeddedViews.has(activeEmbeddedTab)) activateEmbeddedTab(activeEmbeddedTab); reconnectEmbeddedTab(activeEmbeddedTab, true); } });
 }
 
@@ -1164,13 +1189,19 @@ function renderSecurityScan(result) {
   files.innerHTML = result.reviewFiles.map((file) => `<div class="security-file"><span title="${file}">${file}</span><button class="btn btn-danger btn-sm" data-security-file="${file}">确认隔离</button></div>`).join('');
   $$('[data-security-file]', files).forEach((button) => button.addEventListener('click', async () => {
     const file = button.dataset.securityFile;
-    if (!window.confirm(`确认将此文件移动到云端翻译专属隔离目录吗？\n\n${file}\n\n不会删除文件，也不会修改系统目录。`)) return;
+    if (!await askConfirmation('确认风险隔离', `将文件移动到云端翻译专属隔离目录？\n\n${file}\n\n不会删除文件，也不会修改系统目录。`, '确认隔离')) return;
     button.disabled = true;
     const response = await api.quarantineSecurityFile?.(file).catch?.(() => null);
     toast(response?.ok ? '文件已隔离，未删除' : `隔离失败：${response?.error || '未知错误'}`, response?.ok ? 'success' : 'warn');
     if (response?.ok) runSecurityScan(); else button.disabled = false;
   }));
 }
+
+async function showSecurityAlert(payload) { const files = payload?.files || []; const first = files[0] || '检测到需要复核的应用数据'; const ok = await askConfirmation('安全监控发现风险', `${payload?.reason || '应用数据发生变化'}。
+
+发现 ${files.length} 个需要复核的项目，示例：${first}
+
+是否立即打开安全监控中心查看证据？`, '查看并处理'); if (ok) { goTo('security'); renderSecurityScan(payload.result); } }
 
 async function runSecurityScan() {
   const button = $('#btnSecurityScan');
@@ -1293,6 +1324,7 @@ function bindEvents() {
 
   $('#btnGoAppCenter').addEventListener('click', () => goTo('appcenter'));
   $('#btnSecurityScan').addEventListener('click', runSecurityScan);
+  api.onSecurityAlert?.(showSecurityAlert);
 
   // 其他示例开关
   $$('.switch:not(:disabled)').forEach((sw) => {
