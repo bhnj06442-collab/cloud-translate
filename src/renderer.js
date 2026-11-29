@@ -15,6 +15,7 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { provider: 'fast', separate: true, sendMessage: true, enterChinese: true, confirm: true, blockChinese: true, punctuation: false, autoTranslate: true, history: true, ownMessage: true, accountGroup: true, accountPosition: '顶部', sendLanguage: '英语', translationStyle: '简洁 · 回翻校对', receiveLanguage: '自动检测', readLanguage: '中文（简体）', translationFont: 'system', translationSize: '14', translationColor: '#eaf7ff', translationBold: false };
 
 const RELEASE_NOTES = {
+  '1.0.41': { summary: 'WhatsApp 二维码恢复、Signal 官方安装和翻译设置体验进一步优化。', items: ['WhatsApp 增加二维码轮询，首次恢复只清理 WebView 缓存，并使用忽略缓存重载，不删除登录数据。', 'Signal 首选 OpenWhisperSystems.Signal，失败后自动切换官方 Microsoft Store 产品 ID，并返回每个通道的退出码与诊断详情。', '正式构建脚本只生成 Windows 安装版，不再生成免安装 ZIP；Signal 安装后增加启动等待与重试。'] },
   '1.0.40': { summary: '修复翻译设置加粗开关实际渲染和 Electron 内存接口兼容性。', items: ['修复嵌入翻译设置开关被通用开关逻辑重复绑定的问题。', '加粗选项现在会真实保存并应用 700 字重。', '修复部分 Electron 环境中系统内存接口不存在时的控制台错误。'] },
   '1.0.39': { summary: '加入本机账户登录注册，更新保留登录状态。', items: ['首次使用需注册用户名和密码，用户名支持中文；未登录无法进入翻译器。', '账户密码使用主进程 scrypt 哈希保存到本机安全数据目录，不写入网页存储。', '登录状态在应用更新后保留，只有主动退出登录或卸载并清除应用数据后才需要重新登录。'] },
   '1.0.38': { summary: '修复 WhatsApp 二维码恢复、Signal 安装流程，并重新整理翻译设置。', items: ['WhatsApp 使用与 Electron Chromium 匹配的兼容 User-Agent，并增加二维码检测和分阶段连接恢复。', 'Signal 改用官方 winget 包 OpenWhisperSystems.Signal 安装，不再错误指定 Microsoft Store 源。', '翻译设置改为翻译通道，并将字号改为 12、14、16、18、20、24 px 数字选择。'] },
@@ -735,6 +736,7 @@ let activeEmbeddedTab = null;
 const reconnectTimers = new Map();
 const reconnectAttempts = new Map();
 const whatsappRecoveryTimers = new Map();
+const whatsappQrPollTimers = new Map();
 const webviewCrashHistory = new Map();
 const WEBVIEW_CRASH_WINDOW_MS = 5 * 60 * 1000;
 const WEBVIEW_CRASH_LIMIT = 3;
@@ -797,6 +799,9 @@ function clearWhatsAppRecovery(id) {
   const timer = whatsappRecoveryTimers.get(id);
   if (timer) clearTimeout(timer);
   whatsappRecoveryTimers.delete(id);
+  const poller = whatsappQrPollTimers.get(id);
+  if (poller) clearInterval(poller);
+  whatsappQrPollTimers.delete(id);
 }
 async function whatsappQrReady(view) {
   if (!view?.executeJavaScript) return false;
@@ -808,12 +813,21 @@ function scheduleWhatsAppQrRecovery(tab, view) {
   clearWhatsAppRecovery(tab.id);
   const attempts = Number(tab.whatsappRecoveryAttempts || 0);
   if (attempts >= 2) return;
+  const startedAt = Date.now();
+  whatsappQrPollTimers.set(tab.id, setInterval(async () => {
+    if (embeddedViews.get(tab.id) !== view || await whatsappQrReady(view)) { clearWhatsAppRecovery(tab.id); return; }
+    if (Date.now() - startedAt >= 11000) { const poller = whatsappQrPollTimers.get(tab.id); if (poller) clearInterval(poller); whatsappQrPollTimers.delete(tab.id); }
+  }, 1200));
   whatsappRecoveryTimers.set(tab.id, setTimeout(async () => {
     if (embeddedViews.get(tab.id) !== view || await whatsappQrReady(view)) return;
     tab.whatsappRecoveryAttempts = attempts + 1;
     setTabNetworkState(tab.id, 'retrying');
     toast(`WhatsApp 二维码仍未出现，正在执行第 ${tab.whatsappRecoveryAttempts} 次连接恢复…`, 'warn');
-    view.reload?.();
+    if (attempts === 0 && api.clearWebViewCache) {
+      const partition = view.getAttribute('partition');
+      await api.clearWebViewCache(partition).catch?.(() => null);
+    }
+    if (view.reloadIgnoringCache) view.reloadIgnoringCache(); else view.reload?.();
   }, 12000));
 }
 function updateEmbeddedNetworkBanner() {
@@ -1005,14 +1019,18 @@ async function installAndLaunchSignal(button) {
   try {
     const installed = await api.installCommunication?.('signal');
     if (!installed?.ok) {
-      toast(`Signal 安装失败：${installed?.error || '请确认 Windows 已启用 winget'}`, 'warn');
+      const detail = installed?.detail ? ` 详情：${installed.detail.replace(/\s+/g, ' ').slice(-260)}` : '';
+      toast(`Signal 安装失败：${installed?.error || '请确认 Windows 已安装 winget'}${detail}`, 'warn');
+      if (installed?.officialPage) await api.openExternal?.(installed.officialPage).catch?.(() => null);
       return;
     }
-    const launched = await api.launchNativeCommunication?.('signal');
+    await new Promise((resolve) => setTimeout(resolve, 1800));
+    let launched = await api.launchNativeCommunication?.('signal');
+    if (!launched?.ok) { await new Promise((resolve) => setTimeout(resolve, 2500)); launched = await api.launchNativeCommunication?.('signal'); }
     if (launched?.ok) toast('官方 Signal Desktop 已启动，请在官方窗口扫描真实二维码', 'success');
     else toast(`Signal 已安装但启动失败：${launched?.error || '请从开始菜单启动 Signal Desktop'}`, 'warn');
-  } catch {
-    toast('Signal 安装或启动失败，请稍后重试', 'warn');
+  } catch (error) {
+    toast(`Signal 安装或启动失败：${error?.message || '请稍后重试'}`, 'warn');
   } finally {
     button.disabled = false;
   }

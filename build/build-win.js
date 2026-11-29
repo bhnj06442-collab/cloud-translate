@@ -5,7 +5,7 @@
  *   1) 下载对应版本的 Electron Windows 运行时
  *   2) 组装应用目录（CloudTranslate.exe + resources/app）
  *   3) 用 resedit 写入 exe 图标与版本信息（纯 JS，无需 Wine）
- *   4) 用 NSIS 生成安装包，并额外打包一个免安装 zip
+ *   4) 用 NSIS 生成 Windows 安装包
  */
 const fs = require('fs');
 const path = require('path');
@@ -132,13 +132,6 @@ function buildNsis() {
   return outFile;
 }
 
-function buildPortable() {
-  const zipPath = path.join(DIST, `CloudTranslate-${VERSION}-win64-portable.zip`);
-  rmrf(zipPath);
-  execFileSync('zip', ['-qr9', zipPath, '.'], { cwd: UNPACKED });
-  return zipPath;
-}
-
 function sha256(file) {
   const h = crypto.createHash('sha256');
   h.update(fs.readFileSync(file));
@@ -184,16 +177,12 @@ function sha256(file) {
   const setup = buildNsis();
   log('安装包:', setup, `${(fs.statSync(setup).size / 1048576).toFixed(1)} MB`);
 
-  // 5. 免安装版
-  const portable = buildPortable();
-  log('免安装包:', portable, `${(fs.statSync(portable).size / 1048576).toFixed(1)} MB`);
-
   const manifest = {
     app: pkg.productName,
     version: VERSION,
     electron: electronVersion,
     builtAt: new Date().toISOString(),
-    files: [setup, portable].map((f) => ({
+    files: [setup].map((f) => ({
       name: path.basename(f),
       sizeMB: +(fs.statSync(f).size / 1048576).toFixed(1),
       sha256: sha256(f)

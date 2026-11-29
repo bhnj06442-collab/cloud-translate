@@ -405,6 +405,13 @@ ipcMain.handle('webview:clear-data', async (_event, partitionName) => {
   }
 });
 
+ipcMain.handle('webview:clear-cache', async (_event, partitionName) => {
+  const partition = String(partitionName || '');
+  if (!/^persist:cloudtranslate-tab-[a-z0-9-]+$/i.test(partition)) return { ok: false, error: '无效的通讯应用分区' };
+  try { await session.fromPartition(partition).clearCache(); return { ok: true, partition }; }
+  catch (error) { return { ok: false, partition, error: error.message }; }
+});
+
 ipcMain.handle('webview:memory', async (event, webContentsIds = []) => {
   if (!Array.isArray(webContentsIds)) return { ok: false, error: '参数必须是数组' };
   const ids = webContentsIds.map(Number).filter((id) => Number.isInteger(id) && id > 0).slice(0, 12);
@@ -437,33 +444,42 @@ ipcMain.handle('app:launch-communication', async (_event, appId) => {
 
 const COMMUNICATION_PACKAGES = {
   whatsapp: { id: '9NKSQGP7F2NH', page: 'https://apps.microsoft.com/detail/9nksqgp7f2nh' },
-  signal: { id: 'OpenWhisperSystems.Signal', page: 'https://signal.org/download/windows/' },
+  signal: { id: 'OpenWhisperSystems.Signal', storeId: 'XP89119P9F2PC', page: 'https://signal.org/download/windows/' },
   telegram: { id: '9NZTWSQNTD0S', page: 'https://apps.microsoft.com/detail/9nztwsqntd0s' }
 };
+
+function runWingetInstall(id, sender, appId, attempt, page) {
+  return new Promise((resolve) => {
+    const args = ['install', '--id', id, '--exact', '--accept-source-agreements', '--accept-package-agreements', '--silent'];
+    let output = '';
+    const installer = spawn('winget', args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const sendProgress = (percent, message) => { if (!sender.isDestroyed()) sender.send('app:install-progress', { appId, percent, message }); };
+    sendProgress(attempt === 1 ? 5 : 55, attempt === 1 ? '正在连接 Windows 软件源…' : '正在切换 Microsoft Store 官方源…');
+    installer.stdout?.on('data', (chunk) => { output += chunk.toString(); const match = output.match(/(\d{1,3})%/); sendProgress(match ? Math.min(95, Number(match[1])) : attempt === 1 ? 20 : 65, '正在下载安装包…'); });
+    installer.stderr?.on('data', (chunk) => { output += chunk.toString(); });
+    installer.once('error', (error) => resolve({ ok: false, id, attempt, code: null, error: `无法启动 winget：${error.message}`, detail: output.slice(-1200), officialPage: page }));
+    installer.once('close', (code) => resolve({ ok: code === 0, id, attempt, code, error: code === 0 ? '' : `安装失败（winget code ${code}）`, detail: output.slice(-1200), officialPage: page }));
+  });
+}
 
 ipcMain.handle('app:install-communication', async (event, appId) => {
   const packageInfo = COMMUNICATION_PACKAGES[appId];
   if (!packageInfo) return { ok: false, appId, error: '不支持的通讯应用' };
   if (process.platform !== 'win32') return { ok: false, appId, error: '真实安装目前仅支持 Windows', officialPage: packageInfo.page };
   if (communicationInstalls.has(appId)) return { ok: false, appId, error: '该应用正在安装中' };
-  const args = ['install', '--id', packageInfo.id, '--exact', '--accept-source-agreements', '--accept-package-agreements', '--silent'];
   const sender = event.sender;
   const task = new Promise((resolve) => {
-    let output = '';
-    const installer = spawn('winget', args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    const sendProgress = (percent, message) => { if (!sender.isDestroyed()) sender.send('app:install-progress', { appId, percent, message }); };
-    sendProgress(5, '正在连接 Windows 软件源…');
-    installer.stdout?.on('data', (chunk) => {
-      output += chunk.toString();
-      const match = output.match(/(\d{1,3})%/);
-      sendProgress(match ? Math.min(95, Number(match[1])) : 20, '正在下载安装包…');
-    });
-    installer.stderr?.on('data', (chunk) => { output += chunk.toString(); });
-    installer.once('error', (error) => resolve({ ok: false, appId, error: `无法启动 winget：${error.message}`, officialPage: packageInfo.page }));
-    installer.once('close', (code) => {
-      if (code === 0) { sendProgress(100, '安装完成'); resolve({ ok: true, appId, installed: true }); }
-      else resolve({ ok: false, appId, error: `安装失败（winget code ${code}）`, detail: output.slice(-500), officialPage: packageInfo.page });
-    });
+    (async () => {
+      const attempts = [await runWingetInstall(packageInfo.id, sender, appId, 1, packageInfo.page)];
+      if (!attempts[0].ok && appId === 'signal' && packageInfo.storeId) attempts.push(await runWingetInstall(packageInfo.storeId, sender, appId, 2, packageInfo.page));
+      const successful = attempts.find((item) => item.ok);
+      if (successful) {
+        if (!sender.isDestroyed()) sender.send('app:install-progress', { appId, percent: 100, message: '安装完成' });
+        resolve({ ok: true, appId, installed: true, method: successful.id === packageInfo.storeId ? 'Microsoft Store' : 'winget', attempts });
+      } else {
+        resolve({ ok: false, appId, error: '官方安装通道均未完成安装。', detail: attempts.map((item) => `${item.id}：${item.error || '未知错误'}\n${item.detail || ''}`).join('\n\n').slice(-2400), attempts, officialPage: packageInfo.page });
+      }
+    })();
   });
   communicationInstalls.set(appId, task);
   try { return await task; } finally { communicationInstalls.delete(appId); }
