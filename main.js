@@ -500,6 +500,10 @@ ipcMain.handle('app:install-communication', async (event, appId) => {
     const alreadyRunning = await launchSignalDesktop();
     if (alreadyRunning?.ok) return { ok: true, appId, installed: true, alreadyInstalled: true, method: alreadyRunning.via || 'Signal Desktop' };
   }
+  if (appId === 'whatsapp') {
+    const alreadyRunning = await launchWhatsAppDesktop();
+    if (alreadyRunning?.ok) return { ok: true, appId, installed: true, alreadyInstalled: true, method: alreadyRunning.via || 'WhatsApp Desktop' };
+  }
   const sender = event.sender;
   const task = new Promise((resolve) => {
     (async () => {
@@ -572,6 +576,77 @@ function launchWhatsAppDesktop() {
     launcher.once('close', (code) => resolve(code === 0 ? { ok: true, native: true, via: 'StartApps' } : { ok: false, error: '找不到已安装的官方 WhatsApp Desktop，请先安装。', officialPage: 'https://apps.microsoft.com/detail/9nksqgp7f2nh' }));
   });
 }
+
+const nativeEmbeddings = new Map();
+function nativeParentHandle() {
+  if (!mainWindow || mainWindow.isDestroyed() || process.platform !== 'win32') return 0n;
+  try { return mainWindow.getNativeWindowHandle().readBigUInt64LE(0); } catch { return 0n; }
+}
+function runNativeWindowCommand(appId, action, bounds = {}) {
+  if (process.platform !== 'win32') return Promise.resolve({ ok: false, error: '原生窗口嵌入仅支持 Windows' });
+  const parent = nativeParentHandle();
+  if (!parent) return Promise.resolve({ ok: false, error: '无法取得云端翻译主窗口句柄' });
+  const names = appId === 'signal' ? '@("Signal","Signal Private Messenger")' : '@("WhatsApp","WhatsApp Beta")';
+  const savedHandle = String(nativeEmbeddings.get(appId) || '');
+  const x = Math.max(0, Math.round(Number(bounds.x) || 0));
+  const y = Math.max(0, Math.round(Number(bounds.y) || 0));
+  const width = Math.max(320, Math.round(Number(bounds.width) || 800));
+  const height = Math.max(240, Math.round(Number(bounds.height) || 600));
+  const script = `
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class CloudTranslateNativeHost {
+  [DllImport("user32.dll")] public static extern IntPtr SetParent(IntPtr child, IntPtr parent);
+  [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+}
+'@
+$parent = [IntPtr]::new([long]$env:CT_PARENT)
+$names = ${names}
+$child = [IntPtr]::Zero
+if ('${action}' -eq 'embed') {
+  for ($i=0; $i -lt 20 -and $child -eq [IntPtr]::Zero; $i++) {
+    foreach ($name in $names) { $p = Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1; if ($p) { $child = [IntPtr]$p.MainWindowHandle; break } }
+    if ($child -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 500 }
+  }
+  if ($child -eq [IntPtr]::Zero) { Write-Output 'NOT_FOUND'; exit 2 }
+  $style = [CloudTranslateNativeHost]::GetWindowLongPtr($child, -16).ToInt64()
+  $style = ($style -bor 0x40000000 -bor 0x10000000) -band (-bnot 0x00C00000) -band (-bnot 0x00080000) -band (-bnot 0x00040000)
+  [CloudTranslateNativeHost]::SetWindowLongPtr($child, -16, [IntPtr]$style) | Out-Null
+  [CloudTranslateNativeHost]::SetParent($child, $parent) | Out-Null
+  [CloudTranslateNativeHost]::SetWindowPos($child, [IntPtr]::Zero, ${x}, ${y}, ${width}, ${height}, 0x0040) | Out-Null
+  [CloudTranslateNativeHost]::ShowWindow($child, 5) | Out-Null
+  Write-Output $child.ToInt64()
+} elseif ('${action}' -eq 'resize') {
+  $childValue = '${savedHandle}'
+  if (-not $childValue) { Write-Output 'NO_HANDLE'; exit 2 }
+  $child = [IntPtr]::new([long]$childValue)
+  [CloudTranslateNativeHost]::SetWindowPos($child, [IntPtr]::Zero, ${x}, ${y}, ${width}, ${height}, 0x0040) | Out-Null
+  [CloudTranslateNativeHost]::ShowWindow($child, 5) | Out-Null
+  Write-Output $childValue
+} else {
+  $childValue = '${savedHandle}'
+  if ($childValue) { $child = [IntPtr]::new([long]$childValue); [CloudTranslateNativeHost]::SetParent($child, [IntPtr]::Zero) | Out-Null; [CloudTranslateNativeHost]::ShowWindow($child, 5) | Out-Null }
+  Write-Output 'UNEMBEDDED'
+}`;
+  return new Promise((resolve) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true, timeout: 15000, env: { ...process.env, CT_PARENT: parent.toString() } }, (error, stdout, stderr) => {
+      const output = String(stdout || '').trim();
+      if (error) return resolve({ ok: false, error: `原生窗口${action === 'embed' ? '嵌入' : '解绑'}失败：${error.message}`, detail: `${output} ${String(stderr || '').trim()}`.trim() });
+      const handle = output.split(/\r?\n/).map((item) => item.trim()).find((item) => /^\d+$/.test(item));
+      if ((action === 'embed' || action === 'resize') && handle) nativeEmbeddings.set(appId, handle);
+      if (action === 'unembed') nativeEmbeddings.delete(appId);
+      resolve({ ok: true, appId, action, handle: handle || nativeEmbeddings.get(appId) || '' });
+    });
+  });
+}
+
+ipcMain.handle('app:embed-native-communication', (_event, payload = {}) => runNativeWindowCommand(String(payload.appId || ''), 'embed', payload));
+ipcMain.handle('app:resize-native-communication', (_event, payload = {}) => runNativeWindowCommand(String(payload.appId || ''), 'resize', payload));
+ipcMain.handle('app:unembed-native-communication', (_event, appId) => runNativeWindowCommand(String(appId || ''), 'unembed'));
 
 ipcMain.handle('app:launch-native-communication', async (_event, appId) => {
   if (appId === 'signal') return { appId, ...(await launchSignalDesktop()) };

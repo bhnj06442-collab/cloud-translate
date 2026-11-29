@@ -15,6 +15,7 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { provider: 'fast', separate: true, sendMessage: true, enterChinese: true, confirm: true, blockChinese: true, punctuation: false, autoTranslate: true, history: true, ownMessage: true, accountGroup: true, accountPosition: '顶部', sendLanguage: '英语', translationStyle: '简洁 · 回翻校对', receiveLanguage: '自动检测', readLanguage: '中文（简体）', translationFont: 'system', translationSize: '14', translationColor: '#eaf7ff', translationBold: false };
 
 const RELEASE_NOTES = {
+  '1.0.45': { summary: 'Signal 与 WhatsApp 官方 Windows Desktop 已支持应用内原生挂载。', items: ['WhatsApp 从软件端 WebView 切换为 Microsoft Store 官方 WhatsApp Desktop，扫码二维码由官方客户端生成。', 'Signal 和 WhatsApp 官方桌面窗口会挂载到云端翻译的应用标签区域，并在窗口调整、最大化和标签切换时同步尺寸。', '保留账户、翻译设置、标签排序和重命名；Telegram 继续使用 WebView。Windows 原生窗口挂载需在 Windows 安装版上验证。'] },
   '1.0.44': { summary: 'Signal 官方配对中心与 WhatsApp 二维码诊断、恢复和桌面版兜底已升级。', items: ['应用内新增 Signal 官方配对中心和官方帮助入口；真实二维码仍由官方 Signal Desktop 生成，不伪造网页登录。', 'WhatsApp 增加二维码候选节点诊断、页面状态摘要和更长的生成等待时间，并继续执行缓存修复与 WebView 重建。', 'WhatsApp WebView 无法恢复时，可从应用内通过 Microsoft Store 官方来源安装并启动 WhatsApp Desktop。'] },
   '1.0.43': { summary: '翻译设置内容全部可见，WhatsApp 二维码恢复升级为 WebView 重建。', items: ['翻译设置取消必须展开才能查看的高级选项，面板改为可滚动且内容不会被固定高度裁切。', '翻译行为明确展示发送消息翻译、接收消息翻译、回车翻译、发送前确认和禁止中文发送。', 'WhatsApp 第一次恢复清理缓存服务数据并忽略缓存重载；第二次恢复直接重建 WebView，成功后会重置恢复计数。'] },
   '1.0.42': { summary: '针对 WhatsApp 二维码假通过和 Signal 安装启动失败进行强制修复。', items: ['WhatsApp 现在只把可见且达到实际尺寸的二维码判定为成功，并在首次恢复时清理 Service Worker、Cache Storage 和 AppCache，同时保留登录 Cookie。', 'Signal 安装明确区分 winget 官方源和 Microsoft Store 官方源；如果 Signal 已安装，点击后直接启动，不再重复安装。', 'Microsoft Store 版 Signal 使用精确应用名称启动，减少系统中存在多个 Signal 类应用时启动错误。'] },
@@ -772,7 +773,18 @@ function loadEmbeddedMeta() {
   try { return JSON.parse(localStorage.getItem(APP_TAB_META_KEY) || '{}'); } catch { return {}; }
 }
 function saveEmbeddedMeta() {
-  try { localStorage.setItem(APP_TAB_META_KEY, JSON.stringify(Object.fromEntries(Array.from(embeddedTabs.values()).map((tab, index) => [tab.id, { customName: tab.customName, order: index, createdAt: tab.createdAt, theme: tab.theme, accent: tab.accent, lastUsedAt: tab.lastUsedAt || 0, translation: tab.translation || DEFAULT_EMBEDDED_TRANSLATION }])))); } catch { /* ignore */ }
+  try { localStorage.setItem(APP_TAB_META_KEY, JSON.stringify(Object.fromEntries(Array.from(embeddedTabs.values()).map((tab, index) => [tab.id, { name: tab.name, url: tab.url, customName: tab.customName, order: index, createdAt: tab.createdAt, theme: tab.theme, accent: tab.accent, lastUsedAt: tab.lastUsedAt || 0, native: Boolean(tab.native), appId: tab.appId || '', translation: tab.translation || DEFAULT_EMBEDDED_TRANSLATION }])))); } catch { /* ignore */ }
+}
+function restoreEmbeddedMeta() {
+  const saved = loadEmbeddedMeta();
+  Object.entries(saved || {}).forEach(([id, item], index) => {
+    const legacyWhatsApp = /web\.whatsapp\.com/i.test(String(item?.url || ''));
+    const native = Boolean(item?.native) || legacyWhatsApp;
+    const appId = native ? (item.appId || (legacyWhatsApp ? 'whatsapp' : '')) : '';
+    if (native && !['signal', 'whatsapp'].includes(appId)) return;
+    const name = appId === 'signal' ? 'Signal' : appId === 'whatsapp' ? 'WhatsApp' : (item.name || '应用');
+    embeddedTabs.set(id, { id, name, appId, native, url: native ? `native://${appId}` : String(item.url || ''), customName: item.customName || name, order: Number.isFinite(item.order) ? item.order : index, createdAt: Number(item.createdAt) || Date.now() + index, theme: item.theme || 'dark', accent: item.accent || 'cyber', lastUsedAt: Number(item.lastUsedAt) || 0, networkState: native ? 'connecting' : 'connecting', translation: { ...DEFAULT_EMBEDDED_TRANSLATION, ...(item.translation || {}) } });
+  });
 }
 function sortedEmbeddedTabs() { return Array.from(embeddedTabs.values()).sort((a, b) => (a.order - b.order) || (a.createdAt - b.createdAt)); }
 function renderEmbeddedTabs() {
@@ -980,7 +992,32 @@ function setEmbeddedBackgroundPolicy(view, throttled) {
     // guest WebContents 还未就绪时，等 ready 事件再应用策略。
   }
 }
+async function positionNativeCommunication(tab, host) {
+  if (!tab?.native || !host || !api.embedNativeCommunication) return;
+  const rect = host.getBoundingClientRect();
+  const result = await api.embedNativeCommunication({ appId: tab.appId, x: rect.left, y: rect.top, width: rect.width, height: rect.height });
+  if (result?.ok) { tab.networkState = 'online'; host.dataset.nativeReady = 'true'; updateEmbeddedNetworkBanner(); renderEmbeddedTabs(); }
+  else { tab.networkState = 'error'; host.dataset.nativeReady = 'false'; toast(`${tab.name} 原生窗口嵌入失败：${result?.error || '请重新打开应用'}`, 'warn'); updateEmbeddedNetworkBanner(); renderEmbeddedTabs(); }
+}
+function observeNativeHost(tab, host) {
+  if (!tab?.native || !host || typeof ResizeObserver === 'undefined') return;
+  const observer = new ResizeObserver(() => positionNativeCommunication(tab, host));
+  observer.observe(host);
+  host._nativeResizeObserver = observer;
+}
 function createEmbeddedView(tab) {
+  if (tab.native) {
+    const host = document.createElement('div');
+    host.id = `embeddedView-${tab.id}`;
+    host.className = 'native-app-host';
+    host.dataset.nativeAppId = tab.appId || '';
+    host.textContent = `正在挂载官方 ${tab.name} 桌面端…`;
+    $('#embeddedViewHost').appendChild(host);
+    embeddedViews.set(tab.id, host); tab.suspended = false; tab.networkState = 'connecting';
+    observeNativeHost(tab, host);
+    requestAnimationFrame(() => positionNativeCommunication(tab, host));
+    return host;
+  }
   const view = document.createElement('webview');
   view.id = `embeddedView-${tab.id}`;
   // 每个标签使用独立持久化分区，避免 WhatsApp/Telegram 将多开实例识别为同一窗口。
@@ -999,6 +1036,7 @@ function createEmbeddedView(tab) {
 function suspendEmbeddedTab(id) {
   if (id === activeEmbeddedTab) return false;
   const view = embeddedViews.get(id); const tab = embeddedTabs.get(id); if (!view || !tab) return false;
+  if (tab.native) { view._nativeResizeObserver?.disconnect?.(); view.remove(); embeddedViews.delete(id); tab.suspended = true; return true; }
   view.stop?.(); view.remove(); embeddedViews.delete(id); tab.suspended = true; return true;
 }
 function enforceEmbeddedMemoryBudget() {
@@ -1033,13 +1071,18 @@ function activateEmbeddedTab(id) {
   const panel = $('#embeddedAppPanel'); const tab = embeddedTabs.get(id); if (!tab) return;
   activeEmbeddedTab = id; tab.lastUsedAt = ++embeddedUsageClock; panel.hidden = false; panel.classList.remove('app-center-mode'); applyEmbeddedTheme(tab); $('#signalLinkingNotice').hidden = tab.name !== 'Signal'; const view = embeddedViews.get(id) || createEmbeddedView(tab);
   embeddedViews.forEach((item, viewId) => { item.hidden = viewId !== id; setEmbeddedBackgroundPolicy(item, viewId !== id); });
-  setEmbeddedBackgroundPolicy(view, false); enforceEmbeddedMemoryBudget(); renderEmbeddedTabs(); updateEmbeddedNetworkBanner(); renderEmbeddedTranslationSettings();
+  setEmbeddedBackgroundPolicy(view, false); if (tab.native) requestAnimationFrame(() => positionNativeCommunication(tab, view)); enforceEmbeddedMemoryBudget(); renderEmbeddedTabs(); updateEmbeddedNetworkBanner(); renderEmbeddedTranslationSettings();
 }
 function openEmbeddedApp(name, url) {
   if (!/^https:\/\/(web\.whatsapp\.com|web\.telegram\.org|signal\.org)(\/|$)/i.test(url)) { toast('通讯应用地址不受信任', 'warn'); return; }
   const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'app';
   const id = `${base}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   embeddedTabs.set(id, { id, name, url, customName: name, order: embeddedTabs.size, createdAt: Date.now(), theme: 'dark', accent: 'cyber', lastUsedAt: 0, networkState: 'connecting', translation: { ...DEFAULT_EMBEDDED_TRANSLATION } });
+  saveEmbeddedMeta(); activateEmbeddedTab(id);
+}
+function openNativeApp(appId, name) {
+  const id = `${appId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  embeddedTabs.set(id, { id, appId, name, native: true, url: `native://${appId}`, customName: name, order: embeddedTabs.size, createdAt: Date.now(), theme: 'dark', accent: 'cyber', lastUsedAt: 0, networkState: 'connecting', translation: { ...DEFAULT_EMBEDDED_TRANSLATION } });
   saveEmbeddedMeta(); activateEmbeddedTab(id);
 }
 async function installAndLaunchSignal(button) {
@@ -1058,7 +1101,7 @@ async function installAndLaunchSignal(button) {
     if (!launched?.ok) { await new Promise((resolve) => setTimeout(resolve, 2500)); launched = await api.launchNativeCommunication?.('signal'); }
     if (launched?.ok) {
       toast('官方 Signal Desktop 已启动，请在官方窗口扫描真实二维码', 'success');
-      if (!Array.from(embeddedTabs.values()).some((tab) => tab.name === 'Signal')) openEmbeddedApp('Signal', 'https://signal.org/download/');
+      openNativeApp('signal', 'Signal');
     }
     else toast(`Signal 已安装但启动失败：${launched?.error || '请从开始菜单启动 Signal Desktop'}`, 'warn');
   } catch (error) {
@@ -1079,7 +1122,7 @@ async function installAndLaunchWhatsAppDesktop(button) {
     }
     await new Promise((resolve) => setTimeout(resolve, 1800));
     const launched = await api.launchNativeCommunication?.('whatsapp');
-    if (launched?.ok) toast('官方 WhatsApp Desktop 已启动，请使用手机完成扫码配对', 'success');
+    if (launched?.ok) { toast('官方 WhatsApp Desktop 已启动，正在嵌入二维码界面', 'success'); openNativeApp('whatsapp', 'WhatsApp'); }
     else toast(`WhatsApp Desktop 已安装但启动失败：${launched?.error || '请从开始菜单启动'}`, 'warn');
   } catch (error) {
     toast(`WhatsApp Desktop 操作失败：${error?.message || '请稍后重试'}`, 'warn');
@@ -1130,9 +1173,9 @@ async function closeEmbeddedApp() {
   const panel = $('#embeddedAppPanel'); panel.classList.remove('translation-open', 'app-center-mode'); $('#embeddedTranslateToggle').setAttribute('aria-expanded', 'false'); $('#embeddedTranslateToggle').textContent = '翻译设置'; const keys = sortedEmbeddedTabs().map((tab) => tab.id); const closingIndex = keys.indexOf(closingId);
   const view = embeddedViews.get(closingId);
   const partition = view?.getAttribute('partition') || `persist:cloudtranslate-tab-${closingId}`;
-  if (view) { view.stop?.(); view.remove(); embeddedViews.delete(closingId); }
+  if (view) { if (closingTab.native) { view._nativeResizeObserver?.disconnect?.(); await Promise.resolve(api.unembedNativeCommunication?.(closingTab.appId)).catch(() => null); } view.stop?.(); view.remove(); embeddedViews.delete(closingId); }
   clearReconnect(closingId); clearWhatsAppRecovery(closingId); embeddedTabs.delete(closingId);
-  if (api.clearWebViewData) await api.clearWebViewData(partition).catch(() => {});
+  if (!closingTab.native && api.clearWebViewData) await api.clearWebViewData(partition).catch(() => {});
   const remaining = sortedEmbeddedTabs(); remaining.forEach((tab, index) => { tab.order = index; }); saveEmbeddedMeta();
   const next = remaining[Math.min(Math.max(closingIndex, 0), remaining.length - 1)];
   if (next) activateEmbeddedTab(next.id); else { activeEmbeddedTab = null; panel.hidden = true; panel.classList.remove('app-center-mode'); renderEmbeddedTabs(); }
@@ -1194,7 +1237,7 @@ function bindAppCenter() {
     const btn = e.target.closest('button[data-action="open"]'); if (!btn) return;
     const app = APPS.find((a) => a.id === btn.closest('.app-card')?.dataset.id); if (!app || openingApps.has(app.id)) return;
     openingApps.add(app.id); btn.disabled = true;
-    try { const launched = await api.launchCommunication?.(app.id); if (app.id === 'signal' && launched?.nativeInstallRequired) await installAndLaunchSignal(btn); else if (launched?.ok && launched.embedded) { openEmbeddedApp(app.name, launched.url); toast(`已在云端翻译内打开 ${app.name}`, 'success'); } else toast(`${app.name} 页面未打开`, 'warn'); }
+    try { const launched = await api.launchCommunication?.(app.id); if (app.id === 'signal' && launched?.nativeInstallRequired) await installAndLaunchSignal(btn); else if (app.id === 'whatsapp') await installAndLaunchWhatsAppDesktop(btn); else if (launched?.ok && launched.embedded) { openEmbeddedApp(app.name, launched.url); toast(`已在云端翻译内打开 ${app.name}`, 'success'); } else toast(`${app.name} 页面未打开`, 'warn'); }
     catch { toast(`${app.name} 启动失败`, 'warn'); }
     openingApps.delete(app.id); btn.disabled = false;
   });
@@ -1214,6 +1257,7 @@ function bindAppCenter() {
     $('#embeddedPicker').hidden = true;
     const launched = await api.launchCommunication?.(app.id).catch?.(() => null);
     if (app.id === 'signal' && launched?.nativeInstallRequired) await installAndLaunchSignal(button);
+    else if (app.id === 'whatsapp') await installAndLaunchWhatsAppDesktop(button);
     else if (launched?.ok && launched.embedded) openEmbeddedApp(app.name, launched.url);
     else toast(`${app.name} 页面未打开`, 'warn');
   });
@@ -1278,7 +1322,9 @@ function bindWindowControls() {
   api.onMaximizedChange?.((isMax) => {
     $('.icon-max').hidden = isMax;
     $('.icon-restore').hidden = !isMax;
+    if (activeEmbeddedTab) { const tab = embeddedTabs.get(activeEmbeddedTab); const host = embeddedViews.get(activeEmbeddedTab); if (tab?.native && host) requestAnimationFrame(() => positionNativeCommunication(tab, host)); }
   });
+  window.addEventListener('resize', () => { const tab = activeEmbeddedTab ? embeddedTabs.get(activeEmbeddedTab) : null; const host = activeEmbeddedTab ? embeddedViews.get(activeEmbeddedTab) : null; if (tab?.native && host) positionNativeCommunication(tab, host); });
 }
 
 /* ---------------------------- 版本信息 ---------------------------- */
@@ -1689,6 +1735,7 @@ function init() {
   bindEvents();
   bindUpdateProgress();
   bindAppCenter();
+  restoreEmbeddedMeta();
   renderApps();
   renderEmbeddedTabs();
   renderHomeRelease(currentAppInfo?.version || '1.0.21');
