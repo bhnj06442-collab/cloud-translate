@@ -15,6 +15,7 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { provider: 'fast', separate: true, sendMessage: true, enterChinese: true, confirm: true, blockChinese: true, punctuation: false, autoTranslate: true, history: true, ownMessage: true, accountGroup: true, accountPosition: '顶部', sendLanguage: '英语', translationStyle: '简洁 · 回翻校对', receiveLanguage: '自动检测', readLanguage: '中文（简体）', translationFont: 'system', translationSize: '14', translationColor: '#eaf7ff', translationBold: false };
 
 const RELEASE_NOTES = {
+  '1.0.43': { summary: '翻译设置内容全部可见，WhatsApp 二维码恢复升级为 WebView 重建。', items: ['翻译设置取消必须展开才能查看的高级选项，面板改为可滚动且内容不会被固定高度裁切。', '翻译行为明确展示发送消息翻译、接收消息翻译、回车翻译、发送前确认和禁止中文发送。', 'WhatsApp 第一次恢复清理缓存服务数据并忽略缓存重载；第二次恢复直接重建 WebView，成功后会重置恢复计数。'] },
   '1.0.42': { summary: '针对 WhatsApp 二维码假通过和 Signal 安装启动失败进行强制修复。', items: ['WhatsApp 现在只把可见且达到实际尺寸的二维码判定为成功，并在首次恢复时清理 Service Worker、Cache Storage 和 AppCache，同时保留登录 Cookie。', 'Signal 安装明确区分 winget 官方源和 Microsoft Store 官方源；如果 Signal 已安装，点击后直接启动，不再重复安装。', 'Microsoft Store 版 Signal 使用精确应用名称启动，减少系统中存在多个 Signal 类应用时启动错误。'] },
   '1.0.41': { summary: 'WhatsApp 二维码恢复、Signal 官方安装和翻译设置体验进一步优化。', items: ['WhatsApp 增加二维码轮询，首次恢复只清理 WebView 缓存，并使用忽略缓存重载，不删除登录数据。', 'Signal 首选 OpenWhisperSystems.Signal，失败后自动切换官方 Microsoft Store 产品 ID，并返回每个通道的退出码与诊断详情。', '正式构建脚本只生成 Windows 安装版，不再生成免安装 ZIP；Signal 安装后增加启动等待与重试。'] },
   '1.0.40': { summary: '修复翻译设置加粗开关实际渲染和 Electron 内存接口兼容性。', items: ['修复嵌入翻译设置开关被通用开关逻辑重复绑定的问题。', '加粗选项现在会真实保存并应用 700 字重。', '修复部分 Electron 环境中系统内存接口不存在时的控制台错误。'] },
@@ -816,7 +817,8 @@ function scheduleWhatsAppQrRecovery(tab, view) {
   if (attempts >= 2) return;
   const startedAt = Date.now();
   whatsappQrPollTimers.set(tab.id, setInterval(async () => {
-    if (embeddedViews.get(tab.id) !== view || await whatsappQrReady(view)) { clearWhatsAppRecovery(tab.id); return; }
+    if (embeddedViews.get(tab.id) !== view) { clearWhatsAppRecovery(tab.id); return; }
+    if (await whatsappQrReady(view)) { tab.whatsappRecoveryAttempts = 0; saveEmbeddedMeta(); clearWhatsAppRecovery(tab.id); return; }
     if (Date.now() - startedAt >= 11000) { const poller = whatsappQrPollTimers.get(tab.id); if (poller) clearInterval(poller); whatsappQrPollTimers.delete(tab.id); }
   }, 1200));
   whatsappRecoveryTimers.set(tab.id, setTimeout(async () => {
@@ -827,6 +829,16 @@ function scheduleWhatsAppQrRecovery(tab, view) {
     if (attempts === 0 && api.repairWhatsAppWebView) {
       const partition = view.getAttribute('partition');
       await api.repairWhatsAppWebView(partition).catch?.(() => null);
+    }
+    if (attempts >= 1) {
+      view.stop?.();
+      view.remove();
+      embeddedViews.delete(tab.id);
+      const freshView = createEmbeddedView(tab);
+      freshView.hidden = false;
+      setEmbeddedBackgroundPolicy(freshView, false);
+      renderEmbeddedTabs();
+      return;
     }
     if (view.reloadIgnoringCache) view.reloadIgnoringCache(); else view.reload?.();
   }, 12000));

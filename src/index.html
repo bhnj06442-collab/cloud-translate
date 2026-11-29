@@ -381,6 +381,7 @@
         <section class="compact-behavior-card">
           <div class="compact-typography-head"><h3>翻译行为</h3><small>只保留常用开关</small></div>
           <div class="compact-behavior-grid">
+            <label class="compact-switch-row"><span>发送消息翻译</span><button class="switch is-on" id="embeddedSendSwitch" role="switch" aria-checked="true"><span></span></button></label>
             <label class="compact-switch-row"><span>接收消息翻译</span><button class="switch is-on" id="embeddedAutoTranslateSwitch" role="switch" aria-checked="true"><span></span></button></label>
             <label class="compact-switch-row"><span>回车翻译</span><button class="switch is-on" id="embeddedEnterSwitch" role="switch" aria-checked="true"><span></span></button></label>
             <label class="compact-switch-row"><span>发送前确认</span><button class="switch is-on" id="embeddedConfirmSwitch" role="switch" aria-checked="true"><span></span></button></label>
@@ -397,8 +398,8 @@
           </div>
           <div class="typography-preview" id="embeddedTypographyPreview">译文显示预览 · Cloud Translate</div>
         </section>
-        <details class="compact-advanced-card">
-          <summary>高级选项 <span>发送语种、接收语言、历史与账号布局</span></summary>
+        <section class="compact-advanced-card">
+          <div class="compact-advanced-head"><h3>高级选项</h3><span>发送语种、接收语言、历史与账号布局</span></div>
           <div class="compact-advanced-grid">
             <label>发送语种<select id="embeddedSendLanguage"><option>英语</option><option>日语</option><option>韩语</option><option>自动检测</option></select></label>
             <label>接收语言<select id="embeddedReceiveLanguage"><option>自动检测</option><option>英语</option><option>日语</option><option>韩语</option></select></label>
@@ -410,7 +411,7 @@
             <label class="compact-switch-row"><span>默认标点</span><button class="switch" id="embeddedPunctuationSwitch" role="switch" aria-checked="false"><span></span></button></label>
             <label class="compact-switch-row"><span>账号分类</span><button class="switch is-on" id="embeddedAccountGroupSwitch" role="switch" aria-checked="true"><span></span></button></label>
           </div>
-        </details>
+        </section>
         <p class="embedded-hint">设置会自动保存，可随时打开或关闭。</p>
       </aside>
     </div>
