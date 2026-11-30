@@ -15,6 +15,7 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { v: 2, separate: false, enterTranslate: true, confirm: true, blockChinese: true, noPunctuation: false, stripPeriod: false, sendTarget: 'en-US', boxStyle: 'compact-back', autoTranslate: true, history: true, ownMessage: true, receiveSource: 'auto', readTarget: 'zh-CN', showActions: true, divider: true, fontFamily: '', fontSize: 15, color: '', bold: false, italic: false };
 
 const RELEASE_NOTES = {
+  '1.0.59': { summary: '启用防护前自动尝试恢复 WinDefend 服务，解决服务停止导致的 0x800106ba。', items: ['用户确认启用后，先检查 Microsoft Defender 防病毒服务；服务停止但可恢复时自动启动并等待就绪。', '普通权限启动服务失败时仅进行一次受控 UAC，管理员权限下重新执行完整恢复流程。', '如果服务被组策略或第三方安全软件接管，不强行绕过策略，并显示明确原因。'] },
   '1.0.58': { summary: '优化 Defender 启用防护错误处理，识别 0x800106ba 并避免无效的重复 UAC。', items: ['当 Microsoft Defender 引擎停止、被策略禁用或被其他安全软件接管时，显示明确原因和 Windows 安全中心处理建议。', '识别 Set-MpPreference 的 0x800106ba 错误，不再把 Defender 服务不可用误判为普通权限不足。', '只有确实属于权限拒绝的情况才会发起一次受控管理员授权；Defender 引擎不可用时不重复弹出 UAC。'] },
   '1.0.57': { summary: '修复 WhatsApp 发送确认状态，避免未确认期间重复发送并统一额度结算提示。', items: ['发送超过 20 秒仍未确认时，明确提示“未确认消息已发出，系统继续观察中”，并暂时锁定重试按钮，避免重复发送。', '后台继续观察最多 60 秒；晚到的出站消息会自动关闭翻译框并按实际发送结算。', '观察窗口结束仍未确认时，取消预占额度并显示可安全重试的提示；取消、失败和未确认均不扣字符。'] },
   '1.0.56': { summary: '修复启用 Defender 防护时普通权限 PowerShell 返回 PROCESS_FAILED、未进入管理员授权的问题。', items: ['用户确认启用后，普通权限执行失败会自动进入一次受控 UAC 管理员授权重试，兼容只返回退出码 1 的 Windows 版本。', '点击 UAC“是”后重新执行固定启用脚本；取消授权则明确显示防护未修改，不静默提权。'] },

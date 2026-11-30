@@ -68,6 +68,11 @@ const REMEDIATE_SCRIPT = `${UTF8_PREFIX}; ` + [
 // 只恢复 Microsoft Defender 自身的保护开关，不修改排除项、策略或任意文件。
 // 父进程会在普通权限失败时通过受控 UAC 流程再次执行。
 const ENABLE_SCRIPT = `${UTF8_PREFIX}; ` + [
+  // 0x800106ba 常见于 WinDefend 服务已停止；用户已明确确认启用后，先尝试恢复服务。
+  // 如果服务被组策略或第三方安全软件锁定，Start-Service 会失败并返回明确错误，不强行绕过策略。
+  '$svc = Get-Service -Name WinDefend -ErrorAction SilentlyContinue',
+  'if (-not $svc) { throw \'Microsoft Defender 防病毒服务 WinDefend 不存在，可能已被系统组件或安全策略移除。\' }',
+  'if ($svc.Status -ne \'Running\') { Start-Service -Name WinDefend -ErrorAction Stop; $svc.WaitForStatus(\'Running\', \'00:00:10\') }',
   'Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false -DisableScriptScanning $false',
   '[pscustomobject]@{ accepted = $true; action = \'Enable-MpProtection\'; completedAt = (Get-Date).ToUniversalTime().ToString(\'o\') } | ConvertTo-Json -Depth 4 -Compress'
 ].join('; ');
