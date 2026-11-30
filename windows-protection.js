@@ -65,11 +65,19 @@ const REMEDIATE_SCRIPT = `${UTF8_PREFIX}; ` + [
   '[pscustomobject]@{ accepted = $true; action = \'Remove-MpThreat\'; completedAt = (Get-Date).ToUniversalTime().ToString(\'o\') } | ConvertTo-Json -Depth 4 -Compress'
 ].join('; ');
 
+// 只恢复 Microsoft Defender 自身的保护开关，不修改排除项、策略或任意文件。
+// 父进程会在普通权限失败时通过受控 UAC 流程再次执行。
+const ENABLE_SCRIPT = `${UTF8_PREFIX}; ` + [
+  'Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false -DisableScriptScanning $false',
+  '[pscustomobject]@{ accepted = $true; action = \'Enable-MpProtection\'; completedAt = (Get-Date).ToUniversalTime().ToString(\'o\') } | ConvertTo-Json -Depth 4 -Compress'
+].join('; ');
+
 const SCRIPTS = Object.freeze({
   status: STATUS_SCRIPT,
   quickScan: QUICK_SCAN_SCRIPT,
   fullScan: FULL_SCAN_SCRIPT,
-  remediate: REMEDIATE_SCRIPT
+  remediate: REMEDIATE_SCRIPT,
+  enableProtection: ENABLE_SCRIPT
 });
 
 const DEFAULTS = Object.freeze({
@@ -589,6 +597,17 @@ class WindowsProtection {
   startQuickScan(options = {}) { return this.startScan('quick', options); }
 
   startFullScan(options = {}) { return this.startScan('full', options); }
+
+  async enableProtection(options = {}) {
+    if (this.platform !== 'win32') return this._unsupported('enableProtection');
+    if (options.confirmed !== true) {
+      return { ok: false, supported: true, action: 'enableProtection', errorCode: 'CONFIRMATION_REQUIRED', requiresUserConfirmation: true, error: '必须由用户明确确认后才能请求管理员权限启用 Defender 防护。' };
+    }
+    const result = await this._runCommand('enableProtection', 'enableProtection', { timeoutMs: this.remediateTimeoutMs, elevated: options.elevated === true });
+    return result.ok
+      ? { ...result, action: 'enableProtection', enabled: true, message: '已请求 Microsoft Defender 启用实时防护、行为监控、访问防护和脚本扫描。请刷新真实状态确认。' }
+      : { ...result, action: 'enableProtection' };
+  }
 
   async remediate(options = {}) {
     if (this.platform !== 'win32') return this._unsupported('remediate');

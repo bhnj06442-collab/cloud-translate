@@ -102,6 +102,7 @@ contextBridge.exposeInMainWorld('hello', {
   // v1.0.51：Windows 安全中心（Microsoft Defender 官方引擎）
   ,defenderStatus: () => ipcRenderer.invoke('defender:status')
   ,defenderScan: (type) => ipcRenderer.invoke('defender:scan', { type })
+  ,defenderEnableProtection: (payload) => ipcRenderer.invoke('defender:enable-protection', payload)
   ,defenderRemediate: (payload) => ipcRenderer.invoke('defender:remediate', payload)
   ,defenderOperation: (operationId) => ipcRenderer.invoke('defender:operation', operationId)
   ,onDefenderAlert: (cb) => {

@@ -1488,7 +1488,7 @@ let windowsProtection = null;
 const defenderState = { last: null, lastAt: 0, inflight: null, alertedKey: '', timer: null };
 // 受控 UAC 执行器：只允许运行 windows-protection.js 中固定的处理脚本，不接收渲染进程的任何文本或路径。
 // 由 Windows 弹出管理员授权窗口，用户点击“是”后才会执行；用户取消则如实返回“未处理”。
-const DEFENDER_ELEVATED_KEYS = new Set(['remediate']);
+const DEFENDER_ELEVATED_KEYS = new Set(['remediate', 'enableProtection']);
 function defenderElevatedRunner(spec) {
   return new Promise((resolve) => {
     const fixedArgs = Array.isArray(spec?.args) ? spec.args : [];
@@ -1587,6 +1587,17 @@ ipcMain.handle('defender:scan', async (event, payload = {}) => {
   if (!isMainRenderer(event.sender)) return { ok: false, error: '未授权' };
   const protection = getWindowsProtection();
   const result = await (payload?.type === 'full' ? protection.startFullScan() : protection.startQuickScan()).catch((error) => ({ ok: false, errorCode: 'SCAN_FAILED', error: error?.message || '扫描请求失败' }));
+  defenderState.lastAt = 0;
+  return result;
+});
+ipcMain.handle('defender:enable-protection', async (event, payload = {}) => {
+  if (!isMainRenderer(event.sender)) return { ok: false, error: '未授权' };
+  const protection = getWindowsProtection();
+  const request = { confirmed: payload?.confirmed === true };
+  let result = await protection.enableProtection(request).catch((error) => ({ ok: false, errorCode: 'ENABLE_FAILED', error: error?.message || '启用 Defender 防护失败' }));
+  if (!result?.ok && (result?.requiresElevation || result?.elevationRequired || result?.errorCode === 'PERMISSION_DENIED')) {
+    result = await protection.enableProtection({ ...request, elevated: true }).catch((error) => ({ ok: false, errorCode: 'ENABLE_FAILED', error: error?.message || '启用 Defender 防护失败' }));
+  }
   defenderState.lastAt = 0;
   return result;
 });

@@ -14,7 +14,10 @@
     refreshBusy: false,
     scanBusy: false,
     pollTimer: null,
-    alertBusy: false
+    alertBusy: false,
+    scanStartedAt: 0,
+    scanType: '',
+    scanPollTimer: null
   };
 
   function escapeText(value) {
@@ -143,6 +146,35 @@
       `<div><span>检查时间</span><strong>${escapeText(time(status?.checkedAt))}</strong></div>`,
       operation ? `<small class="mono-label">${escapeText(operation)}</small>` : ''
     ].join('');
+  }
+  function scanFinishedAt(status) {
+    const d = status?.defender || {};
+    const value = state.scanType === 'FullScan' ? (d.FullScanEndTime || d.FullScanStartTime) : (d.QuickScanEndTime || d.QuickScanStartTime);
+    const parsed = value ? new Date(value).getTime() : 0;
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  function scanReport(status) {
+    const count = asArray(status?.activeThreats).length;
+    setText('#defenderScanNotice', count ? `扫描已完成：Defender 报告 ${count} 个活动威胁，请查看下方报告并确认是否处理。` : '扫描已完成：Defender 未报告活动威胁。');
+    notify(count ? `扫描完成，发现 ${count} 个活动威胁` : '扫描完成，未发现活动威胁', count ? 'warn' : 'success');
+  }
+  function pollScanResult(startedAt, scanType) {
+    clearInterval(state.scanPollTimer);
+    state.scanStartedAt = startedAt;
+    state.scanType = scanType;
+    let attempts = 0;
+    state.scanPollTimer = setInterval(async () => {
+      attempts += 1;
+      const result = await refreshDefenderStatus({ silent: true });
+      const finishedAt = scanFinishedAt(result);
+      if (result?.ok && finishedAt >= startedAt && finishedAt > 0) {
+        clearInterval(state.scanPollTimer); state.scanPollTimer = null;
+        scanReport(result);
+      } else if (attempts >= 40) {
+        clearInterval(state.scanPollTimer); state.scanPollTimer = null;
+        setText('#defenderScanNotice', '扫描仍可能在 Windows 后台运行；已停止频繁查询，请点击“刷新真实状态”查看最终报告。');
+      }
+    }, 3000);
   }
   function renderError(result) {
     const box = q('#defenderError');
@@ -301,6 +333,7 @@
     setText('#defenderScanNotice', `${scanType === 'quick' ? '快速' : '完整'}扫描请求正在后台提交；此页面不会等待扫描结束，也不会因本次调用超时而声称电脑安全。`);
     const result = await Promise.resolve(defenderApi.defenderScan(scanType)).catch((error) => ({ ok: false, errorCode: 'IPC_ERROR', error: error?.message || '扫描调用失败' }));
     if (result?.ok) {
+      const scanTypeName = result.scanType === 'FullScan' ? 'FullScan' : 'QuickScan';
       setText('#defenderScanNotice', `${result.scanType === 'FullScan' ? '完整' : '快速'}扫描已提交，operationId：${result.operationId || '未提供'}。请稍后刷新真实状态查看 Defender 时间和活动威胁。`);
       notify('扫描请求已提交，扫描在后台进行', 'success');
       if (result.operationId && typeof defenderApi.defenderOperation === 'function') {
@@ -308,12 +341,39 @@
           if (operation?.state) setText('#defenderScanOperation', `后台操作：${operation.state} · ${operation.operationId || result.operationId}`);
         }).catch(() => null), 400);
       }
+      pollScanResult(Date.now(), scanTypeName);
     } else {
       setText('#defenderScanNotice', `${result?.errorCode || '扫描失败'}：${result?.error || '扫描请求未提交'}${result?.requiresElevation ? '；可能需要管理员权限。' : ''}`);
       notify(result?.error || '扫描请求失败', 'warn');
     }
     state.scanBusy = false;
     if (button) { button.disabled = false; button.textContent = scanType === 'quick' ? '快速扫描' : '完整扫描'; }
+    return result;
+  }
+  async function enableDefenderProtection() {
+    if (typeof defenderApi.defenderEnableProtection !== 'function') return null;
+    const current = state.status?.ok ? state.status : await refreshDefenderStatus({ silent: true });
+    const d = current?.defender || {};
+    const disabled = [d.RealTimeProtectionEnabled, d.BehaviorMonitorEnabled, d.OnAccessProtectionEnabled].filter((value) => boolValue(value) === false).length;
+    if (!disabled) {
+      notify('当前读取到的 Defender 防护项目已启用，无需修改', 'success');
+      return { ok: true, unchanged: true };
+    }
+    const detail = '将请求 Windows Defender 启用实时防护、行为监控、访问防护和脚本扫描。Windows 会弹出管理员授权窗口，只有点击“是”才会修改系统设置；不会关闭第三方杀毒软件，也不会修改排除项。';
+    const confirmed = typeof window.askConfirmation === 'function'
+      ? await window.askConfirmation('启用未启用的 Defender 防护', detail, '请求启用')
+      : window.confirm(detail);
+    if (!confirmed) { notify('已取消，系统防护未修改', 'warn'); return { ok: false, cancelled: true }; }
+    const button = q('#btnDefenderEnableProtection');
+    if (button) { button.disabled = true; button.textContent = '请求管理员授权…'; }
+    const result = await Promise.resolve(defenderApi.defenderEnableProtection({ confirmed: true })).catch((error) => ({ ok: false, error: error?.message || '启用防护调用失败' }));
+    if (result?.ok) {
+      notify('已请求启用 Defender 防护，正在读取真实状态', 'success');
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      await refreshDefenderStatus({ silent: true });
+    } else if (result?.errorCode === 'ELEVATION_CANCELLED') notify('你取消了管理员授权，防护未修改', 'warn');
+    else notify(`${result?.errorCode || '启用失败'}：${result?.error || '请打开 Windows 安全中心处理'}`, 'warn');
+    if (button) { button.disabled = false; button.textContent = '启用未启用的防护'; }
     return result;
   }
   async function handleDefenderAlert(payload) {
@@ -341,6 +401,7 @@
   }
   function bind() {
     q('#btnDefenderRefresh')?.addEventListener('click', () => refreshDefenderStatus());
+    q('#btnDefenderEnableProtection')?.addEventListener('click', () => enableDefenderProtection());
     q('#btnDefenderQuickScan')?.addEventListener('click', () => startDefenderScan('quick'));
     q('#btnDefenderFullScan')?.addEventListener('click', () => startDefenderScan('full'));
     q('#btnDefenderRemediate')?.addEventListener('click', () => remediate());
