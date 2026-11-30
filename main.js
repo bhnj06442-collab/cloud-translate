@@ -1539,7 +1539,13 @@ function defenderElevatedRunner(spec) {
         try { payload = JSON.parse(fs.readFileSync(path.join(workDir, 'result.json'), 'utf8').replace(/^\ufeff/, '').trim()); } catch { payload = null; }
         cleanup();
         if (code === 1223) return resolve({ ok: false, errorCode: 'ELEVATION_CANCELLED', error: '已取消管理员授权，威胁尚未处理。' });
-        if (payload && payload.ok === false) return resolve({ ok: false, errorCode: payload.errorCode || 'ELEVATED_SCRIPT_FAILED', error: String(payload.error || '管理员权限下处理失败。').slice(0, 2000) });
+        if (payload && payload.ok === false) {
+          const detail = String(payload.error || '管理员权限下处理失败。').slice(0, 2000);
+          if (/0x800106ba|WinDefend|防病毒服务|antivirus service|service cannot be started|服务未启动|被禁用|disabled by policy/i.test(detail)) {
+            return resolve({ ok: false, errorCode: 'DEFENDER_UNAVAILABLE', error: 'Microsoft Defender 防病毒引擎当前不可用，可能已被停止、禁用或由其他安全软件接管。请先在 Windows 安全中心确认 Defender 服务和“病毒和威胁防护”状态。' });
+          }
+          return resolve({ ok: false, errorCode: payload.errorCode || 'ELEVATED_SCRIPT_FAILED', error: detail });
+        }
         if (code === 0 && payload && typeof payload === 'object') return resolve({ ...payload, ok: true });
         resolve({ ok: false, errorCode: 'ELEVATION_FAILED', error: `管理员授权处理未完成（退出码 ${code}）。` });
       });
@@ -1598,7 +1604,7 @@ ipcMain.handle('defender:enable-protection', async (event, payload = {}) => {
   // 用户已经在界面确认启用防护：普通权限下 Set-MpPreference 在不同 Windows
   // 版本可能只返回退出码 1，而不在 stderr 中写出“拒绝访问”。启用动作失败时
   // 统一只重试一次受控 UAC，避免把本应弹出的管理员授权错误显示成 PROCESS_FAILED。
-  if (!result?.ok && !request.elevated && result?.errorCode !== 'UNSUPPORTED_PLATFORM' && result?.errorCode !== 'CONFIRMATION_REQUIRED') {
+  if (!result?.ok && !request.elevated && !['UNSUPPORTED_PLATFORM', 'CONFIRMATION_REQUIRED', 'DEFENDER_UNAVAILABLE'].includes(result?.errorCode)) {
     result = await protection.enableProtection({ ...request, elevated: true }).catch((error) => ({ ok: false, errorCode: 'ENABLE_FAILED', error: error?.message || '启用 Defender 防护失败' }));
   }
   defenderState.lastAt = 0;

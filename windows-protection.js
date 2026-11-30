@@ -97,8 +97,17 @@ const ERROR_MESSAGES = Object.freeze({
   confirmationRequired: '必须由父窗口展示详细威胁信息并取得明确确认后才能处理。',
   staleConfirmation: '威胁列表已变化或确认已过期，请重新读取状态并再次确认。',
   noActiveThreats: '当前没有可由 Microsoft Defender 处理的已确认活动威胁。',
-  elevationUnavailable: '此操作需要管理员权限。请告知用户并通过受控的 UAC 流程重新发起；不会静默提权。'
+  elevationUnavailable: '此操作需要管理员权限。请告知用户并通过受控的 UAC 流程重新发起；不会静默提权。',
+  defenderUnavailable: 'Microsoft Defender 防病毒引擎当前不可用，可能已被停止、禁用或由其他安全软件接管。请先在 Windows 安全中心确认 Defender 服务和“病毒和威胁防护”状态。'
 });
+
+function defenderFailure(stderr) {
+  const value = String(stderr || '');
+  if (/0x800106ba|WinDefend|防病毒服务|antivirus service|service cannot be started|服务未启动|被禁用|disabled by policy/i.test(value)) {
+    return { errorCode: 'DEFENDER_UNAVAILABLE', message: ERROR_MESSAGES.defenderUnavailable };
+  }
+  return null;
+}
 
 function nowIso(clock) {
   return new Date(clock()).toISOString();
@@ -461,6 +470,13 @@ class WindowsProtection {
         if (settled) return;
         if (truncated) return fail('OUTPUT_LIMIT', 'PowerShell 输出超过安全上限。', { outputTruncated: true });
         if (code !== 0) {
+          const unavailable = defenderFailure(stderr);
+          if (unavailable) return fail(unavailable.errorCode, unavailable.message, {
+            exitCode: code,
+            stderr: boundedText(stderr),
+            requiresElevation: false,
+            elevationRequired: false
+          });
           const permission = /access is denied|拒绝访问|administrator|管理员|permission|权限|elevation|提升|0x80070005|unauthorizedaccess|accessdenied/i.test(stderr);
           return fail(permission ? 'PERMISSION_DENIED' : 'PROCESS_FAILED', permission ? 'PowerShell/Defender 拒绝访问，可能需要管理员权限。' : `PowerShell 退出码为 ${code}。`, {
             exitCode: code,

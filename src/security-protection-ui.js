@@ -372,6 +372,7 @@
       await new Promise((resolve) => setTimeout(resolve, 1200));
       await refreshDefenderStatus({ silent: true });
     } else if (result?.errorCode === 'ELEVATION_CANCELLED') notify('你取消了管理员授权，防护未修改', 'warn');
+    else if (result?.errorCode === 'DEFENDER_UNAVAILABLE') notify('Microsoft Defender 防病毒引擎当前不可用，未重复请求 UAC。请先打开 Windows 安全中心，确认 Defender 服务未被停用或由其他安全软件接管。', 'warn');
     else notify(`${result?.errorCode || '启用失败'}：${result?.error || '请打开 Windows 安全中心处理'}`, 'warn');
     if (button) { button.disabled = false; button.textContent = '启用未启用的防护'; }
     return result;
