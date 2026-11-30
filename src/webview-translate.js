@@ -34,7 +34,8 @@ const state = {
   split: emptySplit()
 };
 const MAX_PARALLEL = 4;
-const OUTBOUND_TIMEOUT = 8000;
+const OUTBOUND_TIMEOUT = 20000;
+const OUTBOUND_LATE_WINDOW = 60000;
 const HAN = /[\u3400-\u9fff\uf900-\ufaff]/;
 const KANA_HANGUL = /[\u3040-\u30ff\uac00-\ud7af]/;
 const LETTER = /\p{L}/u;
@@ -72,6 +73,11 @@ const ADAPTERS = {
       return Array.from(document.querySelectorAll('#main [data-pre-plain-text] span.selectable-text')).filter((el) => !el.closest('.ct-tr, footer, [data-ct-ignore]') && !el.parentElement?.closest('span.selectable-text'));
     },
     own(el) { return Boolean(el.closest('.message-out') || el.closest('[data-id^="true_"]')); },
+    outgoing() {
+      const out = Array.from(document.querySelectorAll('#main .message-out'));
+      if (out.length) return out;
+      return Array.from(document.querySelectorAll('#main [data-id^="true_"]')).filter((el) => !el.closest('.ct-tr'));
+    },
     text(el) { return textOf(el); },
     anchor(el) { return el; },
     chatKey() {
@@ -97,6 +103,7 @@ const ADAPTERS = {
       return Array.from(document.querySelectorAll('.Message .text-content')).filter((el) => !el.closest('.ct-tr'));
     },
     own(el) { return Boolean(el.closest('.Message.own') || el.closest('.bubble.is-out')); },
+    outgoing() { return Array.from(document.querySelectorAll('.Message.own, .bubble.is-out')).filter((el) => !el.closest('.ct-tr')); },
     text(el) { return textOf(el, '.MessageMeta, .time, .reactions, .message-time, .tgico, .bubble-name-first'); },
     anchor(el) { return el; },
     chatKey() { return `${location.pathname}${location.hash}`; },
@@ -130,8 +137,9 @@ const BASE_CSS = `
 .ct-tr.ct-pending{opacity:.6;font-style:italic}
 .ct-tr.ct-error{color:#e5484d;font-style:normal}
 .ct-tr.ct-hide-actions .ct-tr-actions{display:none}
-.ct-chat-divider{position:fixed;top:0;left:0;width:8px;margin-left:-4px;z-index:2147483640;cursor:col-resize;background:transparent;border:0;box-shadow:none;touch-action:none}
-.ct-chat-divider.ct-dragging{background:rgba(64,170,255,.45)}
+.ct-chat-divider{position:fixed;top:0;left:0;width:8px;margin-left:-4px;z-index:2147483640;cursor:col-resize;background:none;border:0;outline:0;box-shadow:none;touch-action:none;pointer-events:auto}
+.ct-chat-divider::after{content:'';position:absolute;top:0;bottom:0;left:50%;width:2px;margin-left:-1px;background:transparent;border-radius:1px;pointer-events:none}
+.ct-chat-divider.ct-dragging::after{background:rgba(64,170,255,.55)}
 body.ct-split-dragging,body.ct-split-dragging *{cursor:col-resize!important;user-select:none!important}
 `;
 function ensureStyles() {
@@ -333,7 +341,7 @@ function readSplitWidth(key, fallback) {
 }
 function saveSplitWidth(key, width) { try { localStorage.setItem(key, String(Math.round(width))); } catch { /* 页面禁止存储时不影响聊天 */ } }
 function emptySplit() {
-  return { node: null, pane: null, content: null, column: null, contentColumn: null, container: null, key: '', width: 0, naturalWidth: 0, applied: false, dragging: false, move: null, up: null, columnCss: null, contentCss: null, failures: 0 };
+  return { node: null, pane: null, content: null, column: null, contentColumn: null, container: null, key: '', width: 0, naturalWidth: 0, applied: false, dragging: false, move: null, up: null, columnCss: null, contentCss: null, failures: 0, hiddenEdges: null };
 }
 
 /** 找到“可安全调整宽度的整栏”，找不到就返回 null，宁可不显示分隔线也不破坏布局。 */
@@ -410,6 +418,65 @@ function applySplitWidth(width, persist = false) {
   split.contentColumn.style.marginLeft = '0';
   if (persist) saveSplitWidth(split.key, value);
   positionSplitHandle();
+  hideBoundaryEdges();
+}
+
+/**
+ * 应用自身常在左右两栏交界处画一条 1px 边框或阴影，看着就是一条挥之不去的竖线。
+ * 这里只处理“正好压在分界线上、且高度接近整栏”的元素，把边框/阴影/细色块清掉，并记住原样以便还原。
+ */
+function boundaryCandidates() {
+  const split = state.split;
+  if (!split.column || !split.contentColumn) return [];
+  const boundary = split.column.getBoundingClientRect().right;
+  const list = [];
+  const push = (el) => {
+    if (!el || el.nodeType !== 1 || list.includes(el)) return;
+    if (el.classList?.contains('ct-chat-divider') || el.hasAttribute?.('data-ct-ignore')) return;
+    list.push(el);
+  };
+  for (const root of [split.column, split.contentColumn]) {
+    push(root);
+    for (const child of root.children) push(child);
+  }
+  return list.filter((el) => {
+    const rect = el.getBoundingClientRect();
+    if (!(rect.height > 120) || !(rect.width > 0)) return false;
+    return Math.abs(rect.right - boundary) <= 3 || Math.abs(rect.left - boundary) <= 3;
+  });
+}
+
+function hideBoundaryEdges() {
+  const split = state.split;
+  if (!split.column || !split.contentColumn) return;
+  split.hiddenEdges = split.hiddenEdges || new Map();
+  const boundary = split.column.getBoundingClientRect().right;
+  for (const el of boundaryCandidates()) {
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    const changes = {};
+    const visibleColor = (value) => Boolean(value) && !/^(transparent|rgba\(0, 0, 0, 0\))$/.test(value);
+    if (Math.abs(rect.right - boundary) <= 3 && parseFloat(style.borderRightWidth) > 0 && visibleColor(style.borderRightColor)) changes.borderRightWidth = '0px';
+    if (Math.abs(rect.left - boundary) <= 3 && parseFloat(style.borderLeftWidth) > 0 && visibleColor(style.borderLeftColor)) changes.borderLeftWidth = '0px';
+    if (style.boxShadow && style.boxShadow !== 'none') changes.boxShadow = 'none';
+    // 有些页面用 1~3px 的色块当分隔条，同样清掉，避免留下一条淡淡的线。
+    if (rect.width <= 4 && visibleColor(style.backgroundColor)) changes.backgroundColor = 'transparent';
+    const keys = Object.keys(changes);
+    if (!keys.length) continue;
+    if (!split.hiddenEdges.has(el)) split.hiddenEdges.set(el, el.getAttribute('style'));
+    for (const key of keys) el.style.setProperty(key.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`), changes[key], 'important');
+  }
+}
+
+function restoreBoundaryEdges() {
+  const split = state.split;
+  if (!split.hiddenEdges) return;
+  for (const [el, cssText] of split.hiddenEdges) {
+    if (!el || !el.isConnected) continue;
+    if (el === split.column || el === split.contentColumn) continue;
+    if (cssText == null) el.removeAttribute('style'); else el.setAttribute('style', cssText);
+  }
+  split.hiddenEdges.clear();
 }
 
 /** 应用后的自检：两列必须严丝合缝、都还有正常宽度，否则说明布局被改坏了。 */
@@ -436,6 +503,7 @@ function removeChatSplit() {
   const split = state.split;
   if (split.move) window.removeEventListener('pointermove', split.move, true);
   if (split.up) window.removeEventListener('pointerup', split.up, true);
+  restoreBoundaryEdges();
   if (split.column) restoreSplitStyles();
   split.node?.remove();
   state.split = emptySplit();
@@ -529,6 +597,7 @@ function ensureChatSplit() {
     }
     state.split.mismatch = 0;
     positionSplitHandle();
+    hideBoundaryEdges();
   }
 }
 
@@ -713,7 +782,7 @@ function toast(message, warn = false) {
 
 /* ---------------------------- 草稿发送、出站观察和额度结算 ---------------------------- */
 function newDraft(original, translated, hidden = false) {
-  return { draftId: draftId(), original, translated, back: '', backDone: false, backLoading: false, backError: '', error: '', hidden, chatKey: adapter()?.chatKey?.() || '', baseline: new Set(), baselineIds: new Set(), tokens: new Map(), sendTokenEver: false, sendTokenNeeded: false, backTokenNeeded: false, edited: false, sending: false, waiting: false, closed: false, cancelled: false, completed: false, rearming: false, editTimer: null, waitTimer: null, pollTimer: null, backGeneration: 0 };
+  return { draftId: draftId(), original, translated, back: '', backDone: false, backLoading: false, backError: '', error: '', hidden, chatKey: adapter()?.chatKey?.() || '', baseline: new Set(), baselineIds: new Set(), baselineCount: 0, waitStart: 0, lateUntil: 0, timedOut: false, observed: false, tokens: new Map(), sendTokenEver: false, sendTokenNeeded: false, backTokenNeeded: false, edited: false, sending: false, waiting: false, closed: false, cancelled: false, completed: false, rearming: false, editTimer: null, waitTimer: null, pollTimer: null, backGeneration: 0 };
 }
 function composerText(composer) { return String(composer?.innerText || '').replace(/\u200b/g, '').replace(/\n+$/, '').trim(); }
 function setComposerText(composer, text) {
@@ -783,33 +852,64 @@ async function rearmDraft(draft) {
   draft.rearming = false; renderConfirm(); return true;
 }
 function looseText(value) { return normalize(value).replace(/[\s\u200b]+/g, '').replace(/[.,!?;:'"\u2018\u2019\u201c\u201d\u3002\uff0c\uff01\uff1f\uff1b\uff1a]+$/g, '').toLowerCase(); }
+function bubbleId(el) { return String(el?.getAttribute?.('data-id') || el?.dataset?.id || el?.getAttribute?.('data-message-id') || el?.getAttribute?.('data-mid') || ''); }
+
+/** 只取“我发出的消息气泡”，不再依赖文字节点层级，页面改版时也能认出来。 */
+function ownBubbles() {
+  const current = adapter();
+  if (!current) return [];
+  try {
+    if (typeof current.outgoing === 'function') {
+      const list = current.outgoing();
+      if (list && list.length) return list;
+    }
+    return current.messages().filter((el) => current.own(el));
+  } catch { return []; }
+}
+function bubbleText(el) {
+  const current = adapter();
+  let text = '';
+  try { text = current?.text ? current.text(el) : ''; } catch { text = ''; }
+  if (!text) text = textOf(el) || el?.textContent || '';
+  return text;
+}
 function findNewOwnMessage(draft) {
   const current = adapter();
-  if (!current || current.chatKey() !== draft.chatKey) return { changed: true, element: null };
+  if (!current) return { changed: true };
+  if (current.chatKey() !== draft.chatKey) return { changed: true };
+  const bubbles = ownBubbles();
   const ids = draft.baselineIds || new Set();
-  const messageId = (el) => String(el?.dataset?.id || el?.getAttribute?.('data-id') || el?.getAttribute?.('data-message-id') || '');
-  // 聊天列表会复用节点：既比较节点，也比较消息 ID，避免新消息被当成旧消息漏判。
-  const fresh = current.messages().filter((el) => {
-    if (!current.own(el)) return false;
-    const id = messageId(el);
-    if (id && ids.size) return !ids.has(id);
-    return !draft.baseline.has(el);
+  const base = draft.baseline || new Set();
+  // 聊天列表会复用节点：消息编号优先，其次比较节点本身。
+  const fresh = bubbles.filter((el) => {
+    const id = bubbleId(el);
+    if (id) return !ids.has(id);
+    return !base.has(el);
   });
-  const exact = fresh.find((el) => normalize(current.text(el)) === normalize(draft.translated));
-  if (exact) return { changed: false, element: exact };
-  // 聊天可能重排文字（换行、标点、链接预览），用宽松比较再试一次。
-  const loose = fresh.find((el) => {
-    const text = looseText(current.text(el));
-    const target = looseText(draft.translated);
-    return text && target && (text === target || text.includes(target.slice(0, Math.min(40, target.length))) || target.includes(text.slice(0, Math.min(40, text.length))));
-  });
-  if (loose) return { changed: false, element: loose };
-  // 只要出现新的“我发出的消息”，并且输入框已被清空或仍是这条译文，就认为已经发出。
+  const target = looseText(draft.translated);
+  const head = target.slice(0, Math.min(48, target.length));
+  const matches = (el) => {
+    const text = looseText(bubbleText(el));
+    if (!text || !target) return false;
+    if (text === target || text.includes(target)) return true;
+    return head.length >= 6 && text.includes(head);
+  };
+  const matched = fresh.find(matches);
+  if (matched) return { changed: false, sent: true, element: matched, evidence: 'text' };
   const composer = current.composer?.();
   const leftover = composer ? composerText(composer) : '';
-  const cleared = !leftover || looseText(leftover) === looseText(draft.translated);
-  if (fresh.length && cleared) return { changed: false, element: fresh[fresh.length - 1] };
-  return { changed: false, element: null };
+  const empty = !leftover;
+  const grew = bubbles.length > (draft.baselineCount || 0);
+  if (grew) {
+    const last = bubbles[bubbles.length - 1];
+    // 新出现一条我方消息：输入框已清空，或这条消息正是刚才写入的译文，都说明发送成功。
+    if (empty || matches(last)) return { changed: false, sent: true, element: last, evidence: 'count' };
+  }
+  if (empty && Date.now() - (draft.waitStart || 0) >= 900) {
+    // 输入框已被页面清空且没有报错：消息确实离开了输入框，即使气泡还没渲染出来也算发出。
+    return { changed: false, sent: true, element: bubbles[bubbles.length - 1] || null, evidence: 'composer' };
+  }
+  return { changed: false, sent: false, element: null, evidence: 'none' };
 }
 async function waitForOutgoing(draft) {
   if (draft.closed || state.confirm !== draft) return;
@@ -818,8 +918,8 @@ async function waitForOutgoing(draft) {
     draft.waiting = false; draft.error = '聊天已切换，草稿未发送';
     await cancelOpenTokens(draft); renderConfirm(); return;
   }
-  if (result.element) {
-    draft.waiting = false; draft.observed = true;
+  if (result.sent) {
+    draft.waiting = false; draft.observed = true; draft.timedOut = false;
     clearSentComposer(draft);
     const settled = await settleTokenList(draft, 'commit');
     if (settled?.ok === false) { draft.error = `消息已发出，但额度结算失败：${settled.error || '请重试'}`; renderConfirm(); return; }
@@ -827,11 +927,20 @@ async function waitForOutgoing(draft) {
     completeConfirm(draft);
     return;
   }
-  if (Date.now() >= draft.waitDeadline) {
-    draft.waiting = false; draft.error = '未确认消息已发出，可点击“重试发送”（本次不扣额度）';
+  if (!draft.timedOut && Date.now() >= draft.waitDeadline) {
+    // 先给出提示，但继续在后台观察：页面渲染慢或网络慢时消息常晚一两秒才出现，出现后卡片会自动关闭。
+    draft.timedOut = true; draft.waiting = false;
+    draft.error = '未确认消息已发出，可点击“重试发送”（本次不扣额度）';
+    renderConfirm();
+    draft.lateUntil = Date.now() + OUTBOUND_LATE_WINDOW;
+    draft.pollTimer = setTimeout(() => waitForOutgoing(draft), 800);
+    return;
+  }
+  if (draft.timedOut && Date.now() >= (draft.lateUntil || 0)) {
+    // 观察窗口结束仍未看到消息：按未发出处理，不扣字符。
     await cancelOpenTokens(draft); renderConfirm(); return;
   }
-  draft.pollTimer = setTimeout(() => waitForOutgoing(draft), 150);
+  draft.pollTimer = setTimeout(() => waitForOutgoing(draft), draft.timedOut ? 800 : 200);
 }
 
 /** 消息发出后清掉输入框里残留的译文，避免再次回车重复发送。 */
@@ -858,7 +967,9 @@ async function dispatchDraft(draft) {
   const prepared = await rearmDraft(draft);
   if (!prepared && (draft.sendTokenNeeded || draft.backTokenNeeded)) return false;
   draft.baseline = new Set(current.messages());
-  draft.baselineIds = new Set(current.messages().map((el) => String(el?.dataset?.id || el?.getAttribute?.('data-id') || el?.getAttribute?.('data-message-id') || '')).filter(Boolean));
+  draft.baselineIds = new Set(current.messages().map((el) => bubbleId(el)).filter(Boolean));
+  draft.baselineCount = ownBubbles().length;
+  draft.waitStart = Date.now(); draft.timedOut = false; draft.lateUntil = 0;
   draft.sending = true; draft.error = ''; renderConfirm();
   try {
     const composer = current.composer();
