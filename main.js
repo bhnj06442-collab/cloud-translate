@@ -1595,7 +1595,10 @@ ipcMain.handle('defender:enable-protection', async (event, payload = {}) => {
   const protection = getWindowsProtection();
   const request = { confirmed: payload?.confirmed === true };
   let result = await protection.enableProtection(request).catch((error) => ({ ok: false, errorCode: 'ENABLE_FAILED', error: error?.message || '启用 Defender 防护失败' }));
-  if (!result?.ok && (result?.requiresElevation || result?.elevationRequired || result?.errorCode === 'PERMISSION_DENIED')) {
+  // 用户已经在界面确认启用防护：普通权限下 Set-MpPreference 在不同 Windows
+  // 版本可能只返回退出码 1，而不在 stderr 中写出“拒绝访问”。启用动作失败时
+  // 统一只重试一次受控 UAC，避免把本应弹出的管理员授权错误显示成 PROCESS_FAILED。
+  if (!result?.ok && !request.elevated && result?.errorCode !== 'UNSUPPORTED_PLATFORM' && result?.errorCode !== 'CONFIRMATION_REQUIRED') {
     result = await protection.enableProtection({ ...request, elevated: true }).catch((error) => ({ ok: false, errorCode: 'ENABLE_FAILED', error: error?.message || '启用 Defender 防护失败' }));
   }
   defenderState.lastAt = 0;
