@@ -465,9 +465,10 @@
             <div class="cts-row"><div><b>不使用任何标点符号</b></div><button class="switch" type="button" role="switch" data-ct-key="noPunctuation"><span></span></button></div>
             <div class="cts-row"><div><b>去掉句末句号</b></div><button class="switch" type="button" role="switch" data-ct-key="stripPeriod"><span></span></button></div>
             <p class="cts-hint">仅对输入译文生效，输出译文始终保留正常标点。</p>
+              <p class="cts-hint">翻译框样式决定二次确认时显示哪些内容：“译文与回翻”最常用；“只看译文”不再请求回翻，速度最快、消耗最少；“详细”额外显示原文。</p>
             <div class="cts-fields">
               <label>发送译成<select data-ct-key="sendTarget" data-lang-list="target"></select></label>
-              <label>翻译框样式<select data-ct-key="boxStyle"><option value="compact-back">简洁 · 回翻校对</option><option value="compact">简洁 · 仅确认</option><option value="detail">详细 · 原文与回翻</option></select></label>
+              <label>翻译框样式<select data-ct-key="boxStyle"><option value="compact-back">简洁 · 译文与回翻</option><option value="compact">极简 · 只看译文</option><option value="detail">详细 · 原文、译文与回翻</option></select></label>
             </div>
           </section>
           <section class="cts-card">

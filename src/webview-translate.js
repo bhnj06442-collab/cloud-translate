@@ -34,7 +34,7 @@ const state = {
   split: emptySplit()
 };
 const MAX_PARALLEL = 4;
-const OUTBOUND_TIMEOUT = 15000;
+const OUTBOUND_TIMEOUT = 8000;
 const HAN = /[\u3400-\u9fff\uf900-\ufaff]/;
 const KANA_HANGUL = /[\u3040-\u30ff\uac00-\ud7af]/;
 const LETTER = /\p{L}/u;
@@ -130,8 +130,8 @@ const BASE_CSS = `
 .ct-tr.ct-pending{opacity:.6;font-style:italic}
 .ct-tr.ct-error{color:#e5484d;font-style:normal}
 .ct-tr.ct-hide-actions .ct-tr-actions{display:none}
-.ct-chat-divider{position:fixed;top:0;left:0;width:5px;margin-left:-2px;z-index:2147483640;cursor:col-resize;background:transparent;touch-action:none}
-.ct-chat-divider:hover,.ct-chat-divider.ct-dragging{background:rgba(64,170,255,.55);box-shadow:0 0 12px rgba(64,170,255,.35)}
+.ct-chat-divider{position:fixed;top:0;left:0;width:8px;margin-left:-4px;z-index:2147483640;cursor:col-resize;background:transparent;border:0;box-shadow:none;touch-action:none}
+.ct-chat-divider.ct-dragging{background:rgba(64,170,255,.45)}
 body.ct-split-dragging,body.ct-split-dragging *{cursor:col-resize!important;user-select:none!important}
 `;
 function ensureStyles() {
@@ -460,12 +460,14 @@ function attachSplitDrag(node) {
       if (!split.dragging) return;
       split.dragging = false; node.classList.remove('ct-dragging'); document.body?.classList.remove('ct-split-dragging');
       window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true);
+      window.removeEventListener('pointercancel', up, true); window.removeEventListener('blur', up, true);
       split.move = null; split.up = null;
       if (splitLooksRight()) saveSplitWidth(split.key, split.width);
       else { splitDisabledForPage = true; removeChatSplit(); toast('这个应用暂不支持拖动分隔线，已恢复原样', true); }
     };
     split.move = move; split.up = up;
     window.addEventListener('pointermove', move, true); window.addEventListener('pointerup', up, true);
+    window.addEventListener('pointercancel', up, true); window.addEventListener('blur', up, true);
   };
   node.addEventListener('pointerdown', start, true);
   node.addEventListener('dblclick', (event) => {
@@ -652,7 +654,7 @@ function ui() {
     const up = () => { state.ui.drag = null; window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true); };
     window.addEventListener('pointermove', move, true); window.addEventListener('pointerup', up, true);
   });
-  state.ui = { host, shadow, wrap, original: wrap.querySelector('.original'), editor, back: wrap.querySelector('.back'), hint: wrap.querySelector('.hint'), send: wrap.querySelector('[data-role="send"]'), retry: wrap.querySelector('[data-role="retry-back"]'), toastTimer: null, pos: null, drag: null };
+  state.ui = { host, shadow, wrap, original: wrap.querySelector('.original'), originalRow: wrap.querySelector('.original')?.closest('.row'), editor, back: wrap.querySelector('.back'), backRow: wrap.querySelector('.back')?.closest('.row'), hint: wrap.querySelector('.hint'), send: wrap.querySelector('[data-role="send"]'), retry: wrap.querySelector('[data-role="retry-back"]'), toastTimer: null, pos: null, drag: null };
   return state.ui;
 }
 function positionConfirm() {
@@ -668,13 +670,17 @@ function renderConfirm() {
   const view = ui(); const draft = state.confirm;
   if (!draft || draft.hidden) { view.wrap.hidden = true; return; }
   view.wrap.hidden = false;
+  const style = boxStyle();
+  if (view.originalRow) view.originalRow.hidden = style !== 'detail';
+  if (view.backRow) view.backRow.hidden = style === 'compact';
   view.original.textContent = draft.original || '';
   if (view.editor.value !== (draft.translated || '')) view.editor.value = draft.translated || '';
   view.editor.disabled = draft.sending || draft.waiting;
   view.back.className = `value back${draft.backLoading ? ' loading' : ''}${draft.backError ? ' error' : ''}`;
   view.back.textContent = draft.backLoading ? '正在回翻校对…' : draft.backError ? `回翻失败：${draft.backError}` : (draft.back || '');
   view.hint.textContent = draft.sending || draft.waiting ? '正在等待聊天确认出站消息…' : draft.error || 'Enter 确认发送 · Esc 取消';
-  const ready = Boolean(draft.translated && draft.backDone && !draft.backLoading && !draft.backError && !draft.rearming && !draft.sending && !draft.waiting);
+  const backOk = style === 'compact' ? true : Boolean(draft.backDone && !draft.backLoading && !draft.backError);
+  const ready = Boolean(draft.translated && backOk && !draft.rearming && !draft.sending && !draft.waiting);
   view.send.disabled = !ready;
   view.send.textContent = draft.error && /未观察到|发送失败|结算/.test(draft.error) ? '重试发送' : '发送';
   view.retry.disabled = draft.sending || draft.waiting || draft.backLoading;
@@ -688,12 +694,14 @@ function closeConfirm(reason = '用户取消') {
   clearTimeout(draft.editTimer); clearTimeout(draft.waitTimer); clearTimeout(draft.pollTimer);
   cancelOpenTokens(draft);
   renderConfirm();
+  focusComposerSoon();
   if (reason && reason !== '用户取消') toast(reason, true);
 }
 function completeConfirm(draft) {
   if (state.confirm !== draft) return;
   clearTimeout(draft.editTimer); clearTimeout(draft.waitTimer); clearTimeout(draft.pollTimer);
   state.confirm = null; draft.completed = true; renderConfirm();
+  focusComposerSoon();
 }
 function toast(message, warn = false) {
   const view = ui();
@@ -705,7 +713,7 @@ function toast(message, warn = false) {
 
 /* ---------------------------- 草稿发送、出站观察和额度结算 ---------------------------- */
 function newDraft(original, translated, hidden = false) {
-  return { draftId: draftId(), original, translated, back: '', backDone: false, backLoading: false, backError: '', error: '', hidden, chatKey: adapter()?.chatKey?.() || '', baseline: new Set(), tokens: new Map(), sendTokenEver: false, sendTokenNeeded: false, backTokenNeeded: false, edited: false, sending: false, waiting: false, closed: false, cancelled: false, completed: false, rearming: false, editTimer: null, waitTimer: null, pollTimer: null, backGeneration: 0 };
+  return { draftId: draftId(), original, translated, back: '', backDone: false, backLoading: false, backError: '', error: '', hidden, chatKey: adapter()?.chatKey?.() || '', baseline: new Set(), baselineIds: new Set(), tokens: new Map(), sendTokenEver: false, sendTokenNeeded: false, backTokenNeeded: false, edited: false, sending: false, waiting: false, closed: false, cancelled: false, completed: false, rearming: false, editTimer: null, waitTimer: null, pollTimer: null, backGeneration: 0 };
 }
 function composerText(composer) { return String(composer?.innerText || '').replace(/\u200b/g, '').replace(/\n+$/, '').trim(); }
 function setComposerText(composer, text) {
@@ -736,6 +744,7 @@ function sendOptions() { const send = state.config?.send || {}; return { noPunct
 function hasOpenToken(draft, kind) { return openTokens(draft, kind).length > 0; }
 async function startBackTranslation(draft, text, force = false) {
   if (!draft || draft.closed || state.confirm !== draft || !text) return;
+  if (!needsBack()) { draft.backLoading = false; draft.backDone = true; draft.backError = ''; draft.back = ''; renderConfirm(); return; }
   clearTimeout(draft.editTimer);
   const generation = ++draft.backGeneration;
   await cancelOpenTokens(draft, 'send-back');
@@ -754,12 +763,6 @@ async function startBackTranslation(draft, text, force = false) {
   else { draft.backError = result.error || '回翻服务无响应'; draft.backDone = false; }
   renderConfirm();
 }
-function restoreDraftComposer(draft) {
-  const current = adapter();
-  if (!current || current.chatKey() !== draft.chatKey) return;
-  const composer = current.composer();
-  if (composer && normalize(composerText(composer)) !== normalize(draft.original)) setComposerText(composer, draft.original);
-}
 async function rearmDraft(draft) {
   if (draft.rearming || draft.closed || state.confirm !== draft) return false;
   draft.rearming = true; draft.error = ''; renderConfirm();
@@ -770,7 +773,7 @@ async function rearmDraft(draft) {
     if (!sendResult.ok) { draft.error = `翻译失败：${sendResult.error || '发送翻译失败'}`; draft.rearming = false; renderConfirm(); return false; }
     registerTokens(draft, sendResult, 'send');
   }
-  if (draft.backTokenNeeded && !hasOpenToken(draft, 'send-back')) {
+  if (needsBack() && draft.backTokenNeeded && !hasOpenToken(draft, 'send-back')) {
     const backResult = await requestTranslation({ kind: 'send-back', draftId: draft.draftId, text: draft.translated, source: send.target || 'en-US', target: state.config?.receive?.target || 'zh-CN' });
     if (state.confirm !== draft || draft.closed) { for (const token of resultTokens(backResult)) settleTokens(draft.draftId, 'cancel', [token]); draft.rearming = false; return false; }
     registerTokens(draft, backResult, 'send-back');
@@ -779,40 +782,83 @@ async function rearmDraft(draft) {
   }
   draft.rearming = false; renderConfirm(); return true;
 }
+function looseText(value) { return normalize(value).replace(/[\s\u200b]+/g, '').replace(/[.,!?;:'"\u2018\u2019\u201c\u201d\u3002\uff0c\uff01\uff1f\uff1b\uff1a]+$/g, '').toLowerCase(); }
 function findNewOwnMessage(draft) {
   const current = adapter();
   if (!current || current.chatKey() !== draft.chatKey) return { changed: true, element: null };
-  const found = current.messages().find((el) => !draft.baseline.has(el) && current.own(el) && normalize(current.text(el)) === normalize(draft.translated));
-  return { changed: false, element: found || null };
+  const ids = draft.baselineIds || new Set();
+  const messageId = (el) => String(el?.dataset?.id || el?.getAttribute?.('data-id') || el?.getAttribute?.('data-message-id') || '');
+  // 聊天列表会复用节点：既比较节点，也比较消息 ID，避免新消息被当成旧消息漏判。
+  const fresh = current.messages().filter((el) => {
+    if (!current.own(el)) return false;
+    const id = messageId(el);
+    if (id && ids.size) return !ids.has(id);
+    return !draft.baseline.has(el);
+  });
+  const exact = fresh.find((el) => normalize(current.text(el)) === normalize(draft.translated));
+  if (exact) return { changed: false, element: exact };
+  // 聊天可能重排文字（换行、标点、链接预览），用宽松比较再试一次。
+  const loose = fresh.find((el) => {
+    const text = looseText(current.text(el));
+    const target = looseText(draft.translated);
+    return text && target && (text === target || text.includes(target.slice(0, Math.min(40, target.length))) || target.includes(text.slice(0, Math.min(40, text.length))));
+  });
+  if (loose) return { changed: false, element: loose };
+  // 只要出现新的“我发出的消息”，并且输入框已被清空或仍是这条译文，就认为已经发出。
+  const composer = current.composer?.();
+  const leftover = composer ? composerText(composer) : '';
+  const cleared = !leftover || looseText(leftover) === looseText(draft.translated);
+  if (fresh.length && cleared) return { changed: false, element: fresh[fresh.length - 1] };
+  return { changed: false, element: null };
 }
 async function waitForOutgoing(draft) {
+  if (draft.closed || state.confirm !== draft) return;
   const result = findNewOwnMessage(draft);
   if (result.changed) {
     draft.waiting = false; draft.error = '聊天已切换，草稿未发送';
-    await cancelOpenTokens(draft); restoreDraftComposer(draft); renderConfirm(); return;
+    await cancelOpenTokens(draft); renderConfirm(); return;
   }
   if (result.element) {
     draft.waiting = false; draft.observed = true;
+    clearSentComposer(draft);
     const settled = await settleTokenList(draft, 'commit');
-    if (settled?.ok === false) { draft.error = `已观察到消息，但额度结算失败：${settled.error || '请重试'}`; restoreDraftComposer(draft); renderConfirm(); return; }
+    if (settled?.ok === false) { draft.error = `消息已发出，但额度结算失败：${settled.error || '请重试'}`; renderConfirm(); return; }
     rememberSent(draft.original, draft.translated);
     completeConfirm(draft);
     return;
   }
   if (Date.now() >= draft.waitDeadline) {
-    draft.waiting = false; draft.error = '未观察到聊天出站消息，可重试发送（本次不扣额度）';
-    await cancelOpenTokens(draft); restoreDraftComposer(draft); renderConfirm(); return;
+    draft.waiting = false; draft.error = '未确认消息已发出，可点击“重试发送”（本次不扣额度）';
+    await cancelOpenTokens(draft); renderConfirm(); return;
   }
-  draft.pollTimer = setTimeout(() => waitForOutgoing(draft), 180);
+  draft.pollTimer = setTimeout(() => waitForOutgoing(draft), 150);
+}
+
+/** 消息发出后清掉输入框里残留的译文，避免再次回车重复发送。 */
+function clearSentComposer(draft) {
+  const current = adapter();
+  if (!current || current.chatKey() !== draft.chatKey) return;
+  const composer = current.composer();
+  if (!composer) return;
+  const text = composerText(composer);
+  if (!text || looseText(text) !== looseText(draft.translated)) return;
+  try {
+    composer.focus();
+    const selection = window.getSelection(); const range = document.createRange();
+    range.selectNodeContents(composer); selection.removeAllRanges(); selection.addRange(range);
+    document.execCommand('delete');
+  } catch { /* 清理失败时不影响已发送的消息 */ }
 }
 async function dispatchDraft(draft) {
   if (!draft || draft.closed || draft.sending || draft.waiting) return false;
   const current = adapter();
   if (!current || current.chatKey() !== draft.chatKey) { draft.error = '聊天已切换，草稿未发送'; renderConfirm(); return false; }
-  if (!draft.translated || (!draft.hidden && (draft.backLoading || !draft.backDone || draft.backError)) || draft.rearming) { toast('翻译或回翻尚未完成，暂不能发送', true); return false; }
+  const backBlocked = needsBack() && (draft.backLoading || !draft.backDone || draft.backError);
+  if (!draft.translated || (!draft.hidden && (backBlocked || draft.rearming))) { toast('翻译或回翻尚未完成，暂不能发送', true); return false; }
   const prepared = await rearmDraft(draft);
   if (!prepared && (draft.sendTokenNeeded || draft.backTokenNeeded)) return false;
   draft.baseline = new Set(current.messages());
+  draft.baselineIds = new Set(current.messages().map((el) => String(el?.dataset?.id || el?.getAttribute?.('data-id') || el?.getAttribute?.('data-message-id') || '')).filter(Boolean));
   draft.sending = true; draft.error = ''; renderConfirm();
   try {
     const composer = current.composer();
@@ -822,6 +868,9 @@ async function dispatchDraft(draft) {
     let result = await ipcRenderer.invoke('ct-translate:dispatch', { text: draft.translated, phase: 'insert' });
     if (result?.ok !== false) {
       await new Promise((resolve) => setTimeout(resolve, 60));
+      if (normalize(composerText(composer)) !== normalize(draft.translated)) setComposerText(composer, draft.translated);
+      // 页面自身的状态可能在稍后覆盖输入框，回车前再确认一次，避免把中英混排的内容发出去。
+      await new Promise((resolve) => setTimeout(resolve, 160));
       if (normalize(composerText(composer)) !== normalize(draft.translated)) setComposerText(composer, draft.translated);
       if (normalize(composerText(composer)) !== normalize(draft.translated)) result = { ok: false, error: '译文未能写入聊天输入框' };
     }
@@ -835,14 +884,14 @@ async function dispatchDraft(draft) {
     if (state.confirm !== draft || draft.closed) { if (result?.ok === false) await cancelOpenTokens(draft); return false; }
     if (result?.ok === false) {
       draft.sending = false; draft.error = `发送失败：${result.error || '聊天未接受发送'}`;
-      await cancelOpenTokens(draft); restoreDraftComposer(draft); renderConfirm(); return false;
+      await cancelOpenTokens(draft); renderConfirm(); focusComposerSoon(); return false;
     }
     draft.sending = false; draft.waiting = true; draft.waitDeadline = Date.now() + OUTBOUND_TIMEOUT;
     renderConfirm(); waitForOutgoing(draft);
     return true;
   } catch (error) {
     draft.sending = false; draft.error = `发送失败：${error?.message || '主进程无响应'}`;
-    await cancelOpenTokens(draft); restoreDraftComposer(draft); renderConfirm(); return false;
+    await cancelOpenTokens(draft); renderConfirm(); focusComposerSoon(); return false;
   }
 }
 function selectComposerContents(composer) {
@@ -868,12 +917,29 @@ async function confirmSend() {
   const view = ui();
   const value = String(view.editor.value || '');
   if (normalize(value) !== normalize(draft.translated)) { draft.translated = value; draft.backDone = false; draft.backLoading = true; renderConfirm(); startBackTranslation(draft, value, false); return; }
-  if (!draft.translated || draft.backLoading || !draft.backDone || draft.backError || draft.rearming || draft.sending || draft.waiting) { toast('翻译或回翻尚未完成，暂不能发送', true); return; }
+  const backBlocked = needsBack() && (draft.backLoading || !draft.backDone || draft.backError);
+  if (!draft.translated || backBlocked || draft.rearming || draft.sending || draft.waiting) { toast('翻译或回翻尚未完成，暂不能发送', true); return; }
   await dispatchDraft(draft);
 }
 function openConfirm(draft) {
   state.confirm = draft; renderConfirm();
-  setTimeout(() => { if (state.confirm === draft && !draft.closed) { ui().editor.focus(); ui().editor.select(); } }, 0);
+  // 不抢焦点、不全选译文：焦点留在聊天输入框，直接再按回车即可发送。
+  positionConfirm();
+}
+
+/** 翻译框样式：compact-back（译文+回翻）、compact（仅译文）、detail（原文+译文+回翻）。 */
+function boxStyle() {
+  const value = String(state.config?.send?.boxStyle || '');
+  return ['compact-back', 'compact', 'detail'].includes(value) ? value : 'compact-back';
+}
+function needsBack() { return boxStyle() !== 'compact';
+}
+function focusComposerSoon() {
+  setTimeout(() => {
+    if (!state.config?.enabled || state.confirm) return;
+    const composer = adapter()?.composer?.();
+    try { composer?.focus?.(); } catch { /* 页面可能已切换 */ }
+  }, 30);
 }
 async function handleEnter(event, composer) {
   const send = state.config?.send || {};
@@ -895,14 +961,14 @@ async function handleEnter(event, composer) {
       if (!result.ok) { toast(`翻译失败：${result.error}`, true); return; }
       draft.translated = String(result.text || '').trim(); registerTokens(draft, result, 'send'); draft.sendTokenEver = resultTokens(result).length > 0; draft.sendTokenNeeded = draft.sendTokenEver;
       if (!draft.translated) { await cancelOpenTokens(draft); toast('翻译结果为空，未发送', true); return; }
-      if (send.confirm) { openConfirm(draft); await startBackTranslation(draft, draft.translated, false); }
+      if (send.confirm) { openConfirm(draft); if (needsBack()) await startBackTranslation(draft, draft.translated, false); else { draft.backDone = true; renderConfirm(); } }
       else { draft.hidden = true; draft.backDone = true; state.confirm = draft; await dispatchDraft(draft); }
     } finally { state.busy = false; }
     return;
   }
   if (hasChinese && send.blockChinese) { block(); toast('已开启“禁止中文发送”：请先翻译或改为外语后再发送', true); return; }
   if (send.confirm && send.enterTranslate !== false) {
-    block(); const draft = newDraft(text, text, false); openConfirm(draft); await startBackTranslation(draft, text, false);
+    block(); const draft = newDraft(text, text, false); openConfirm(draft); if (needsBack()) await startBackTranslation(draft, text, false); else { draft.backDone = true; renderConfirm(); }
   }
 }
 function onKeyDown(event) {
@@ -913,7 +979,13 @@ function onKeyDown(event) {
   if (state.ui?.editor && path.includes(state.ui.editor)) return;
   if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.isComposing || event.keyCode === 229) return;
   const composer = adapter()?.composer();
-  if (!composer || !(composer === event.target || composer.contains(event.target))) return;
+  if (!composer) return;
+  const target = event.target;
+  const active = document.activeElement;
+  const insideComposer = composer === target || composer.contains(target);
+  // 焦点落在页面空白处（切换标签后常见）时也按输入框回车处理，不必先点一下输入框。
+  const onBlank = target === document.body || target === document.documentElement || !active || active === document.body || active === document.documentElement;
+  if (!insideComposer && !onBlank) return;
   handleEnter(event, composer);
 }
 function onClick(event) {
@@ -965,6 +1037,13 @@ function start() {
   window.addEventListener('click', onClick, true);
   window.addEventListener('input', onInput, true);
   window.addEventListener('resize', () => { positionConfirm(); positionSplitHandle(); });
+  // 切换标签或窗口重新激活后，焦点常停在页面空白处，回车会失效；这里把焦点交回聊天输入框。
+  window.addEventListener('focus', () => {
+    if (!state.config?.enabled || state.confirm) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== document.documentElement) return;
+    try { adapter()?.composer?.()?.focus?.(); } catch { /* 忽略 */ }
+  });
   ensureChatSplit();
   scheduleScan(100);
 }
