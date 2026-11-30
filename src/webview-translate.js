@@ -31,7 +31,7 @@ const state = {
   sentMap: new Map(),
   quotaBlockedUntil: 0,
   ui: null,
-  split: { node: null, pane: null, content: null, key: '', width: 0, applied: false, dragging: false, move: null, up: null }
+  split: emptySplit()
 };
 const MAX_PARALLEL = 4;
 const OUTBOUND_TIMEOUT = 15000;
@@ -86,7 +86,8 @@ const ADAPTERS = {
       const footer = document.querySelector('#main footer') || document;
       return buttonFrom(firstMatch(footer, ['button[aria-label="Send"]', 'button[aria-label="发送"]', '[aria-label="Send"]', '[aria-label="发送"]', '[data-icon="send"]', '[data-icon="wds-ic-send-filled"]', '[data-icon*="send"]']));
     },
-    splitPane() { return { pane: firstMatch(document, ['#pane-side', '[data-testid="chat-list"]', 'div[aria-label="Chat list"]', 'div[aria-label="聊天列表"]']), content: firstMatch(document, ['#main']) }; }
+    splitPane() { return { pane: firstMatch(document, ['#pane-side', '[data-testid="chat-list"]', 'div[aria-label="Chat list"]', 'div[aria-label="聊天列表"]']), content: firstMatch(document, ['#main']) }; },
+    splitColumn() { return firstMatch(document, ['#side']); }
   },
   telegram: {
     id: 'telegram',
@@ -129,7 +130,7 @@ const BASE_CSS = `
 .ct-tr.ct-pending{opacity:.6;font-style:italic}
 .ct-tr.ct-error{color:#e5484d;font-style:normal}
 .ct-tr.ct-hide-actions .ct-tr-actions{display:none}
-.ct-chat-divider{position:fixed;top:0;bottom:0;width:5px;margin-left:-2px;z-index:2147483640;cursor:col-resize;background:transparent;touch-action:none}
+.ct-chat-divider{position:fixed;top:0;left:0;width:5px;margin-left:-2px;z-index:2147483640;cursor:col-resize;background:transparent;touch-action:none}
 .ct-chat-divider:hover,.ct-chat-divider.ct-dragging{background:rgba(64,170,255,.55);box-shadow:0 0 12px rgba(64,170,255,.35)}
 body.ct-split-dragging,body.ct-split-dragging *{cursor:col-resize!important;user-select:none!important}
 `;
@@ -321,80 +322,212 @@ function pump() {
 }
 
 /* ---------------------------- WhatsApp / Telegram 分隔线 ---------------------------- */
-function splitStorageKey() { return `cloudtranslate.split.${adapter()?.id || 'chat'}.${location.origin}${location.pathname}`.slice(0, 240); }
+// 只调整“整栏”的宽度：先找出与聊天区真正相邻的那一列（例如 WhatsApp 的 #side，而不是内层的 #pane-side），
+// 应用后立即测量对齐；一旦布局不符合预期就立刻还原并停用，绝不让宿主应用的列表变窄或聊天区偏移。
+const SPLIT_KEY_VERSION = 'v2';
+let splitDisabledForPage = false;
+let splitFailures = 0;
+function splitStorageKey() { return `cloudtranslate.split.${SPLIT_KEY_VERSION}.${adapter()?.id || 'chat'}.${location.origin}${location.pathname}`.slice(0, 240); }
 function readSplitWidth(key, fallback) {
   try { const value = Number(localStorage.getItem(key)); return Number.isFinite(value) && value > 120 ? value : fallback; } catch { return fallback; }
 }
 function saveSplitWidth(key, width) { try { localStorage.setItem(key, String(Math.round(width))); } catch { /* 页面禁止存储时不影响聊天 */ } }
-function splitBounds(split) {
-  const max = Math.min(Math.max(280, window.innerWidth - 280), Math.max(280, window.innerWidth * 0.55));
-  return { min: 160, max };
+function emptySplit() {
+  return { node: null, pane: null, content: null, column: null, contentColumn: null, container: null, key: '', width: 0, naturalWidth: 0, applied: false, dragging: false, move: null, up: null, columnCss: null, contentCss: null, failures: 0 };
 }
+
+/** 找到“可安全调整宽度的整栏”，找不到就返回 null，宁可不显示分隔线也不破坏布局。 */
+function splitTarget() {
+  const current = adapter();
+  const found = current?.splitPane?.();
+  if (!found?.pane || !found?.content) return null;
+  const content = found.content;
+  const contentRect = content.getBoundingClientRect();
+  if (!(contentRect.width > 0) || !(contentRect.height > 0)) return null;
+  const fits = (node) => {
+    if (!node || node.contains(content) || content.contains(node)) return false;
+    const rect = node.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && Math.abs(rect.right - contentRect.left) <= 8;
+  };
+  // 适配器明确给出整栏时优先采用（例如 WhatsApp 的 #side）；是否真的安全由应用后的自检判定。
+  const hint = current.splitColumn?.();
+  if (hint) { const target = finishSplitTarget(hint, content); if (target) return target; }
+  // 从内向外收集所有“右边缘正好贴着聊天区”的祖先，取最外层可用的一列（整栏），避免误改内层列表。
+  const candidates = [];
+  let node = found.pane;
+  while (node && node !== document.body) { if (fits(node)) candidates.push(node); node = node.parentElement; }
+  for (let index = candidates.length - 1; index >= 0; index -= 1) {
+    const target = finishSplitTarget(candidates[index], content);
+    if (target) return target;
+  }
+  return null;
+}
+
+function finishSplitTarget(column, content) {
+  const container = column.parentElement;
+  if (!container || container === content || !container.contains(content)) return null;
+  if (!/flex/.test(getComputedStyle(container).display)) return null;
+  const contentColumn = Array.from(container.children).find((child) => child !== column && child.contains(content));
+  if (!contentColumn) return null;
+  const containerRect = container.getBoundingClientRect();
+  const columnRect = column.getBoundingClientRect();
+  if (!(containerRect.width > 480) || !(containerRect.height > 200)) return null;
+  if (!(columnRect.width > 80) || columnRect.width > containerRect.width * 0.75) return null;
+  return { column, contentColumn, container };
+}
+
+function splitBounds() {
+  const width = state.split.container?.getBoundingClientRect?.().width || window.innerWidth;
+  const max = Math.max(240, Math.min(width - 320, width * 0.6));
+  return { min: Math.min(200, max), max };
+}
+
+function positionSplitHandle() {
+  const split = state.split;
+  if (!split.node) return;
+  if (!split.column || !split.column.isConnected) { split.node.style.display = 'none'; return; }
+  const rect = split.column.getBoundingClientRect();
+  if (!(rect.width > 0)) { split.node.style.display = 'none'; return; }
+  split.node.style.display = '';
+  split.node.style.left = `${Math.round(rect.right)}px`;
+  split.node.style.top = `${Math.round(rect.top)}px`;
+  split.node.style.height = `${Math.round(rect.height)}px`;
+}
+
 function applySplitWidth(width, persist = false) {
   const split = state.split;
-  if (!split.pane || !split.content) return;
-  const bounds = splitBounds(split);
+  if (!split.column || !split.contentColumn) return;
+  const bounds = splitBounds();
   const value = clamp(Number(width) || split.width || 260, bounds.min, bounds.max);
   split.width = value;
-  split.pane.style.width = `${value}px`;
-  split.pane.style.flexBasis = `${value}px`;
-  const contentStyle = getComputedStyle(split.content);
-  if (contentStyle.position === 'fixed' || contentStyle.position === 'absolute') split.content.style.left = `${value}px`;
-  else split.content.style.marginLeft = `${value}px`;
+  split.column.style.flex = `0 0 ${value}px`;
+  split.column.style.width = `${value}px`;
+  split.column.style.minWidth = '0';
+  split.column.style.maxWidth = 'none';
+  split.contentColumn.style.flex = '1 1 0';
+  split.contentColumn.style.minWidth = '0';
+  split.contentColumn.style.width = 'auto';
+  split.contentColumn.style.marginLeft = '0';
   if (persist) saveSplitWidth(split.key, value);
-  if (split.node) {
-    const rect = split.pane.getBoundingClientRect();
-    split.node.style.left = `${Math.round(rect.right)}px`;
+  positionSplitHandle();
+}
+
+/** 应用后的自检：两列必须严丝合缝、都还有正常宽度，否则说明布局被改坏了。 */
+function splitLooksRight() {
+  const split = state.split;
+  if (!split.column || !split.contentColumn || !split.column.isConnected) return false;
+  const left = split.column.getBoundingClientRect();
+  const right = split.contentColumn.getBoundingClientRect();
+  const expected = Number(split.width) || 0;
+  // 宽度也必须真的生效：若应用自身样式把宽度锁死，拖动会显得“没反应”，此时应退出而不是硬改。
+  const widthOk = !expected || Math.abs(left.width - expected) <= 4;
+  return left.width > 80 && right.width > 80 && Math.abs(left.right - right.left) <= 2 && widthOk;
+}
+
+function restoreSplitStyles() {
+  const split = state.split;
+  for (const [node, cssText] of [[split.column, split.columnCss], [split.contentColumn, split.contentCss]]) {
+    if (!node) continue;
+    if (cssText == null) node.removeAttribute('style'); else node.style.cssText = cssText;
   }
 }
+
 function removeChatSplit() {
   const split = state.split;
   if (split.move) window.removeEventListener('pointermove', split.move, true);
   if (split.up) window.removeEventListener('pointerup', split.up, true);
+  if (split.column) restoreSplitStyles();
   split.node?.remove();
-  state.split = { node: null, pane: null, content: null, key: '', width: 0, applied: false, dragging: false, move: null, up: null };
+  state.split = emptySplit();
   document.body?.classList.remove('ct-split-dragging');
 }
-function ensureChatSplit() {
-  const current = adapter();
-  const found = current?.splitPane?.();
-  if (!found?.pane || !found?.content || found.pane === found.content || !document.body) { if (state.split.node && !found?.pane) removeChatSplit(); return; }
-  const key = splitStorageKey();
-  if (state.split.pane !== found.pane || state.split.content !== found.content || state.split.key !== key) {
-    removeChatSplit();
-    state.split.pane = found.pane; state.split.content = found.content; state.split.key = key;
-    const rect = found.pane.getBoundingClientRect();
-    state.split.width = readSplitWidth(key, rect.width || 260);
-    state.split.node = document.createElement('div');
-    state.split.node.className = 'ct-chat-divider';
-    state.split.node.setAttribute('data-ct-ignore', '1');
-    state.split.node.setAttribute('role', 'separator');
-    state.split.node.setAttribute('aria-label', '拖动调整聊天列表宽度');
-    document.body.appendChild(state.split.node);
-    const start = (event) => {
-      if (event.button !== undefined && event.button !== 0) return;
-      event.preventDefault(); event.stopPropagation();
-      state.split.dragging = true; state.split.node.classList.add('ct-dragging'); document.body.classList.add('ct-split-dragging');
-      const move = (moveEvent) => {
-        if (!state.split.dragging) return;
-        const parentRect = state.split.pane.parentElement?.getBoundingClientRect?.() || { left: 0 };
-        applySplitWidth(moveEvent.clientX - parentRect.left);
-      };
-      const up = () => {
-        if (!state.split.dragging) return;
-        state.split.dragging = false; state.split.node.classList.remove('ct-dragging'); document.body.classList.remove('ct-split-dragging');
-        saveSplitWidth(state.split.key, state.split.width);
-        window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true);
-        state.split.move = null; state.split.up = null;
-      };
-      state.split.move = move; state.split.up = up;
-      window.addEventListener('pointermove', move, true); window.addEventListener('pointerup', up, true);
+
+function attachSplitDrag(node) {
+  const start = (event) => {
+    if (event.button !== undefined && event.button !== 0) return;
+    const split = state.split;
+    if (!split.column) return;
+    event.preventDefault(); event.stopPropagation();
+    const startX = event.clientX;
+    const startWidth = split.column.getBoundingClientRect().width;
+    split.dragging = true; node.classList.add('ct-dragging'); document.body?.classList.add('ct-split-dragging');
+    const move = (moveEvent) => {
+      if (!split.dragging) return;
+      moveEvent.preventDefault?.();
+      applySplitWidth(startWidth + (moveEvent.clientX - startX));
     };
-    state.split.node.addEventListener('pointerdown', start, true);
-    state.split.applied = false;
+    const up = () => {
+      if (!split.dragging) return;
+      split.dragging = false; node.classList.remove('ct-dragging'); document.body?.classList.remove('ct-split-dragging');
+      window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true);
+      split.move = null; split.up = null;
+      if (splitLooksRight()) saveSplitWidth(split.key, split.width);
+      else { splitDisabledForPage = true; removeChatSplit(); toast('这个应用暂不支持拖动分隔线，已恢复原样', true); }
+    };
+    split.move = move; split.up = up;
+    window.addEventListener('pointermove', move, true); window.addEventListener('pointerup', up, true);
+  };
+  node.addEventListener('pointerdown', start, true);
+  node.addEventListener('dblclick', (event) => {
+    const split = state.split;
+    if (!split.column || !split.naturalWidth) return;
+    event.preventDefault(); event.stopPropagation();
+    applySplitWidth(split.naturalWidth, true);
+    if (splitLooksRight()) toast('已恢复默认宽度');
+    else { splitDisabledForPage = true; removeChatSplit(); toast('这个应用暂不支持拖动分隔线，已恢复原样', true); }
+  });
+}
+
+function ensureChatSplit() {
+  if (!document.body || splitDisabledForPage) { if (state.split.node) removeChatSplit(); return; }
+  const target = splitTarget();
+  if (!target) { if (state.split.node || state.split.column) removeChatSplit(); return; }
+  const key = splitStorageKey();
+  if (state.split.column !== target.column || state.split.contentColumn !== target.contentColumn || state.split.key !== key) {
+    removeChatSplit();
+    const split = state.split;
+    split.pane = target.column; split.content = target.contentColumn;
+    split.column = target.column; split.contentColumn = target.contentColumn; split.container = target.container; split.key = key;
+    split.columnCss = target.column.getAttribute('style');
+    split.contentCss = target.contentColumn.getAttribute('style');
+    split.naturalWidth = Math.round(target.column.getBoundingClientRect().width) || 260;
+    split.width = readSplitWidth(key, split.naturalWidth);
+    split.node = document.createElement('div');
+    split.node.className = 'ct-chat-divider';
+    split.node.setAttribute('data-ct-ignore', '1');
+    split.node.setAttribute('role', 'separator');
+    split.node.setAttribute('aria-label', '拖动调整聊天列表宽度');
+    split.node.title = '拖动调整聊天列表宽度，双击恢复默认';
+    document.body.appendChild(split.node);
+    attachSplitDrag(split.node);
+    split.applied = false;
   }
-  if (!state.split.applied) { applySplitWidth(state.split.width); state.split.applied = true; }
-  else if (state.split.node) state.split.node.style.left = `${Math.round(state.split.pane.getBoundingClientRect().right)}px`;
+  if (!state.split.applied) {
+    applySplitWidth(state.split.width);
+    if (!splitLooksRight()) {
+      // 页面可能仍在渲染，允许重试几次；连续失败才停用，并始终先还原原样式。
+      splitFailures += 1;
+      removeChatSplit();
+      if (splitFailures >= 3) splitDisabledForPage = true;
+      return;
+    }
+    state.split.applied = true;
+    splitFailures = 0;
+  } else if (state.split.dragging) {
+    positionSplitHandle();
+  } else {
+    const rect = state.split.column.getBoundingClientRect();
+    if (rect.width > 0 && Math.abs(rect.width - state.split.width) > 4) {
+      // 应用重新渲染把宽度改回去了：有限次重试，仍不生效就还原并停用。
+      state.split.mismatch = (state.split.mismatch || 0) + 1;
+      if (state.split.mismatch <= 2) { applySplitWidth(state.split.width); return; }
+      splitDisabledForPage = true;
+      removeChatSplit();
+      return;
+    }
+    state.split.mismatch = 0;
+    positionSplitHandle();
+  }
 }
 
 function scan() {
@@ -831,7 +964,7 @@ function start() {
   window.addEventListener('keydown', onKeyDown, true);
   window.addEventListener('click', onClick, true);
   window.addEventListener('input', onInput, true);
-  window.addEventListener('resize', () => { positionConfirm(); if (state.split.node && state.split.pane) state.split.node.style.left = `${Math.round(state.split.pane.getBoundingClientRect().right)}px`; });
+  window.addEventListener('resize', () => { positionConfirm(); positionSplitHandle(); });
   ensureChatSplit();
   scheduleScan(100);
 }
