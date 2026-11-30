@@ -747,11 +747,11 @@ function renderConfirm() {
   view.editor.disabled = draft.sending || draft.waiting;
   view.back.className = `value back${draft.backLoading ? ' loading' : ''}${draft.backError ? ' error' : ''}`;
   view.back.textContent = draft.backLoading ? '正在回翻校对…' : draft.backError ? `回翻失败：${draft.backError}` : (draft.back || '');
-  view.hint.textContent = draft.sending || draft.waiting ? '正在等待聊天确认出站消息…' : draft.error || 'Enter 确认发送 · Esc 取消';
+  view.hint.textContent = draft.sending ? '正在发送译文…' : draft.waiting && draft.lateObserving ? '未确认消息已发出，系统继续观察中，请勿重复发送…' : draft.waiting ? '正在等待聊天确认出站消息…' : draft.error || 'Enter 确认发送 · Esc 取消';
   const backOk = style === 'compact' ? true : Boolean(draft.backDone && !draft.backLoading && !draft.backError);
   const ready = Boolean(draft.translated && backOk && !draft.rearming && !draft.sending && !draft.waiting);
   view.send.disabled = !ready;
-  view.send.textContent = draft.error && /未观察到|发送失败|结算/.test(draft.error) ? '重试发送' : '发送';
+  view.send.textContent = draft.error && /未确认|未观察到|发送失败|结算/.test(draft.error) && !draft.waiting ? '重试发送' : '发送';
   view.retry.disabled = draft.sending || draft.waiting || draft.backLoading;
   positionConfirm();
 }
@@ -782,7 +782,7 @@ function toast(message, warn = false) {
 
 /* ---------------------------- 草稿发送、出站观察和额度结算 ---------------------------- */
 function newDraft(original, translated, hidden = false) {
-  return { draftId: draftId(), original, translated, back: '', backDone: false, backLoading: false, backError: '', error: '', hidden, chatKey: adapter()?.chatKey?.() || '', baseline: new Set(), baselineIds: new Set(), baselineCount: 0, waitStart: 0, lateUntil: 0, timedOut: false, observed: false, tokens: new Map(), sendTokenEver: false, sendTokenNeeded: false, backTokenNeeded: false, edited: false, sending: false, waiting: false, closed: false, cancelled: false, completed: false, rearming: false, editTimer: null, waitTimer: null, pollTimer: null, backGeneration: 0 };
+  return { draftId: draftId(), original, translated, back: '', backDone: false, backLoading: false, backError: '', error: '', hidden, chatKey: adapter()?.chatKey?.() || '', baseline: new Set(), baselineIds: new Set(), baselineCount: 0, waitStart: 0, lateUntil: 0, timedOut: false, lateObserving: false, observed: false, tokens: new Map(), sendTokenEver: false, sendTokenNeeded: false, backTokenNeeded: false, edited: false, sending: false, waiting: false, closed: false, cancelled: false, completed: false, rearming: false, editTimer: null, waitTimer: null, pollTimer: null, backGeneration: 0 };
 }
 function composerText(composer) { return String(composer?.innerText || '').replace(/\u200b/g, '').replace(/\n+$/, '').trim(); }
 function setComposerText(composer, text) {
@@ -919,7 +919,7 @@ async function waitForOutgoing(draft) {
     await cancelOpenTokens(draft); renderConfirm(); return;
   }
   if (result.sent) {
-    draft.waiting = false; draft.observed = true; draft.timedOut = false;
+    draft.waiting = false; draft.lateObserving = false; draft.observed = true; draft.timedOut = false;
     clearSentComposer(draft);
     const settled = await settleTokenList(draft, 'commit');
     if (settled?.ok === false) { draft.error = `消息已发出，但额度结算失败：${settled.error || '请重试'}`; renderConfirm(); return; }
@@ -928,16 +928,19 @@ async function waitForOutgoing(draft) {
     return;
   }
   if (!draft.timedOut && Date.now() >= draft.waitDeadline) {
-    // 先给出提示，但继续在后台观察：页面渲染慢或网络慢时消息常晚一两秒才出现，出现后卡片会自动关闭。
-    draft.timedOut = true; draft.waiting = false;
-    draft.error = '未确认消息已发出，可点击“重试发送”（本次不扣额度）';
+    // 卡片继续锁定发送按钮，避免后台仍观察旧消息时用户重试造成重复发送。
+    // 页面渲染慢或网络慢时消息常晚一两秒才出现，出现后卡片会自动关闭。
+    draft.timedOut = true; draft.lateObserving = true; draft.waiting = true;
+    draft.error = '暂未确认消息状态，系统仍在后台观察…';
     renderConfirm();
     draft.lateUntil = Date.now() + OUTBOUND_LATE_WINDOW;
     draft.pollTimer = setTimeout(() => waitForOutgoing(draft), 800);
     return;
   }
   if (draft.timedOut && Date.now() >= (draft.lateUntil || 0)) {
-    // 观察窗口结束仍未看到消息：按未发出处理，不扣字符。
+    // 观察窗口结束仍未看到消息：按未确认处理，不扣字符，之后才允许安全重试。
+    draft.waiting = false; draft.lateObserving = false;
+    draft.error = '未确认消息已发出，可点击“重试发送”（本次不扣额度）';
     await cancelOpenTokens(draft); renderConfirm(); return;
   }
   draft.pollTimer = setTimeout(() => waitForOutgoing(draft), draft.timedOut ? 800 : 200);
