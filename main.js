@@ -1649,6 +1649,11 @@ ipcMain.handle('app:launch-native-communication', async (_event, appId) => {
 });
 
 const UPDATE_HOSTS = new Set(['github.com', 'api.github.com']);
+// 安装包下载使用较大的流缓冲区并复用 HTTPS 连接，避免默认 16 KiB 小块造成大量
+// 磁盘写入调度。进度 IPC 另行节流，不再让渲染进程参与每个网络分块的处理。
+const UPDATE_DOWNLOAD_AGENT = new https.Agent({ keepAlive: true, maxSockets: 4, maxFreeSockets: 2 });
+const UPDATE_DOWNLOAD_HIGH_WATER_MARK = 1024 * 1024;
+const UPDATE_PROGRESS_INTERVAL_MS = 200;
 function isAllowedUpdateUrl(value) {
   try {
     const parsed = new URL(value);
@@ -1698,7 +1703,7 @@ function downloadFile(url, destination, onProgress, redirects = 0) {
       clearTimeout(idleTimer);
       idleTimer = setTimeout(() => finish(new Error('更新下载连接长时间无数据，请重试')), 45000);
     };
-    const request = https.get(url, { headers: { 'User-Agent': 'CloudTranslate-Updater', Accept: 'application/octet-stream' } }, (res) => {
+    const request = https.get(url, { agent: UPDATE_DOWNLOAD_AGENT, highWaterMark: UPDATE_DOWNLOAD_HIGH_WATER_MARK, headers: { 'User-Agent': 'CloudTranslate-Updater', Accept: 'application/octet-stream', 'Accept-Encoding': 'identity', Connection: 'keep-alive' } }, (res) => {
       response = res;
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
@@ -1707,18 +1712,27 @@ function downloadFile(url, destination, onProgress, redirects = 0) {
         return downloadFile(next, destination, onProgress, redirects + 1).then(resolve, reject);
       }
       if (res.statusCode !== 200) { res.resume(); return finish(new Error(`更新包下载失败 ${res.statusCode}`)); }
-      file = fs.createWriteStream(destination);
+      file = fs.createWriteStream(destination, { highWaterMark: UPDATE_DOWNLOAD_HIGH_WATER_MARK });
       const total = Number(res.headers['content-length']) || 0;
       let received = 0;
+      let lastProgressAt = 0;
+      let lastProgressReceived = 0;
+      const reportProgress = (force = false) => {
+        if (typeof onProgress !== 'function' || (!total && !force)) return;
+        const now = Date.now();
+        if (!force && now - lastProgressAt < UPDATE_PROGRESS_INTERVAL_MS) return;
+        lastProgressAt = now; lastProgressReceived = received;
+        onProgress(total ? Math.min(100, Math.round(received / total * 100)) : 0, received, total);
+      };
       armIdleTimeout();
       res.on('data', (chunk) => {
         armIdleTimeout(); received += chunk.length;
-        if (total && typeof onProgress === 'function') onProgress(Math.min(100, Math.round(received / total * 100)), received, total);
+        reportProgress();
       });
       res.on('aborted', () => finish(new Error('更新下载连接被中止，请重试')));
       res.on('error', (error) => finish(error));
       file.on('error', (error) => finish(error));
-      file.on('finish', () => file.close(() => { if (typeof onProgress === 'function') onProgress(100, received, total); finish(); }));
+      file.on('finish', () => file.close(() => { reportProgress(true); if (typeof onProgress === 'function') onProgress(100, received, total); finish(); }));
       res.pipe(file);
     });
     totalTimer = setTimeout(() => { request.destroy(new Error('更新下载超过 20 分钟，请重试')); }, 20 * 60 * 1000);

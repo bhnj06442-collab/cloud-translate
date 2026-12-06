@@ -15,6 +15,7 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { v: 2, separate: false, enterTranslate: true, confirm: true, blockChinese: true, noPunctuation: false, stripPeriod: false, sendTarget: 'en-US', boxStyle: 'compact-back', autoTranslate: true, history: true, ownMessage: true, receiveSource: 'auto', readTarget: 'zh-CN', showActions: true, divider: true, fontFamily: '', fontSize: 15, color: '', bold: false, italic: false };
 
 const RELEASE_NOTES = {
+  '1.0.66': { summary: '优化应用内更新下载速度和进度处理。', items: ['下载使用更大的网络和磁盘缓冲区，减少大安装包的小块写入开销。', '启用 HTTPS 连接复用，并将进度 IPC 节流到约每 200 毫秒一次，避免渲染进程拖慢下载。', '保留断流超时、自动重试和 SHA-256 完整性校验。'] },
   '1.0.65': { summary: '应用中心所有 HTTPS 网页应用统一接入翻译。', items: ['WhatsApp、Telegram 继续使用专用适配器，后续新增 HTTPS 网页应用自动获得统一翻译设置。', '新增通用网页聊天适配器，支持常见消息识别、接收翻译、发送翻译、回翻校对和字符额度结算。', '网页应用继续运行在隔离沙箱 WebView 中；Signal 保持官方原生窗口和 UI Automation 翻译桥接。'] },
   '1.0.64': { summary: '修复 Signal 翻译无法使用的问题，将翻译、填回和发送直接整合到统一翻译设置。', items: ['Signal 标签的“翻译设置”内新增读取当前输入框、翻译、回翻校对、填回 Signal 和确认发送操作。', 'Signal 使用与 WhatsApp、Telegram 相同的翻译通道、语言、字体、标点和字符结算逻辑；发送失败或取消不会扣除字符。', '不再打开独立 Signal 翻译助手窗口，所有操作都在当前 Signal 标签的云端翻译内部面板完成。'] },
   '1.0.63': { summary: '修复更新包下载卡在进度中、无法完成或无法重试的问题。', items: ['下载流增加 45 秒无数据超时和 20 分钟总时限，连接半断开时会主动结束并返回明确错误。', '下载失败会自动清理损坏的临时文件，最多自动重试 3 次，避免留下不完整安装包。', '更新窗口不再永久停留在“下载中”：失败后会显示具体原因并恢复“重试下载”，成功后继续进入安装流程。'] },
