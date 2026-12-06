@@ -15,6 +15,7 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { v: 2, separate: false, enterTranslate: true, confirm: true, blockChinese: true, noPunctuation: false, stripPeriod: false, sendTarget: 'en-US', boxStyle: 'compact-back', autoTranslate: true, history: true, ownMessage: true, receiveSource: 'auto', readTarget: 'zh-CN', showActions: true, divider: true, fontFamily: '', fontSize: 15, color: '', bold: false, italic: false };
 
 const RELEASE_NOTES = {
+  '1.0.64': { summary: '修复 Signal 翻译无法使用的问题，将翻译、填回和发送直接整合到统一翻译设置。', items: ['Signal 标签的“翻译设置”内新增读取当前输入框、翻译、回翻校对、填回 Signal 和确认发送操作。', 'Signal 使用与 WhatsApp、Telegram 相同的翻译通道、语言、字体、标点和字符结算逻辑；发送失败或取消不会扣除字符。', '不再打开独立 Signal 翻译助手窗口，所有操作都在当前 Signal 标签的云端翻译内部面板完成。'] },
   '1.0.63': { summary: '修复更新包下载卡在进度中、无法完成或无法重试的问题。', items: ['下载流增加 45 秒无数据超时和 20 分钟总时限，连接半断开时会主动结束并返回明确错误。', '下载失败会自动清理损坏的临时文件，最多自动重试 3 次，避免留下不完整安装包。', '更新窗口不再永久停留在“下载中”：失败后会显示具体原因并恢复“重试下载”，成功后继续进入安装流程。'] },
   '1.0.62': { summary: '修复 Signal 重启后停在占位页的问题，并统一 Signal 与其他应用的翻译设置。', items: ['更新或异常退出后优先接管仍在运行的同一 Signal 账号进程，窗口句柄失效时自动重新查找并挂回当前标签。', 'Signal 进程退出或挂载失败时自动后台重启，继续使用原账号目录和登录状态，不要求重复扫码。', '移除独立的“Signal翻译助手”入口，Signal 直接使用与 WhatsApp、Telegram 相同的翻译设置、语言、字体、字号、颜色、标点规则和翻译通道。'] },
   '1.0.61': { summary: '应用中心标签持久化升级：重启或更新后自动恢复已打开应用并继续后台运行。', items: ['保存并恢复最近活动的 WhatsApp、Signal、Telegram 标签，标签排序、重命名、翻译设置和多开实例继续保留。', '登录状态确认后自动创建所有已保存的独立 WebView 分区和 Signal 原生账号宿主，无需再次点击应用中心的“打开”。', '非活动应用仍在后台持续运行并接收消息；只有点击应用标签上的 X，才会永久删除该标签及其对应会话数据。'] },

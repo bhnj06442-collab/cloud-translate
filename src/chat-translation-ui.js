@@ -218,11 +218,65 @@ function renderEmbeddedTranslationSettings() {
     else el.value = value ?? '';
   });
   $('#translationColorReset')?.classList.toggle('is-active', !c.color);
+  renderSignalInlineTranslation(tab);
   $('#accountPositionSelect').value = settings.accountPosition === 'left' ? 'left' : 'top';
   setSwitch($('#accountGroupSwitch'), settings.accountGroup !== false);
   previewFont(c);
 }
 function applyEmbeddedTypography(tab) { previewFont(effectiveTranslation(tab)); }
+const signalInlineState = { tabId: '', tokens: [], draftId: '', translation: '', backTranslation: '' };
+function signalInlineStatus(message, kind = '') { const node = $('#signalInlineStatus'); if (node) { node.textContent = message; node.className = `signal-assistant-status ${kind}`.trim(); } }
+function renderSignalInlineTranslation(tab) {
+  const panel = $('#signalInlineTranslation'); if (!panel) return;
+  const isSignal = Boolean(tab?.native && tabAppId(tab) === 'signal');
+  panel.hidden = !isSignal;
+  if (!isSignal) return;
+  signalInlineState.tabId = tab.id;
+  const c = effectiveTranslation(tab);
+  const source = $('#signalInlineSourceLang'); const target = $('#signalInlineTargetLang');
+  if (source && !source.options.length) fillLanguageSelect(source, true);
+  if (target && !target.options.length) fillLanguageSelect(target, false);
+  if (source) source.value = c.receiveSource || 'auto';
+  if (target) target.value = c.sendTarget || 'en-US';
+}
+async function signalInlineReadComposer() {
+  const tab = embeddedTabs.get(signalInlineState.tabId); if (!tab) return;
+  signalInlineStatus('正在读取 Signal 输入框…');
+  const result = await Promise.resolve(api.signalReadComposer?.(tab.id)).catch((error) => ({ ok: false, error: error?.message }));
+  if (result?.ok) { $('#signalInlineSource').value = result.text || ''; signalInlineStatus('已读取，可直接点击翻译', 'success'); }
+  else signalInlineStatus(result?.error || '读取失败，请让 Signal 窗口保持可见后重试', 'warn');
+}
+async function signalInlineTranslate() {
+  const tab = embeddedTabs.get(signalInlineState.tabId); const sourceText = String($('#signalInlineSource')?.value || '').trim();
+  if (!tab || !sourceText) { signalInlineStatus('请先输入或读取 Signal 文本', 'warn'); return; }
+  if (signalInlineState.tokens.length) await Promise.resolve(api.signalSettle?.({ tabId: tab.id, action: 'cancel', tokens: signalInlineState.tokens }));
+  signalInlineState.tokens = []; signalInlineState.draftId = `signal-inline-${Date.now()}`;
+  signalInlineStatus('正在翻译…'); $('#signalInlineTranslate').disabled = true;
+  const result = await Promise.resolve(api.signalTranslate?.({ tabId: tab.id, kind: 'send', draftId: signalInlineState.draftId, text: sourceText, source: $('#signalInlineSourceLang')?.value || 'auto', target: $('#signalInlineTargetLang')?.value || 'en-US', options: { ...chatTranslationConfig(tab), inline: true } })).catch((error) => ({ ok: false, error: error?.message }));
+  $('#signalInlineTranslate').disabled = false;
+  if (!result?.ok) { signalInlineStatus(result?.error || 'Signal 翻译失败，请重试', 'warn'); return; }
+  signalInlineState.translation = String(result.text || ''); signalInlineState.backTranslation = String(result.backTranslation || ''); signalInlineState.tokens = Array.isArray(result.tokens) ? result.tokens : [];
+  $('#signalInlineResult').value = signalInlineState.translation;
+  $('#signalInlineBack').textContent = signalInlineState.backTranslation ? `回翻校对：${signalInlineState.backTranslation}` : '已完成翻译，可填回 Signal。';
+  $('#signalInlineFill').disabled = !signalInlineState.translation; $('#signalInlineSend').disabled = !signalInlineState.translation;
+  signalInlineStatus('翻译完成；填回或发送成功后才扣除字符', 'success');
+}
+async function signalInlineFill() {
+  const tab = embeddedTabs.get(signalInlineState.tabId); const text = String($('#signalInlineResult')?.value || '').trim(); if (!tab || !text) return;
+  const result = await Promise.resolve(api.signalFillDraft?.({ tabId: tab.id, text })).catch((error) => ({ ok: false, error: error?.message }));
+  signalInlineStatus(result?.ok ? '已填回 Signal，请核对后发送' : (result?.error || '填回失败，请重试'), result?.ok ? 'success' : 'warn');
+}
+async function signalInlineSend() {
+  const tab = embeddedTabs.get(signalInlineState.tabId); const text = String($('#signalInlineResult')?.value || '').trim(); if (!tab || !text) return;
+  const prepared = await Promise.resolve(api.signalPrepareSend?.({ tabId: tab.id, text })).catch((error) => ({ ok: false, error: error?.message }));
+  if (!prepared?.ok || !prepared.confirmationToken) { signalInlineStatus(prepared?.error || 'Signal 未准备好发送', 'warn'); return; }
+  const confirmed = typeof window.askConfirmation === 'function' ? await window.askConfirmation('确认发送 Signal 翻译', '请确认译文无误，确认后将尝试发送到当前 Signal 对话。', '确认发送') : window.confirm('确认发送 Signal 翻译？');
+  if (!confirmed) return;
+  const result = await Promise.resolve(api.signalSendDraft?.({ tabId: tab.id, text, confirmationToken: prepared.confirmationToken, userConfirmed: true })).catch((error) => ({ ok: false, error: error?.message }));
+  if (result?.ok && result.charged) signalInlineState.tokens = [];
+  else if (!result?.ok && signalInlineState.tokens.length) await Promise.resolve(api.signalSettle?.({ tabId: tab.id, action: 'cancel', tokens: signalInlineState.tokens }));
+  signalInlineStatus(result?.ok ? (result.charged ? '已发送并完成字符结算' : '已提交，但未确认发出') : (result?.error || '发送失败，本次不扣字符'), result?.ok && result.charged ? 'success' : 'warn');
+}
 function toggleSeparate() {
   const tab = activeEmbeddedTab ? embeddedTabs.get(activeEmbeddedTab) : null; if (!tab) return;
   const own = migrateTranslation(tab.translation);
@@ -241,6 +295,10 @@ function bindTranslationPanel() {
   $$('select[data-lang-list]', panel).forEach((select) => fillLanguageSelect(select, select.dataset.langList === 'source'));
   fillChannelSelect($('#embeddedProvider'));
   $('#embeddedSeparateSwitch').addEventListener('click', toggleSeparate);
+  $('#signalInlineRead')?.addEventListener('click', signalInlineReadComposer);
+  $('#signalInlineTranslate')?.addEventListener('click', signalInlineTranslate);
+  $('#signalInlineFill')?.addEventListener('click', signalInlineFill);
+  $('#signalInlineSend')?.addEventListener('click', signalInlineSend);
   panel.addEventListener('click', (event) => {
     const button = event.target.closest('button.switch[data-ct-key]'); if (!button) return;
     setTranslationValue(button.dataset.ctKey, !button.classList.contains('is-on'));

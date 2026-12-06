@@ -453,6 +453,24 @@
           <button class="cts-link" id="embeddedAdvancedSettings" type="button">打开 AI 翻译设置</button>
         </div>
         <div class="cts-note" id="translationNativeNote" hidden>Signal 使用当前标签统一翻译设置：语言、字体、字号、颜色、标点规则和翻译通道与 WhatsApp、Telegram 完全一致，并在云端翻译内部生效。</div>
+        <section class="cts-card signal-inline-translation" id="signalInlineTranslation" hidden>
+          <h3>Signal 当前消息翻译</h3>
+          <p class="cts-hint">Signal 官方桌面端使用原生窗口。请把输入框中的文字读取到这里，翻译后可直接填回 Signal；发送前仍需确认。</p>
+          <textarea id="signalInlineSource" rows="3" placeholder="输入或粘贴要翻译的 Signal 文本"></textarea>
+          <div class="cts-fields">
+            <label>源语言<select id="signalInlineSourceLang" data-lang-list="source"></select></label>
+            <label>目标语言<select id="signalInlineTargetLang" data-lang-list="target"></select></label>
+          </div>
+          <div class="signal-inline-actions">
+            <button class="btn btn-primary btn-sm" id="signalInlineTranslate" type="button">翻译</button>
+            <button class="btn btn-ghost btn-sm" id="signalInlineRead" type="button">读取 Signal 输入框</button>
+            <button class="btn btn-ghost btn-sm" id="signalInlineFill" type="button" disabled>填回 Signal</button>
+            <button class="btn btn-secondary btn-sm" id="signalInlineSend" type="button" disabled>确认并发送</button>
+          </div>
+          <textarea id="signalInlineResult" rows="3" placeholder="译文将在这里显示" readonly></textarea>
+          <div id="signalInlineBack" class="cts-hint">回翻校对将在翻译后显示。</div>
+          <div id="signalInlineStatus" class="signal-assistant-status" aria-live="polite">等待操作</div>
+        </section>
         <div class="cts-grid">
           <section class="cts-card">
             <h3>发送消息</h3>
