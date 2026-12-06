@@ -15,6 +15,7 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { v: 2, separate: false, enterTranslate: true, confirm: true, blockChinese: true, noPunctuation: false, stripPeriod: false, sendTarget: 'en-US', boxStyle: 'compact-back', autoTranslate: true, history: true, ownMessage: true, receiveSource: 'auto', readTarget: 'zh-CN', showActions: true, divider: true, fontFamily: '', fontSize: 15, color: '', bold: false, italic: false };
 
 const RELEASE_NOTES = {
+  '1.0.61': { summary: '应用中心标签持久化升级：重启或更新后自动恢复已打开应用并继续后台运行。', items: ['保存并恢复最近活动的 WhatsApp、Signal、Telegram 标签，标签排序、重命名、翻译设置和多开实例继续保留。', '登录状态确认后自动创建所有已保存的独立 WebView 分区和 Signal 原生账号宿主，无需再次点击应用中心的“打开”。', '非活动应用仍在后台持续运行并接收消息；只有点击应用标签上的 X，才会永久删除该标签及其对应会话数据。'] },
   '1.0.60': { summary: '将完整 Defender 防护启用流程整合到安全中心，无需单独运行 PowerShell。', items: ['安全中心按钮现在会恢复 WinDefend 和 WdNisSvc 服务，并启用核心防护、云端保护、PUA 防护、网络保护和三类 Windows 防火墙。', '各防护步骤分别返回结果，某一项被系统策略或第三方安全软件拦截时会明确显示，不掩盖其他步骤结果。', '不修改 Defender 排除项、不绕过组策略或 Tamper Protection；受控文件夹访问仍需用户单独选择。'] },
   '1.0.59': { summary: '启用防护前自动尝试恢复 WinDefend 服务，解决服务停止导致的 0x800106ba。', items: ['用户确认启用后，先检查 Microsoft Defender 防病毒服务；服务停止但可恢复时自动启动并等待就绪。', '普通权限启动服务失败时仅进行一次受控 UAC，管理员权限下重新执行完整恢复流程。', '如果服务被组策略或第三方安全软件接管，不强行绕过策略，并显示明确原因。'] },
   '1.0.58': { summary: '优化 Defender 启用防护错误处理，识别 0x800106ba 并避免无效的重复 UAC。', items: ['当 Microsoft Defender 引擎停止、被策略禁用或被其他安全软件接管时，显示明确原因和 Windows 安全中心处理建议。', '识别 Set-MpPreference 的 0x800106ba 错误，不再把 Defender 服务不可用误判为普通权限不足。', '只有确实属于权限拒绝的情况才会发起一次受控管理员授权；Defender 引擎不可用时不重复弹出 UAC。'] },
@@ -361,7 +362,12 @@ function showAuthError(message) {
 function setAuthGate(authenticated, username = '') {
   const gate = $('#authGate'); if (!gate) return;
   gate.hidden = Boolean(authenticated);
-  if (authenticated) { $('#currentUsername').textContent = username || '本地用户'; $('#authPassword').value = ''; if (typeof scheduleEmbeddedWarmup === 'function') scheduleEmbeddedWarmup(); }
+  if (authenticated) {
+    $('#currentUsername').textContent = username || '本地用户'; $('#authPassword').value = '';
+    if (typeof scheduleEmbeddedWarmup === 'function') scheduleEmbeddedWarmup();
+    // 元数据已经在 init() 中恢复；认证完成后立即显示最近活动标签，用户无需再次点击“打开”。
+    if (typeof restoreEmbeddedWorkspace === 'function') setTimeout(restoreEmbeddedWorkspace, 0);
+  }
 }
 async function initializeAuth() {
   const state = await api.authStatus?.().catch?.(() => null);
@@ -786,6 +792,7 @@ const APPS = [
 ];
 
 const APP_TAB_META_KEY = 'cloudtranslate.embedded-tabs.v1';
+const APP_ACTIVE_TAB_KEY = 'cloudtranslate.embedded-active-tab.v1';
 // v1.0.50：取消休眠预算，所有已打开账号常驻后台实时收消息。
 let contextTabId = null;
 let embeddedUsageClock = 0;
@@ -830,7 +837,11 @@ function loadEmbeddedMeta() {
   try { return JSON.parse(localStorage.getItem(APP_TAB_META_KEY) || '{}'); } catch { return {}; }
 }
 function saveEmbeddedMeta() {
-  try { localStorage.setItem(APP_TAB_META_KEY, JSON.stringify(Object.fromEntries(Array.from(embeddedTabs.values()).map((tab, index) => [tab.id, { name: tab.name, url: tab.url, customName: tab.customName, order: index, createdAt: tab.createdAt, theme: tab.theme, accent: tab.accent, lastUsedAt: tab.lastUsedAt || 0, native: Boolean(tab.native), appId: tab.appId || '', translation: tab.translation || DEFAULT_EMBEDDED_TRANSLATION }])))); } catch { /* ignore */ }
+  try {
+    localStorage.setItem(APP_TAB_META_KEY, JSON.stringify(Object.fromEntries(Array.from(embeddedTabs.values()).map((tab, index) => [tab.id, { name: tab.name, url: tab.url, customName: tab.customName, order: index, createdAt: tab.createdAt, theme: tab.theme, accent: tab.accent, lastUsedAt: tab.lastUsedAt || 0, native: Boolean(tab.native), appId: tab.appId || '', translation: tab.translation || DEFAULT_EMBEDDED_TRANSLATION }]))));
+    if (activeEmbeddedTab && embeddedTabs.has(activeEmbeddedTab)) localStorage.setItem(APP_ACTIVE_TAB_KEY, activeEmbeddedTab);
+    else localStorage.removeItem(APP_ACTIVE_TAB_KEY);
+  } catch { /* ignore */ }
 }
 function restoreEmbeddedMeta() {
   const saved = loadEmbeddedMeta();
@@ -850,6 +861,13 @@ function restoreEmbeddedMeta() {
     else { migrated = true; return; } // 没有有效地址的旧版坏标签直接丢弃，避免恢复成空白窗口。
     embeddedTabs.set(id, { id, name, appId, native, url, customName: item.customName || name, order: Number.isFinite(item.order) ? item.order : index, createdAt: Number(item.createdAt) || Date.now() + index, theme: item.theme || 'dark', accent: item.accent || 'cyber', lastUsedAt: Number(item.lastUsedAt) || 0, networkState: 'connecting', nativeState: native ? 'idle' : '', translation: migrateTranslation(item.translation) });
   });
+  let savedActive = '';
+  try { savedActive = String(localStorage.getItem(APP_ACTIVE_TAB_KEY) || ''); } catch { /* ignore */ }
+  const fallback = sortedEmbeddedTabs()[0];
+  activeEmbeddedTab = embeddedTabs.has(savedActive) ? savedActive : (fallback?.id || null);
+  if (activeEmbeddedTab !== savedActive && activeEmbeddedTab) {
+    try { localStorage.setItem(APP_ACTIVE_TAB_KEY, activeEmbeddedTab); } catch { /* ignore */ }
+  }
   if (migrated) saveEmbeddedMeta();
 }
 function sortedEmbeddedTabs() { return Array.from(embeddedTabs.values()).sort((a, b) => (a.order - b.order) || (a.createdAt - b.createdAt)); }
@@ -980,6 +998,14 @@ function setTabNetworkState(id, state) {
   tab.networkState = state;
   renderEmbeddedTabs();
   if (id === activeEmbeddedTab) updateEmbeddedNetworkBanner();
+}
+function restoreEmbeddedWorkspace() {
+  if (isAuthLocked() || !activeEmbeddedTab || !embeddedTabs.has(activeEmbeddedTab)) return;
+  const panel = $('#embeddedAppPanel');
+  if (!panel) return;
+  activateEmbeddedTab(activeEmbeddedTab);
+  // 当前标签立即显示，其余标签由后台预热队列错峰创建并持续在线。
+  scheduleEmbeddedWarmup(120);
 }
 function scheduleReconnect(id) {
   const tab = embeddedTabs.get(id);
@@ -1268,6 +1294,7 @@ function applyEmbeddedTheme(tab) {
 function activateEmbeddedTab(id) {
   const panel = $('#embeddedAppPanel'); const tab = embeddedTabs.get(id); if (!tab) return;
   activeEmbeddedTab = id; ctState.appFilter = tabAppId(tab); tab.lastUsedAt = ++embeddedUsageClock; panel.hidden = false; panel.classList.remove('app-center-mode'); applyEmbeddedTheme(tab); $('#signalLinkingNotice').hidden = true; const view = embeddedViews.get(id) || createEmbeddedView(tab);
+  try { localStorage.setItem(APP_ACTIVE_TAB_KEY, id); } catch { /* ignore */ }
   updateEmbeddedToolbarReservation();
   embeddedViews.forEach((item, viewId) => { item.hidden = viewId !== id; setEmbeddedBackgroundPolicy(item, viewId !== id); });
   setEmbeddedBackgroundPolicy(view, false); scheduleNativeSync(); renderEmbeddedTabs(); updateEmbeddedNetworkBanner(); renderEmbeddedTranslationSettings();
@@ -1327,7 +1354,7 @@ async function closeEmbeddedApp() {
   if (!closingTab.native && api.clearWebViewData) await api.clearWebViewData(partition).catch(() => {});
   const remaining = sortedEmbeddedTabs(); remaining.forEach((tab, index) => { tab.order = index; }); saveEmbeddedMeta();
   const next = remaining[Math.min(Math.max(closingIndex, 0), remaining.length - 1)];
-  if (next) activateEmbeddedTab(next.id); else { activeEmbeddedTab = null; panel.hidden = true; panel.classList.remove('app-center-mode'); renderEmbeddedTabs(); updateEmbeddedToolbarReservation(); }
+  if (next) activateEmbeddedTab(next.id); else { activeEmbeddedTab = null; panel.hidden = true; panel.classList.remove('app-center-mode'); saveEmbeddedMeta(); renderEmbeddedTabs(); updateEmbeddedToolbarReservation(); }
 }
 function editEmbeddedTabName(id) {
   const tab = embeddedTabs.get(id); if (!tab) return;
