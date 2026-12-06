@@ -114,8 +114,60 @@ const ADAPTERS = {
       return {
         pane: firstMatch(document, ['.LeftColumn', '.left-column', '#column-left', '.chat-list', '.ChatList', '.chats-list', '[aria-label="Chat list"]', '[aria-label="对话列表"]']),
         content: firstMatch(document, ['.MiddleColumn', '.middle-column', '#column-center', '.Chat', '.chat', '.messages-container'])
-      };
+      }
     }
+  },
+  generic: {
+    id: 'generic',
+    messages() {
+      const selectors = [
+        '[data-message-id]', '[data-messageid]', '[data-msg-id]',
+        '[data-testid*="message" i]', '[id*="message" i]',
+        '.message', '.Message', '[class*="message" i]'
+      ];
+      const candidates = [];
+      const seen = new Set();
+      for (const selector of selectors) {
+        for (const node of document.querySelectorAll(selector)) {
+          if (seen.has(node) || node.closest('.ct-tr, #cloudtranslate-ui, footer, nav, header')) continue;
+          const text = textOf(node);
+          const rect = node.getBoundingClientRect();
+          if (!text || text.length > 8000 || rect.width < 20 || rect.height < 10) continue;
+          // 优先使用消息容器的最深一层，避免同一条消息被父子节点重复翻译。
+          if (Array.from(node.children).some((child) => /message/i.test(`${child.className || ''} ${child.getAttribute?.('data-testid') || ''}`))) continue;
+          seen.add(node); candidates.push(node);
+        }
+      }
+      return candidates.slice(-400);
+    },
+    own(el) {
+      const value = `${el.className || ''} ${el.getAttribute?.('data-author') || ''} ${el.getAttribute?.('data-direction') || ''} ${el.getAttribute?.('data-message-author') || ''}`;
+      return /(^|[ _-])(out|outgoing|own|sent|self)([ _-]|$)/i.test(value) || /^(out|outgoing|sent|self)$/i.test(el.getAttribute?.('data-direction') || '');
+    },
+    outgoing() { return this.messages().filter((el) => this.own(el)); },
+    text(el) { return textOf(el); },
+    anchor(el) { return el; },
+    chatKey() {
+      const active = document.querySelector('[aria-selected="true"], [data-active="true"], [class*="active" i][role="listitem"]');
+      return `${location.origin}${location.pathname}${location.hash}|${normalize(textOf(active).slice(0, 120))}`;
+    },
+    composer() {
+      return firstMatch(document, [
+        '[contenteditable="true"][role="textbox"]',
+        '[contenteditable="true"]',
+        'textarea:not([disabled])',
+        'input[type="text"]:not([disabled])'
+      ]);
+    },
+    composerBox(composer) { return composer?.closest('form, footer, [class*="composer" i], [class*="input" i]') || composer?.parentElement; },
+    sendButton() {
+      const root = adapter()?.composerBox?.(adapter()?.composer?.()) || document;
+      return buttonFrom(firstMatch(root, [
+        'button[type="submit"]', '[aria-label*="send" i]', '[title*="send" i]',
+        '[data-testid*="send" i]', '[class*="send" i]'
+      ]));
+    },
+    splitPane() { return { pane: null, content: null }; }
   }
 };
 function adapter() {
@@ -123,7 +175,7 @@ function adapter() {
   if (ADAPTERS[appId]) return ADAPTERS[appId];
   if (/whatsapp/i.test(location.hostname)) return ADAPTERS.whatsapp;
   if (/telegram/i.test(location.hostname)) return ADAPTERS.telegram;
-  return null;
+  return ADAPTERS.generic;
 }
 
 /* ---------------------------- 样式 ---------------------------- */

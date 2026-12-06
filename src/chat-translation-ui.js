@@ -64,7 +64,9 @@ function chatTranslationConfig(tab) {
     // Signal 使用原生窗口，但翻译设置仍与 WhatsApp / Telegram 共用同一套配置模型。
     // 原生窗口不走 WebView 注入，具体读写由主进程 UIA 桥接承载。
     enabled: true,
-    appId: tab.appId || (/whatsapp/i.test(tab.url) ? 'whatsapp' : 'telegram'),
+    // 所有非原生应用标签都进入 WebView 通用翻译适配器；WhatsApp / Telegram
+    // 仍会按域名选择专用适配器，后续新增 HTTPS 应用无需再改这里。
+    appId: tab.appId || (/whatsapp/i.test(tab.url) ? 'whatsapp' : /telegram/i.test(tab.url) ? 'telegram' : 'generic'),
     tabId: tab.id, tabLabel: tab.customName || tab.name, appName: tab.name,
     send: { enterTranslate: c.enterTranslate, confirm: c.confirm, blockChinese: c.blockChinese, noPunctuation: c.noPunctuation, stripPeriod: c.stripPeriod, target: c.sendTarget, boxStyle: c.boxStyle },
     receive: { autoTranslate: c.autoTranslate, history: c.history, ownMessage: c.ownMessage, source: c.receiveSource, target: c.readTarget },

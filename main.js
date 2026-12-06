@@ -140,13 +140,15 @@ function isAllowedEmbeddedUrl(value) {
   try {
     const url = new URL(String(value || ''));
     if (TEST_WEBVIEW_ORIGIN && url.origin === TEST_WEBVIEW_ORIGIN) return true;
-    return url.protocol === 'https:' && /^(web\.whatsapp\.com|web\.telegram\.org|signal\.org)$/i.test(url.hostname);
+    // 应用中心中的网页应用统一要求 HTTPS。页面仍运行在沙箱、隔离上下文、
+    // 禁止 Node/权限的 WebView 中；这样后续新增应用只需提供 HTTPS 地址即可接入翻译。
+    return url.protocol === 'https:';
   } catch {
     return false;
   }
 }
 
-const SECURITY_WEBVIEW_HOSTS = ['web.whatsapp.com', 'web.telegram.org', 'signal.org'];
+const SECURITY_WEBVIEW_HOSTS = ['应用中心登记的 HTTPS 域名（WebView 沙箱隔离）'];
 const SECURITY_SCAN_FILES = ['main.js', 'preload.js', 'src/index.html', 'src/renderer.js', 'src/chat-translation-ui.js', 'src/webview-translate.js', 'translator-engine.js', 'quota-ledger.js', 'cloud-account-service.js', 'windows-protection.js', 'package.json'];
 const SECURITY_QUARANTINE_DIR = 'security-quarantine';
 const SECURITY_SUSPICIOUS_EXTENSIONS = /\.(exe|dll|ps1|vbs|cmd|bat|scr|com|hta|js|jse|wsf)$/i;
@@ -873,14 +875,14 @@ ipcMain.handle('webview:whatsapp-diagnostics', async (_event, webContentsId) => 
   }
 });
 
-ipcMain.handle('app:launch-communication', async (_event, appId) => {
+ipcMain.handle('app:launch-communication', async (_event, appId, requestedUrl) => {
   const urls = {
     whatsapp: 'https://web.whatsapp.com/',
     telegram: 'https://web.telegram.org/'
   };
   // Signal 没有官方 Web 客户端；二维码只由官方 Signal Desktop 生成。
   if (appId === 'signal') return { ok: true, appId, embedded: false, nativeInstallRequired: true, officialPage: 'https://signal.org/download/' };
-  const url = urls[appId];
+  const url = urls[appId] || (isAllowedEmbeddedUrl(requestedUrl) ? String(requestedUrl) : '');
   if (!url) return { ok: false, appId };
   return { ok: true, appId, url, embedded: true };
 });

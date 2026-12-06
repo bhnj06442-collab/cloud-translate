@@ -15,6 +15,7 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { v: 2, separate: false, enterTranslate: true, confirm: true, blockChinese: true, noPunctuation: false, stripPeriod: false, sendTarget: 'en-US', boxStyle: 'compact-back', autoTranslate: true, history: true, ownMessage: true, receiveSource: 'auto', readTarget: 'zh-CN', showActions: true, divider: true, fontFamily: '', fontSize: 15, color: '', bold: false, italic: false };
 
 const RELEASE_NOTES = {
+  '1.0.65': { summary: '应用中心所有 HTTPS 网页应用统一接入翻译。', items: ['WhatsApp、Telegram 继续使用专用适配器，后续新增 HTTPS 网页应用自动获得统一翻译设置。', '新增通用网页聊天适配器，支持常见消息识别、接收翻译、发送翻译、回翻校对和字符额度结算。', '网页应用继续运行在隔离沙箱 WebView 中；Signal 保持官方原生窗口和 UI Automation 翻译桥接。'] },
   '1.0.64': { summary: '修复 Signal 翻译无法使用的问题，将翻译、填回和发送直接整合到统一翻译设置。', items: ['Signal 标签的“翻译设置”内新增读取当前输入框、翻译、回翻校对、填回 Signal 和确认发送操作。', 'Signal 使用与 WhatsApp、Telegram 相同的翻译通道、语言、字体、标点和字符结算逻辑；发送失败或取消不会扣除字符。', '不再打开独立 Signal 翻译助手窗口，所有操作都在当前 Signal 标签的云端翻译内部面板完成。'] },
   '1.0.63': { summary: '修复更新包下载卡在进度中、无法完成或无法重试的问题。', items: ['下载流增加 45 秒无数据超时和 20 分钟总时限，连接半断开时会主动结束并返回明确错误。', '下载失败会自动清理损坏的临时文件，最多自动重试 3 次，避免留下不完整安装包。', '更新窗口不再永久停留在“下载中”：失败后会显示具体原因并恢复“重试下载”，成功后继续进入安装流程。'] },
   '1.0.62': { summary: '修复 Signal 重启后停在占位页的问题，并统一 Signal 与其他应用的翻译设置。', items: ['更新或异常退出后优先接管仍在运行的同一 Signal 账号进程，窗口句柄失效时自动重新查找并挂回当前标签。', 'Signal 进程退出或挂载失败时自动后台重启，继续使用原账号目录和登录状态，不要求重复扫码。', '移除独立的“Signal翻译助手”入口，Signal 直接使用与 WhatsApp、Telegram 相同的翻译设置、语言、字体、字号、颜色、标点规则和翻译通道。'] },
@@ -778,7 +779,7 @@ const GLYPHS = {
 
 const APPS = [
   {
-    id: 'whatsapp', name: 'WhatsApp', version: 'v2.26', category: 'communication',
+    id: 'whatsapp', name: 'WhatsApp', url: 'https://web.whatsapp.com/', version: 'v2.26', category: 'communication',
     desc: '连接 WhatsApp 桌面端，集中处理消息、文件与跨语言沟通。', descEn: 'Connect WhatsApp for messages, files and multilingual communication.',
     tags: ['通讯', '消息'], rating: 4.8, size: '118 MB', glyph: 'whatsapp'
   },
@@ -788,7 +789,7 @@ const APPS = [
     tags: ['隐私', '安全'], rating: 4.8, size: '96 MB', glyph: 'signal'
   },
   {
-    id: 'telegram', name: 'Telegram', version: 'v5.10', category: 'communication',
+    id: 'telegram', name: 'Telegram', url: 'https://web.telegram.org/', version: 'v5.10', category: 'communication',
     desc: '快速连接 Telegram，管理频道、群组与多设备消息内容。', descEn: 'Connect Telegram to manage channels, groups and multi-device messages.',
     tags: ['频道', '群组'], rating: 4.7, size: '104 MB', glyph: 'telegram'
   }
@@ -862,6 +863,7 @@ function restoreEmbeddedMeta() {
       // v1.0.45 的 WhatsApp Desktop 挂载标签迁移回应用内 WhatsApp Web，并保留该标签的独立分区。
       name = 'WhatsApp'; url = /^https:\/\/web\.whatsapp\.com(\/|$)/i.test(savedUrl) ? savedUrl : 'https://web.whatsapp.com/'; if (item.native || url !== savedUrl) migrated = true;
     } else if (/^https:\/\/web\.telegram\.org(\/|$)/i.test(savedUrl)) { name = savedName || 'Telegram'; }
+    else if (/^https:\/\//i.test(savedUrl)) { appId = appId || 'generic'; name = savedName || (() => { try { return new URL(savedUrl).hostname; } catch { return '网页应用'; } })(); }
     else { migrated = true; return; } // 没有有效地址的旧版坏标签直接丢弃，避免恢复成空白窗口。
     embeddedTabs.set(id, { id, name, appId, native, url, customName: item.customName || name, order: Number.isFinite(item.order) ? item.order : index, createdAt: Number(item.createdAt) || Date.now() + index, theme: item.theme || 'dark', accent: item.accent || 'cyber', lastUsedAt: Number(item.lastUsedAt) || 0, networkState: 'connecting', nativeState: native ? 'idle' : '', translation: migrateTranslation(item.translation) });
   });
@@ -1320,10 +1322,10 @@ function nextEmbeddedTabName(name) {
   return `${name} ${used.size + 1}`;
 }
 function openEmbeddedApp(name, url) {
-  if (!/^https:\/\/(web\.whatsapp\.com|web\.telegram\.org)(\/|$)/i.test(url)) { toast('通讯应用地址不受信任', 'warn'); return; }
+  if (!/^https:\/\//i.test(url)) { toast('应用地址必须使用 HTTPS', 'warn'); return; }
   const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'app';
   const id = `${base}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  const appId = /web\.whatsapp\.com/i.test(url) ? 'whatsapp' : 'telegram';
+  const appId = /web\.whatsapp\.com/i.test(url) ? 'whatsapp' : /web\.telegram\.org/i.test(url) ? 'telegram' : 'generic';
   embeddedTabs.set(id, { id, name, appId, url, customName: nextEmbeddedTabName(name), order: embeddedTabs.size, createdAt: Date.now(), theme: 'dark', accent: 'cyber', lastUsedAt: 0, networkState: 'connecting', translation: { ...DEFAULT_EMBEDDED_TRANSLATION } });
   saveEmbeddedMeta(); activateEmbeddedTab(id);
 }
@@ -1340,7 +1342,7 @@ function installAndLaunchSignal() {
 }
 async function openCommunicationApp(app) {
   if (app.id === 'signal') { installAndLaunchSignal(); return; }
-  const launched = await Promise.resolve(api.launchCommunication?.(app.id)).catch(() => null);
+  const launched = await Promise.resolve(api.launchCommunication?.(app.id, app.url)).catch(() => null);
   if (launched?.ok && launched.embedded) { openEmbeddedApp(app.name, launched.url); toast(`已在云端翻译内打开 ${app.name}`, 'success'); }
   else toast(`${app.name} 页面未打开`, 'warn');
 }

@@ -30,7 +30,7 @@ contextBridge.exposeInMainWorld('hello', {
   setNativeTheme: (theme) => ipcRenderer.invoke('theme:set', theme),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   installCommunication: (appId) => ipcRenderer.invoke('app:install-communication', appId),
-  launchCommunication: (appId) => ipcRenderer.invoke('app:launch-communication', appId),
+  launchCommunication: (appId, url) => ipcRenderer.invoke('app:launch-communication', appId, url),
   launchNativeCommunication: (appId) => ipcRenderer.invoke('app:launch-native-communication', appId),
   openSignalAccount: (payload) => ipcRenderer.invoke('native:signal-open', payload),
   placeSignalAccount: (payload) => ipcRenderer.invoke('native:signal-place', payload),
