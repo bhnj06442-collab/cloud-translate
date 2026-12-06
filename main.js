@@ -1679,24 +1679,49 @@ function fetchJson(url, redirects = 0) {
 function downloadFile(url, destination, onProgress, redirects = 0) {
   return new Promise((resolve, reject) => {
     if (!isAllowedUpdateUrl(url) || redirects > 5) return reject(new Error('更新下载地址或重定向不受信任'));
+    let settled = false;
+    let response = null;
+    let file = null;
+    let idleTimer = null;
+    let totalTimer = null;
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(idleTimer); clearTimeout(totalTimer);
+      response?.removeAllListeners('data'); response?.removeAllListeners('end'); response?.removeAllListeners('error'); response?.removeAllListeners('aborted');
+      if (error) { response?.destroy(); file?.destroy(); try { fs.rmSync(destination, { force: true }); } catch { /* ignore */ } reject(error); }
+      else resolve(destination);
+    };
+    const armIdleTimeout = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => finish(new Error('更新下载连接长时间无数据，请重试')), 45000);
+    };
     const request = https.get(url, { headers: { 'User-Agent': 'CloudTranslate-Updater', Accept: 'application/octet-stream' } }, (res) => {
+      response = res;
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
         const next = new URL(res.headers.location, url).toString();
+        settled = true; clearTimeout(idleTimer); clearTimeout(totalTimer);
         return downloadFile(next, destination, onProgress, redirects + 1).then(resolve, reject);
       }
-      if (res.statusCode !== 200) { res.resume(); return reject(new Error(`更新包下载失败 ${res.statusCode}`)); }
-      const file = fs.createWriteStream(destination);
+      if (res.statusCode !== 200) { res.resume(); return finish(new Error(`更新包下载失败 ${res.statusCode}`)); }
+      file = fs.createWriteStream(destination);
       const total = Number(res.headers['content-length']) || 0;
       let received = 0;
-      res.on('data', (chunk) => { received += chunk.length; if (total && typeof onProgress === 'function') onProgress(Math.min(100, Math.round(received / total * 100)), received, total); });
-      res.on('error', (error) => { file.destroy(); reject(error); });
-      file.on('error', (error) => { file.destroy(); reject(error); });
-      file.on('finish', () => file.close(() => { if (typeof onProgress === 'function') onProgress(100, received, total); resolve(destination); }));
+      armIdleTimeout();
+      res.on('data', (chunk) => {
+        armIdleTimeout(); received += chunk.length;
+        if (total && typeof onProgress === 'function') onProgress(Math.min(100, Math.round(received / total * 100)), received, total);
+      });
+      res.on('aborted', () => finish(new Error('更新下载连接被中止，请重试')));
+      res.on('error', (error) => finish(error));
+      file.on('error', (error) => finish(error));
+      file.on('finish', () => file.close(() => { if (typeof onProgress === 'function') onProgress(100, received, total); finish(); }));
       res.pipe(file);
     });
-    request.setTimeout(10 * 60 * 1000, () => { request.destroy(new Error('更新下载超时')); });
-    request.on('error', reject);
+    totalTimer = setTimeout(() => { request.destroy(new Error('更新下载超过 20 分钟，请重试')); }, 20 * 60 * 1000);
+    request.setTimeout(45000, () => { request.destroy(new Error('更新下载连接超时，请重试')); });
+    request.on('error', (error) => finish(error));
   });
 }
 
@@ -1749,11 +1774,20 @@ ipcMain.handle('app:download-update', async (_event, payload = {}) => {
       const destination = path.join(app.getPath('temp'), `CloudTranslate-Setup-${version}.exe`);
       const partial = `${destination}.part`;
       try { fs.rmSync(partial, { force: true }); } catch { /* ignore */ }
-      await downloadFile(url, partial, (percent, received, total) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('app:update-progress', { version, percent, received, total });
+      let lastError = null;
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        try {
+          await downloadFile(url, partial, (percent, received, total) => {
+            if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('app:update-progress', { version, percent, received, total, attempt });
+          });
+          lastError = null; break;
+        } catch (error) {
+          lastError = error;
+          try { fs.rmSync(partial, { force: true }); } catch { /* ignore */ }
+          if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, attempt * 1500));
+        }
       }
-      });
+      if (lastError) throw lastError;
       if (trusted.digest) {
         const actual = await sha256File(partial);
         if (actual !== trusted.digest) throw new Error('更新包完整性校验失败');
