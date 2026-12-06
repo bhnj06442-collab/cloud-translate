@@ -419,7 +419,6 @@
         </div>
       </div>
       <div class="embedded-actions">
-        <button class="btn btn-primary btn-sm signal-assistant-entry" id="signalTranslationAssistant" type="button" hidden aria-haspopup="dialog">Signal翻译助手</button>
         <button class="btn btn-secondary btn-sm" id="embeddedTranslateToggle" aria-expanded="false">翻译设置</button>
         <button class="btn btn-ghost btn-sm" id="embeddedReload">刷新</button>
       </div>
@@ -452,9 +451,8 @@
           <label class="cts-channel-select">AI翻译通道<select id="embeddedProvider" aria-label="AI翻译通道"></select></label>
           <span class="cts-tag">所有窗口共用</span>
           <button class="cts-link" id="embeddedAdvancedSettings" type="button">打开 AI 翻译设置</button>
-          <button class="btn btn-primary btn-sm signal-assistant-entry signal-assistant-settings-entry" id="signalTranslationAssistantSettings" type="button" hidden>Signal翻译助手</button>
         </div>
-        <div class="cts-note" id="translationNativeNote" hidden>Signal 官方桌面端不能注入 WebView。请使用“Signal翻译助手”按需读取当前输入框或一条可见消息；不捕获全局回车，也不自动翻译后台全部历史。</div>
+        <div class="cts-note" id="translationNativeNote" hidden>Signal 使用当前标签统一翻译设置：语言、字体、字号、颜色、标点规则和翻译通道与 WhatsApp、Telegram 完全一致，并在云端翻译内部生效。</div>
         <div class="cts-grid">
           <section class="cts-card">
             <h3>发送消息</h3>

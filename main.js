@@ -1235,12 +1235,20 @@ async function openSignalInstance(tabId, bounds, visible) {
   if (!executable) return { ok: false, tabId, notInstalled: true, error: '尚未安装官方 Signal Desktop' };
   if (!startNativeHost()) return { ok: false, tabId, error: '缺少原生窗口挂载组件 ct-window-host.exe，请重新安装云端翻译' };
   const dir = signalAccountDir(tabId);
-  // 上次异常退出时残留的同账号实例先结束，再用同一目录重新启动，登录状态保存在目录中不会丢失。
+  // 更新或翻译器异常退出后，旧 Signal 进程可能仍然存活。优先接管同一账号目录的现有实例，
+  // 不再重复启动一个会把参数转交后立即退出的 Signal，从而避免停在“已嵌入”占位页。
   const stalePid = readSignalPid(tabId);
-  if (stalePid && await isSignalProcess(stalePid)) { await killProcessTree(stalePid); await waitForProcessExit(stalePid, 3000); }
+  let reusablePid = stalePid && await isSignalProcess(stalePid) ? stalePid : 0;
+  if (!reusablePid) reusablePid = await findSignalPidByProfile(dir);
   try { prepareSignalProfile(dir); } catch (error) { return { ok: false, tabId, error: `无法创建 Signal 账号目录：${error.message}` }; }
-  const instance = { tabId, dir, executable, bounds, visible, state: 'starting', pid: 0, hwnd: '', startedAt: Date.now(), closing: false, searchTimer: null, searching: false };
+  const instance = { tabId, dir, executable, bounds, visible, state: 'starting', pid: reusablePid || 0, hwnd: '', startedAt: Date.now(), closing: false, searchTimer: null, searching: false };
   signalInstances.set(tabId, instance);
+  if (reusablePid) {
+    writeSignalPid(tabId, reusablePid);
+    sendNativeState(tabId, 'starting', { pid: reusablePid, message: '正在接管已运行的 Signal 窗口…' });
+    startSignalWindowSearch(instance);
+    return { ok: true, tabId, state: 'starting', pid: reusablePid, reused: true, executable };
+  }
   const spawned = await new Promise((resolve) => {
     let child;
     try { child = spawn(executable, [`--user-data-dir=${dir}`], { detached: true, stdio: 'ignore', windowsHide: false, cwd: path.dirname(executable) }); }

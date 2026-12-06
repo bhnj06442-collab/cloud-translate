@@ -61,7 +61,9 @@ function embeddedTranslationSettings(tab) { return effectiveTranslation(tab); }
 function chatTranslationConfig(tab) {
   const c = effectiveTranslation(tab);
   return {
-    enabled: !tab.native,
+    // Signal 使用原生窗口，但翻译设置仍与 WhatsApp / Telegram 共用同一套配置模型。
+    // 原生窗口不走 WebView 注入，具体读写由主进程 UIA 桥接承载。
+    enabled: true,
     appId: tab.appId || (/whatsapp/i.test(tab.url) ? 'whatsapp' : 'telegram'),
     tabId: tab.id, tabLabel: tab.customName || tab.name, appName: tab.name,
     send: { enterTranslate: c.enterTranslate, confirm: c.confirm, blockChinese: c.blockChinese, noPunctuation: c.noPunctuation, stripPeriod: c.stripPeriod, target: c.sendTarget, boxStyle: c.boxStyle },

@@ -15,6 +15,7 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { v: 2, separate: false, enterTranslate: true, confirm: true, blockChinese: true, noPunctuation: false, stripPeriod: false, sendTarget: 'en-US', boxStyle: 'compact-back', autoTranslate: true, history: true, ownMessage: true, receiveSource: 'auto', readTarget: 'zh-CN', showActions: true, divider: true, fontFamily: '', fontSize: 15, color: '', bold: false, italic: false };
 
 const RELEASE_NOTES = {
+  '1.0.62': { summary: '修复 Signal 重启后停在占位页的问题，并统一 Signal 与其他应用的翻译设置。', items: ['更新或异常退出后优先接管仍在运行的同一 Signal 账号进程，窗口句柄失效时自动重新查找并挂回当前标签。', 'Signal 进程退出或挂载失败时自动后台重启，继续使用原账号目录和登录状态，不要求重复扫码。', '移除独立的“Signal翻译助手”入口，Signal 直接使用与 WhatsApp、Telegram 相同的翻译设置、语言、字体、字号、颜色、标点规则和翻译通道。'] },
   '1.0.61': { summary: '应用中心标签持久化升级：重启或更新后自动恢复已打开应用并继续后台运行。', items: ['保存并恢复最近活动的 WhatsApp、Signal、Telegram 标签，标签排序、重命名、翻译设置和多开实例继续保留。', '登录状态确认后自动创建所有已保存的独立 WebView 分区和 Signal 原生账号宿主，无需再次点击应用中心的“打开”。', '非活动应用仍在后台持续运行并接收消息；只有点击应用标签上的 X，才会永久删除该标签及其对应会话数据。'] },
   '1.0.60': { summary: '将完整 Defender 防护启用流程整合到安全中心，无需单独运行 PowerShell。', items: ['安全中心按钮现在会恢复 WinDefend 和 WdNisSvc 服务，并启用核心防护、云端保护、PUA 防护、网络保护和三类 Windows 防火墙。', '各防护步骤分别返回结果，某一项被系统策略或第三方安全软件拦截时会明确显示，不掩盖其他步骤结果。', '不修改 Defender 排除项、不绕过组策略或 Tamper Protection；受控文件夹访问仍需用户单独选择。'] },
   '1.0.59': { summary: '启用防护前自动尝试恢复 WinDefend 服务，解决服务停止导致的 0x800106ba。', items: ['用户确认启用后，先检查 Microsoft Defender 防病毒服务；服务停止但可恢复时自动启动并等待就绪。', '普通权限启动服务失败时仅进行一次受控 UAC，管理员权限下重新执行完整恢复流程。', '如果服务被组策略或第三方安全软件接管，不强行绕过策略，并显示明确原因。'] },
@@ -802,6 +803,7 @@ const embeddedTabs = new Map();
 const embeddedViews = new Map();
 let activeEmbeddedTab = null;
 const reconnectTimers = new Map();
+const signalRestartTimers = new Map();
 const reconnectAttempts = new Map();
 const whatsappRecoveryTimers = new Map();
 const whatsappQrPollTimers = new Map();
@@ -1157,6 +1159,7 @@ function renderNativeHostStatus(tab) {
 }
 function applyNativeState(tab, state, message = '') {
   if (!tab) return;
+  if (state === 'starting' || state === 'embedded') { clearTimeout(signalRestartTimers.get(tab.id)); signalRestartTimers.delete(tab.id); }
   tab.nativeState = state;
   tab.nativeMessage = message || '';
   tab.networkState = state === 'embedded' ? 'online' : ['exited'].includes(state) ? 'offline' : ['error', 'not-installed', 'unsupported'].includes(state) ? 'error' : 'connecting';
@@ -1164,6 +1167,14 @@ function applyNativeState(tab, state, message = '') {
   renderEmbeddedTabs();
   if (tab.id === activeEmbeddedTab) updateEmbeddedNetworkBanner();
   scheduleNativeSync();
+  if (['exited', 'error'].includes(state) && !isAuthLocked() && embeddedViews.has(tab.id) && !signalRestartTimers.has(tab.id)) {
+    // Signal Desktop 更新、崩溃或窗口句柄失效时自动恢复；账号目录不变，不要求重新扫码。
+    const delay = state === 'exited' ? 1200 : 2500;
+    signalRestartTimers.set(tab.id, setTimeout(() => {
+      signalRestartTimers.delete(tab.id);
+      if (embeddedTabs.has(tab.id) && embeddedViews.has(tab.id) && ['exited', 'error'].includes(tab.nativeState)) startSignalTab(tab);
+    }, delay));
+  }
 }
 async function startSignalTab(tab) {
   const host = embeddedViews.get(tab?.id);
@@ -1350,7 +1361,7 @@ async function closeEmbeddedApp() {
   const partition = view?.getAttribute('partition') || `persist:cloudtranslate-tab-${closingId}`;
   if (view) { if (closingTab.native) view._nativeResizeObserver?.disconnect?.(); view.stop?.(); view.remove(); embeddedViews.delete(closingId); }
   if (closingTab.native) { closingTab.nativeState = 'closing'; nativeLastBounds.delete(closingId); await Promise.resolve(api.closeSignalAccount?.({ tabId: closingId, purge: true })).catch(() => null); }
-  clearReconnect(closingId); clearWhatsAppRecovery(closingId); embeddedTabs.delete(closingId);
+  clearReconnect(closingId); clearWhatsAppRecovery(closingId); clearTimeout(signalRestartTimers.get(closingId)); signalRestartTimers.delete(closingId); embeddedTabs.delete(closingId);
   if (!closingTab.native && api.clearWebViewData) await api.clearWebViewData(partition).catch(() => {});
   const remaining = sortedEmbeddedTabs(); remaining.forEach((tab, index) => { tab.order = index; }); saveEmbeddedMeta();
   const next = remaining[Math.min(Math.max(closingIndex, 0), remaining.length - 1)];
