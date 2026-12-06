@@ -1,3 +1,9 @@
+# 云端翻译 v1.0.60
+## Defender 完整防护流程整合到应用内
+不再需要用户单独运行 PowerShell 脚本。安全中心的“启用未启用的防护”现在直接执行完整的受控流程：恢复 WinDefend 和 WdNisSvc 服务，启用实时防护、行为监控、IOAV、脚本扫描、云端保护和 PUA 防护，启用 Microsoft Defender 网络保护，并开启 Domain、Private、Public 三类 Windows 防火墙。
+
+所有步骤都会分别记录结果；某一项被系统策略或第三方安全软件拦截时，不会掩盖其他步骤的结果，也不会绕过组策略、Tamper Protection 或修改 Defender 排除项。受控文件夹访问仍不默认强制开启，避免误拦截正常应用。
+
 # 云端翻译 v1.0.59
 ## Defender 服务恢复优化
 针对 Windows Defender 引擎停止导致 `0x800106ba` 的场景，启用防护流程现在会先检查 `WinDefend` 服务；如果服务存在但未运行，会在用户明确确认后尝试启动服务并等待其进入 Running 状态，再设置实时防护、行为监控、访问防护和脚本扫描。

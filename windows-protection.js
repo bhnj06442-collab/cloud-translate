@@ -68,13 +68,15 @@ const REMEDIATE_SCRIPT = `${UTF8_PREFIX}; ` + [
 // 只恢复 Microsoft Defender 自身的保护开关，不修改排除项、策略或任意文件。
 // 父进程会在普通权限失败时通过受控 UAC 流程再次执行。
 const ENABLE_SCRIPT = `${UTF8_PREFIX}; ` + [
+  '$errors = @(); $steps = @()',
   // 0x800106ba 常见于 WinDefend 服务已停止；用户已明确确认启用后，先尝试恢复服务。
-  // 如果服务被组策略或第三方安全软件锁定，Start-Service 会失败并返回明确错误，不强行绕过策略。
-  '$svc = Get-Service -Name WinDefend -ErrorAction SilentlyContinue',
-  'if (-not $svc) { throw \'Microsoft Defender 防病毒服务 WinDefend 不存在，可能已被系统组件或安全策略移除。\' }',
-  'if ($svc.Status -ne \'Running\') { Start-Service -Name WinDefend -ErrorAction Stop; $svc.WaitForStatus(\'Running\', \'00:00:10\') }',
-  'Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false -DisableScriptScanning $false',
-  '[pscustomobject]@{ accepted = $true; action = \'Enable-MpProtection\'; completedAt = (Get-Date).ToUniversalTime().ToString(\'o\') } | ConvertTo-Json -Depth 4 -Compress'
+  // 如果服务被组策略或第三方安全软件锁定，记录失败并继续读取其他可执行步骤。
+  'try { $svc = Get-Service -Name WinDefend -ErrorAction Stop; if ($svc.Status -ne \'Running\') { Start-Service -Name WinDefend -ErrorAction Stop; $svc.WaitForStatus(\'Running\', \'00:00:15\') }; $steps += \'WinDefend\' } catch { $errors += (\'WinDefend：\' + [string]$_.Exception.Message) }',
+  'try { $svc = Get-Service -Name WdNisSvc -ErrorAction Stop; if ($svc.Status -ne \'Running\') { Start-Service -Name WdNisSvc -ErrorAction Stop; $svc.WaitForStatus(\'Running\', \'00:00:15\') }; $steps += \'WdNisSvc\' } catch { $errors += (\'WdNisSvc：\' + [string]$_.Exception.Message) }',
+  'try { Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false -DisableScriptScanning $false -DisableArchiveScanning $false -DisableIntrusionPreventionSystem $false -DisableBlockAtFirstSeen $false -DisableEmailScanning $false -DisableRemovableDriveScanning $false -DisableScanningMappedNetworkDrivesForFullScan $false -DisableScanningNetworkFiles $false -PUAProtection Enabled -MAPSReporting Advanced -SubmitSamplesConsent SendSafeSamples -ErrorAction Stop; $steps += \'DefenderPreferences\' } catch { $errors += (\'DefenderPreferences：\' + [string]$_.Exception.Message) }',
+  'try { Set-MpPreference -EnableNetworkProtection Enabled -ErrorAction Stop; $steps += \'NetworkProtection\' } catch { $errors += (\'NetworkProtection：\' + [string]$_.Exception.Message) }',
+  'try { Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True -ErrorAction Stop; $steps += \'Firewall\' } catch { $errors += (\'Firewall：\' + [string]$_.Exception.Message) }',
+  '[pscustomobject]@{ accepted = ($errors.Count -eq 0); action = \'Enable-MpProtection\'; steps = $steps; errors = $errors; errorCode = if ($errors.Count) { \'ENABLE_PARTIAL\' } else { $null }; error = if ($errors.Count) { $errors -join \' | \' } else { $null }; completedAt = (Get-Date).ToUniversalTime().ToString(\'o\') } | ConvertTo-Json -Depth 6 -Compress'
 ].join('; ');
 
 const SCRIPTS = Object.freeze({
@@ -625,8 +627,12 @@ class WindowsProtection {
       return { ok: false, supported: true, action: 'enableProtection', errorCode: 'CONFIRMATION_REQUIRED', requiresUserConfirmation: true, error: '必须由用户明确确认后才能请求管理员权限启用 Defender 防护。' };
     }
     const result = await this._runCommand('enableProtection', 'enableProtection', { timeoutMs: this.remediateTimeoutMs, elevated: options.elevated === true });
+    if (result.ok && result.accepted === false) {
+      const unavailable = defenderFailure(result.error);
+      return { ...result, ok: false, action: 'enableProtection', errorCode: unavailable?.errorCode || result.errorCode || 'ENABLE_PARTIAL', error: unavailable?.message || result.error || '部分 Defender 防护步骤未能启用。', requiresElevation: false, elevationRequired: false };
+    }
     return result.ok
-      ? { ...result, action: 'enableProtection', enabled: true, message: '已请求 Microsoft Defender 启用实时防护、行为监控、访问防护和脚本扫描。请刷新真实状态确认。' }
+      ? { ...result, action: 'enableProtection', enabled: true, message: '已请求启用 Defender 核心防护、云端与 PUA 防护、网络保护和 Windows 防火墙。请刷新真实状态确认。' }
       : { ...result, action: 'enableProtection' };
   }
 
