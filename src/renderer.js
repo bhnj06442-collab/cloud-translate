@@ -15,6 +15,7 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { v: 2, separate: false, enterTranslate: true, confirm: true, blockChinese: true, noPunctuation: false, stripPeriod: false, sendTarget: 'en-US', boxStyle: 'compact-back', autoTranslate: true, history: true, ownMessage: true, receiveSource: 'auto', readTarget: 'zh-CN', showActions: true, divider: true, fontFamily: '', fontSize: 15, color: '', bold: false, italic: false };
 
 const RELEASE_NOTES = {
+  '1.0.68': { summary: 'Signal 改为页面脚本注入，翻译体验与 WhatsApp / Telegram 完全一致。', items: ['注入 Signal 聊天页面：收到的新消息自动在原文下方显示译文，实线分隔，字体样式跟随统一翻译设置。', 'Signal 输入框按回车先翻译并填回译文，输入框上方显示回翻确认条，再按回车才真正发送，Esc 恢复原文。', '标签顶部“翻译输入框”和 Ctrl+Alt+T 同样直接注入，不再弹出独立确认窗口。', '关闭或更新翻译器时 Signal 继续在后台运行，下次启动直接挂回同一账号窗口，不需要重新扫码。', '新增 Signal 运行看护：窗口丢失、嵌入失败或进程退出会自动重新查找、重新嵌入或后台重启。', '未就绪时不再长时间停在“Signal 已嵌入”占位页，改为显示恢复进度。', '取消、翻译失败、填回失败或未确认发出都不扣字符，只有确认发出后才结算。'] },
   '1.0.67': { summary: 'Signal 统一翻译、Signal 刷新修复、消息大图标操作条、应用中心放大、GIF 关键帧识别。', items: ['Signal 不再有任何专属翻译面板，改用统一翻译设置；按 Ctrl+Alt+T 或标签顶部“翻译输入框”读取输入框并翻译。', 'Signal 翻译结果在置顶确认条中显示原文、译文和回翻校对，确认发送后才结算字符，取消或发送失败不扣字符。', '修复 Signal 刷新按钮点击无反应：现在会重新嵌入窗口，进程丢失时自动重启并挂回当前标签。', '所有网页应用聊天消息下方新增“刷新 / AI 回复 / 复制”大图标操作条，AI 回复只填入输入框不自动发送。', '应用中心卡片图标与文字整体放大，后续新增应用自动沿用同一套样式。', '发送 GIF 图时自动抽取最多 4 个关键帧做视觉文字识别并翻译；无文字时不产生译文也不扣字符。'] },
   '1.0.66': { summary: '优化应用内更新下载速度和进度处理。', items: ['下载使用更大的网络和磁盘缓冲区，减少大安装包的小块写入开销。', '启用 HTTPS 连接复用，并将进度 IPC 节流到约每 200 毫秒一次，避免渲染进程拖慢下载。', '保留断流超时、自动重试和 SHA-256 完整性校验。'] },
   '1.0.65': { summary: '应用中心所有 HTTPS 网页应用统一接入翻译。', items: ['WhatsApp、Telegram 继续使用专用适配器，后续新增 HTTPS 网页应用自动获得统一翻译设置。', '新增通用网页聊天适配器，支持常见消息识别、接收翻译、发送翻译、回翻校对和字符额度结算。', '网页应用继续运行在隔离沙箱 WebView 中；Signal 保持官方原生窗口和 UI Automation 翻译桥接。'] },
@@ -1145,6 +1146,16 @@ function renderNativeHostStatus(tab) {
   const host = embeddedViews.get(tab?.id);
   if (!tab?.native || !host) return;
   const state = tab.nativeState || 'starting';
+  host.dataset.nativeState = state;
+  host.dataset.nativeReady = String(state === 'embedded');
+  if (state === 'embedded') {
+    // 原生 Signal 窗口已经覆盖在标签区域上。清空占位页，避免原生窗口重建的瞬间
+    // 露出整页“Signal 已嵌入”大字，让用户误以为登录状态丢了。
+    host.innerHTML = '';
+    host.style.background = 'transparent';
+    return;
+  }
+  host.style.background = '';
   const label = escapeText(tab.customName || tab.name);
   const copy = {
     idle: ['正在准备 Signal', `正在为“${label}”准备独立的 Signal 账号空间…`],
@@ -1462,6 +1473,8 @@ function bindAppCenter() {
     const result = await Promise.resolve(api.translateSignalComposer?.({ tabId: tab.id })).catch((error) => ({ ok: false, error: error?.message }));
     if (button) button.disabled = false;
     if (!result?.ok) toast(result?.error || 'Signal 翻译失败', 'warn');
+    else if (result.mode === 'inline') toast('译文已填入 Signal 输入框，回车再次确认发送', 'success');
+    else toast('翻译已完成，请在确认条中确认发送', 'success');
   });
   $('#embeddedTranslateToggle').addEventListener('click', () => {
     const panel = $('#embeddedAppPanel');

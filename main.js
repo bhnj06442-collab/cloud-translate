@@ -703,6 +703,7 @@ app.whenReady().then(() => {
   createWindow();
   startSecurityMonitor();
   startDefenderMonitor();
+  startSignalWatchdog();
   // Signal 是原生窗口，无法注入脚本；用系统级快捷键把输入框送入统一翻译确认条。
   try {
     globalShortcut.register(SIGNAL_TRANSLATE_ACCELERATOR, () => {
@@ -1065,6 +1066,14 @@ function sanitizeNativeTabId(value) {
 function signalAccountsRoot() { return path.join(app.getPath('userData'), SIGNAL_ACCOUNTS_DIR); }
 function signalAccountDir(tabId) { return path.join(signalAccountsRoot(), tabId); }
 function signalPidFile(tabId) { return path.join(signalAccountsRoot(), `${tabId}.pid`); }
+// 页面注入依赖固定的调试端口：标签复用时沿用上次的端口，避免每次启动都重启 Signal。
+function signalPortFile(tabId) { return path.join(signalAccountsRoot(), `${tabId}.port`); }
+function readSignalDebugPort(tabId) {
+  try { const value = Number(fs.readFileSync(signalPortFile(tabId), 'utf8').trim()); return Number.isInteger(value) && value > 1024 ? value : 0; } catch { return 0; }
+}
+function writeSignalDebugPort(tabId, port) {
+  try { fs.mkdirSync(signalAccountsRoot(), { recursive: true }); fs.writeFileSync(signalPortFile(tabId), String(port)); } catch { /* 端口文件仅用于复用 */ }
+}
 function normalizeNativeBounds(bounds = {}) {
   const clamp = (value, min, max) => Math.max(min, Math.min(max, Math.round(Number(value) || 0)));
   return { x: clamp(bounds.x, 0, 32000), y: clamp(bounds.y, 0, 32000), width: clamp(bounds.width, 1, 32000), height: clamp(bounds.height, 1, 32000) };
@@ -1248,8 +1257,11 @@ async function embedSignalWindow(instance) {
   if (result.ok) {
     instance.state = 'embedded';
     instance.embeddedAt = Date.now();
+    instance.stuckSince = 0;
+    instance.recoverAttempts = 0;
     sendNativeState(instance.tabId, 'embedded', { pid: instance.pid });
     startNativeEnsureLoop();
+    scheduleSignalCdpAttach(instance, 1200, 0);
   } else {
     instance.state = 'error';
     sendNativeState(instance.tabId, 'error', { message: `Signal 窗口挂载失败（${result.raw || '未知错误'}）` });
@@ -1281,6 +1293,53 @@ function startSignalWindowSearch(instance) {
       }
     } finally { instance.searching = false; }
   }, 250);
+}
+
+/* Signal 运行看护：窗口丢失、嵌入失败或进程异常退出时自动恢复，
+ * 让已登录的账号一直保持在后台运行，不依赖用户手动点“重新启动 Signal”。 */
+const SIGNAL_WATCHDOG_INTERVAL_MS = 4000;
+let signalWatchdogTimer = null;
+
+function startSignalWatchdog() {
+  if (signalWatchdogTimer) return;
+  signalWatchdogTimer = setInterval(() => { signalWatchdogTick().catch(() => null); }, SIGNAL_WATCHDOG_INTERVAL_MS);
+  signalWatchdogTimer.unref?.();
+}
+
+async function signalWatchdogTick() {
+  for (const instance of Array.from(signalInstances.values())) {
+    if (instance.closing || instance.watchdogBusy) continue;
+    if (instance.state === 'embedded') { instance.stuckSince = 0; instance.recoverAttempts = 0; continue; }
+    if (instance.state === 'not-installed' || instance.state === 'unsupported') continue;
+    const now = Date.now();
+    if (!instance.stuckSince) instance.stuckSince = now;
+    if (now - instance.stuckSince < 12000) continue;
+    if ((instance.recoverAttempts || 0) >= 10) { instance.stuckSince = now; instance.recoverAttempts = 0; continue; }
+    instance.watchdogBusy = true;
+    try {
+      instance.recoverAttempts = (instance.recoverAttempts || 0) + 1;
+      const alive = instance.pid ? await isSignalProcess(instance.pid) : false;
+      if (alive && instance.recoverAttempts <= 2) {
+        sendNativeState(instance.tabId, 'starting', { pid: instance.pid, message: '正在重新接管 Signal 窗口…' });
+        startSignalWindowSearch(instance);
+      } else {
+        if (alive) { await killProcessTree(instance.pid); await new Promise((resolve) => setTimeout(resolve, 1500)); }
+        if (instance.closing) return;
+        if (!instance.executable) { instance.executable = await findSignalExecutable(); }
+        if (!instance.executable) continue;
+        const spawned = await spawnSignalProcess(instance);
+        if (spawned.ok) {
+          instance.pid = spawned.pid;
+          instance.hwnd = '';
+          writeSignalPid(instance.tabId, spawned.pid);
+          sendNativeState(instance.tabId, 'starting', { pid: spawned.pid, message: alive ? 'Signal 窗口未就绪，正在重新启动…' : 'Signal 已退出，正在后台重新启动…' });
+          startSignalWindowSearch(instance);
+        }
+      }
+      instance.stuckSince = Date.now();
+    } catch { /* 下一轮继续尝试 */ }
+    finally { instance.watchdogBusy = false; }
+  }
 }
 
 function handleSignalWindowGone(instance) {
@@ -1315,6 +1374,41 @@ async function onSignalProcessExit(instance, pid, code) {
   sendNativeState(instance.tabId, 'exited', { code, message: 'Signal Desktop 已退出' });
 }
 
+function spawnSignalProcess(instance) {
+  const args = [`--user-data-dir=${instance.dir}`];
+  // 调试端口只监听 127.0.0.1，且主进程的 CDP 客户端不发送 Origin 头，因此不需要放开任意来源。
+  if (instance.debugPort) args.push(`--remote-debugging-port=${instance.debugPort}`);
+  return new Promise((resolve) => {
+    let child;
+    try { child = spawn(instance.executable, args, { detached: true, stdio: 'ignore', windowsHide: false, cwd: path.dirname(instance.executable) }); }
+    catch (error) { resolve({ ok: false, error: error.message }); return; }
+    child.once('error', (error) => resolve({ ok: false, error: error.message }));
+    child.once('spawn', () => {
+      const pid = child.pid;
+      child.once('exit', (code) => { onSignalProcessExit(instance, pid, code); });
+      child.unref();
+      resolve({ ok: true, pid });
+    });
+  });
+}
+
+async function restartSignalForInjection(instance) {
+  if (!instance || instance.closing || instance.injectionRestarted) return;
+  instance.injectionRestarted = true;
+  try { await killProcessTree(instance.pid); } catch { /* 进程可能已退出 */ }
+  await new Promise((resolve) => setTimeout(resolve, 1800));
+  if (instance.closing) return;
+  instance.reused = false;
+  instance.debugPort = instance.debugPort || signalDebugPortFor(instance.tabId);
+  const spawned = await spawnSignalProcess(instance);
+  if (!spawned.ok) return;
+  instance.pid = spawned.pid;
+  instance.hwnd = '';
+  writeSignalPid(instance.tabId, spawned.pid);
+  sendNativeState(instance.tabId, 'starting', { pid: spawned.pid, message: '正在重启 Signal 以启用内置翻译…' });
+  startSignalWindowSearch(instance);
+}
+
 async function openSignalInstance(tabId, bounds, visible) {
   const existing = signalInstances.get(tabId);
   if (existing && !existing.closing) {
@@ -1334,7 +1428,9 @@ async function openSignalInstance(tabId, bounds, visible) {
   let reusablePid = stalePid && await isSignalProcess(stalePid) ? stalePid : 0;
   if (!reusablePid) reusablePid = await findSignalPidByProfile(dir);
   try { prepareSignalProfile(dir); } catch (error) { return { ok: false, tabId, error: `无法创建 Signal 账号目录：${error.message}` }; }
-  const instance = { tabId, dir, executable, bounds, visible, state: 'starting', pid: reusablePid || 0, hwnd: '', startedAt: Date.now(), closing: false, searchTimer: null, searching: false };
+  const debugPort = readSignalDebugPort(tabId) || signalDebugPortFor(tabId);
+  const instance = { tabId, dir, executable, bounds, visible, state: 'starting', pid: reusablePid || 0, hwnd: '', startedAt: Date.now(), closing: false, searchTimer: null, searching: false, reused: Boolean(reusablePid), debugPort, injectionRestarted: false };
+  writeSignalDebugPort(tabId, debugPort);
   signalInstances.set(tabId, instance);
   if (reusablePid) {
     writeSignalPid(tabId, reusablePid);
@@ -1342,18 +1438,7 @@ async function openSignalInstance(tabId, bounds, visible) {
     startSignalWindowSearch(instance);
     return { ok: true, tabId, state: 'starting', pid: reusablePid, reused: true, executable };
   }
-  const spawned = await new Promise((resolve) => {
-    let child;
-    try { child = spawn(executable, [`--user-data-dir=${dir}`], { detached: true, stdio: 'ignore', windowsHide: false, cwd: path.dirname(executable) }); }
-    catch (error) { resolve({ ok: false, error: error.message }); return; }
-    child.once('error', (error) => resolve({ ok: false, error: error.message }));
-    child.once('spawn', () => {
-      const pid = child.pid;
-      child.once('exit', (code) => { onSignalProcessExit(instance, pid, code); });
-      child.unref();
-      resolve({ ok: true, pid });
-    });
-  });
+  const spawned = await spawnSignalProcess(instance);
   if (!spawned.ok) { signalInstances.delete(tabId); return { ok: false, tabId, error: `Signal Desktop 启动失败：${spawned.error}` }; }
   instance.pid = spawned.pid;
   writeSignalPid(tabId, spawned.pid);
@@ -1362,7 +1447,7 @@ async function openSignalInstance(tabId, bounds, visible) {
   return { ok: true, tabId, state: 'starting', pid: spawned.pid, executable };
 }
 
-async function closeSignalInstance(tabId, { purge = false, graceful = 4000 } = {}) {
+async function closeSignalInstance(tabId, { purge = false, graceful = 4000, keepAlive = false } = {}) {
   const instance = signalInstances.get(tabId);
   stopSignalBridge(tabId);
   let pid = instance?.pid || readSignalPid(tabId);
@@ -1370,9 +1455,21 @@ async function closeSignalInstance(tabId, { purge = false, graceful = 4000 } = {
     instance.closing = true;
     clearInterval(instance.searchTimer);
     if (instance.hwnd) {
-      await nativeHostCommand(`show ${instance.hwnd} 0`, 2000);
-      await nativeHostCommand(`close ${instance.hwnd}`, 2000);
+      if (keepAlive) {
+        // 退出翻译器只把 Signal 窗口从主窗口脱离并隐藏，进程继续在后台运行；
+        // 下次启动直接挂回同一个窗口，避免重新启动造成的“已嵌入”占位页。
+        await nativeHostCommand(`release ${instance.hwnd}`, 2500);
+        await nativeHostCommand(`show ${instance.hwnd} 0`, 2000);
+      } else {
+        await nativeHostCommand(`show ${instance.hwnd} 0`, 2000);
+        await nativeHostCommand(`close ${instance.hwnd}`, 2000);
+      }
     }
+  }
+  if (keepAlive) {
+    signalInstances.delete(tabId);
+    if (pid) writeSignalPid(tabId, pid);
+    return { ok: true, tabId, keptAlive: true };
   }
   if (pid && !(await isSignalProcess(pid))) pid = 0;
   if (pid && !(await waitForProcessExit(pid, instance?.hwnd ? graceful : 200))) {
@@ -1395,7 +1492,7 @@ function hasLiveSignalInstances() { return Array.from(signalInstances.values()).
 function nativeShutdownPending() { return !nativeShutdownDone && (Boolean(nativeShutdownPromise) || hasLiveSignalInstances()); }
 function shutdownNativeInstances() {
   if (nativeShutdownPromise) return nativeShutdownPromise;
-  nativeShutdownPromise = Promise.all(Array.from(signalInstances.keys()).map((tabId) => closeSignalInstance(tabId, { purge: false, graceful: 4500 }).catch(() => null)))
+  nativeShutdownPromise = Promise.all(Array.from(signalInstances.keys()).map((tabId) => closeSignalInstance(tabId, { purge: false, graceful: 4500, keepAlive: true }).catch(() => null)))
     .then(() => { clearInterval(nativeEnsureTimer); nativeEnsureTimer = null; if (nativeHost && !nativeHost.dead) { try { nativeHost.child.stdin.write('9999999 quit\n'); } catch { /* ignore */ } } });
   return nativeShutdownPromise;
 }
@@ -1445,6 +1542,7 @@ ipcMain.handle('native:signal-reload', async (_event, payload = {}) => {
       }
       instance.state = 'embedded';
       sendNativeState(tabId, 'embedded', { pid: instance.pid, message: 'Signal 窗口已重新对齐' });
+      scheduleSignalCdpAttach(instance, 600, 0);
       return { ok: true, tabId, state: 'embedded', pid: instance.pid, reloaded: Boolean(ensured.ok) };
     }
     await closeSignalInstance(tabId, { purge: false, graceful: 1500 }).catch(() => null);
@@ -1472,6 +1570,7 @@ const signalSendDrafts = new Map();
 function encodeBridgeText(text) { return Buffer.from(String(text || ''), 'utf8').toString('base64'); }
 function decodeBridgeText(value) { try { return Buffer.from(String(value || ''), 'base64').toString('utf8'); } catch { return ''; } }
 function stopSignalBridge(tabId) {
+  teardownSignalCdp(tabId).catch(() => null);
   const bridge = signalBridges.get(tabId);
   signalBridges.delete(tabId);
   signalSendDrafts.delete(tabId);
@@ -1692,6 +1791,16 @@ async function translateSignalComposer(tabId = signalActiveTabId()) {
   if (!target) return { ok: false, error: '没有已嵌入的 Signal 窗口' };
   const instance = signalInstances.get(target);
   if (!instance || instance.state !== 'embedded') return { ok: false, error: 'Signal 窗口尚未嵌入当前标签' };
+  // 优先走页面注入：与 WhatsApp / Telegram 一致，译文直接填进输入框并在页面内显示确认条。
+  if (!signalCdpSessions.get(target)?.session) await attachSignalCdp(instance).catch(() => null);
+  const injected = signalCdpSessions.get(target);
+  if (injected?.session) {
+    const text = await injected.session.evaluate('window.__ctSignal ? window.__ctSignal.readComposer() : ""').catch(() => '');
+    if (!String(text || '').trim()) return { ok: false, error: 'Signal 输入框为空，请先输入要翻译的内容' };
+    const composed = await composeSignalDraft(target, text);
+    if (composed.ok) return { ok: true, mode: 'inline', payload: { source: text, translated: composed.translated, back: composed.back, status: '回车再次确认发送' } };
+    return { ok: false, error: composed.error || 'Signal 翻译失败' };
+  }
   const read = await callSignalBridge(target, 'readCurrentComposer');
   if (!read?.ok) return { ok: false, error: read?.error || '无法读取 Signal 输入框，请先让 Signal 窗口获得焦点' };
   const text = decodeBridgeText(read.textBase64).trim();
@@ -1743,6 +1852,7 @@ ipcMain.handle('signal:set-config', (event, payload = {}) => {
   const tabId = sanitizeNativeTabId(payload.tabId);
   if (!tabId) return { ok: false };
   signalTabConfigs.set(tabId, payload.config && typeof payload.config === 'object' ? payload.config : {});
+  pushSignalPageConfig(tabId).catch(() => null);
   return { ok: true };
 });
 ipcMain.handle('signal:translate-composer', (event, payload = {}) => {
@@ -1760,6 +1870,223 @@ ipcMain.handle('signal-confirm:action', async (_event, payload = {}) => {
   if (signalConfirmWin && !signalConfirmWin.isDestroyed()) signalConfirmWin.hide();
   return { ok: true, payload: { source: '', translated: '', back: '', status: '已取消' } };
 });
+
+/* ---------------------------- Signal 页面注入（与 WhatsApp / Telegram 完全一致） ----------------------------
+ * 官方 Signal Desktop 是 Electron 应用：用 --remote-debugging-port 启动后，主进程可以通过
+ * Chrome DevTools Protocol 直接在这个页面上执行脚本，效果等同 WebView 注入：
+ * 读输入框、写译文、拦回车二次确认、在消息下方插译文、样式跟随统一翻译设置。
+ */
+const signalCdp = require('./signal-cdp');
+const SIGNAL_PAGE_SCRIPT = path.join(__dirname, 'src', 'signal-page.js');
+const SIGNAL_DEBUG_PORT_BASE = 9411;
+const signalCdpSessions = new Map();
+const signalCdpDrafts = new Map();
+const signalCdpTimers = new Map();
+let signalPageSourceCache = '';
+
+function signalPageSource() {
+  if (!signalPageSourceCache) signalPageSourceCache = fs.readFileSync(SIGNAL_PAGE_SCRIPT, 'utf8');
+  return signalPageSourceCache;
+}
+
+function signalDebugPortFor(tabId) {
+  const used = new Set();
+  for (const item of signalInstances.values()) if (item.debugPort) used.add(item.debugPort);
+  let seed = 0;
+  for (const ch of String(tabId)) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
+  let port = SIGNAL_DEBUG_PORT_BASE + (seed % 380);
+  for (let i = 0; i < 400 && used.has(port); i += 1) port = SIGNAL_DEBUG_PORT_BASE + ((port - SIGNAL_DEBUG_PORT_BASE + 1) % 380);
+  return port;
+}
+
+function normalizeComposerText(value) {
+  return String(value || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function signalPageConfig(tabId) {
+  const config = signalTabConfigs.get(tabId) || {};
+  const display = config.display || {};
+  return {
+    autoTranslate: config.receive?.autoTranslate !== false,
+    ownMessage: config.receive?.ownMessage !== false,
+    divider: display.divider !== false,
+    fontFamily: display.fontFamily || '',
+    fontSize: Number(display.fontSize) || 15,
+    color: display.color || '#7cc7ff',
+    bold: Boolean(display.bold),
+    confirm: config.send?.confirm !== false
+  };
+}
+
+async function pushSignalPageConfig(tabId) {
+  const entry = signalCdpSessions.get(tabId);
+  if (!entry?.session) return false;
+  try {
+    await entry.session.evaluate(`window.__ctSignal && window.__ctSignal.applyConfig(${JSON.stringify(signalPageConfig(tabId))})`, { timeoutMs: 6000 });
+    return true;
+  } catch { return false; }
+}
+
+async function fillSignalComposer(session, text) {
+  await session.evaluate('window.__ctSignal && window.__ctSignal.selectAllComposer()').catch(() => null);
+  await session.insertText(text).catch(() => null);
+  let current = await session.evaluate('window.__ctSignal ? window.__ctSignal.readComposer() : ""').catch(() => '');
+  if (normalizeComposerText(current) === normalizeComposerText(text)) return true;
+  // 兜底：页面内直接 execCommand 插入，兼容被重新渲染过的编辑框。
+  await session.evaluate(`(function(){try{var c=document.querySelector('[contenteditable="true"]');if(!c)return false;c.focus();document.execCommand('selectAll');return document.execCommand('insertText',false,${JSON.stringify(text)});}catch(e){return false;}})()`).catch(() => null);
+  current = await session.evaluate('window.__ctSignal ? window.__ctSignal.readComposer() : ""').catch(() => '');
+  return normalizeComposerText(current) === normalizeComposerText(text);
+}
+
+async function cancelSignalDraftTokens(tabId) {
+  const draft = signalCdpDrafts.get(tabId);
+  if (!draft) return;
+  signalCdpDrafts.delete(tabId);
+  for (const token of draft.tokens || []) await settleCharge(token, 'cancel', `signal-cdp:${tabId}`, draft.draftId).catch(() => null);
+}
+
+async function composeSignalDraft(tabId, text) {
+  const entry = signalCdpSessions.get(tabId);
+  if (!entry?.session) return { ok: false, error: 'Signal 页面注入尚未就绪' };
+  const source = String(text || '').trim();
+  if (!source) return { ok: false, error: 'Signal 输入框为空，请先输入要翻译的内容' };
+  await cancelSignalDraftTokens(tabId);
+  const config = signalTabConfigs.get(tabId) || {};
+  const sendTarget = String(config.send?.target || 'en-US');
+  const readTarget = String(config.receive?.target || 'zh-CN');
+  const draftId = `signal-page-${Date.now().toString(36)}`;
+  const ownerId = `signal-cdp:${tabId}`;
+  const translated = await runChatTranslation({
+    text: source, kind: 'send', source: 'auto', target: sendTarget, draftId, tabLabel: 'Signal', appName: 'Signal',
+    options: { noPunctuation: Boolean(config.send?.noPunctuation), stripPeriod: Boolean(config.send?.stripPeriod) }
+  }, 'send', { ownerId });
+  if (!translated?.ok || !translated.text) return { ok: false, error: translated?.error || '翻译失败，本次不扣字符' };
+  const tokens = translated.chargeToken ? [translated.chargeToken] : [];
+  const back = await runChatTranslation({ text: translated.text, kind: 'send-back', source: sendTarget, target: readTarget, draftId }, 'send-back', { ownerId }).catch(() => null);
+  if (back?.ok && back.chargeToken) tokens.push(back.chargeToken);
+  const filled = await fillSignalComposer(entry.session, translated.text);
+  if (!filled) {
+    for (const token of tokens) await settleCharge(token, 'cancel', ownerId, draftId).catch(() => null);
+    return { ok: false, error: '无法写入 Signal 输入框，本次不扣字符' };
+  }
+  signalCdpDrafts.set(tabId, { original: source, translated: String(translated.text), tokens, draftId, at: Date.now() });
+  await entry.session.evaluate(`window.__ctSignal && window.__ctSignal.applyDraft(${JSON.stringify({ original: source, translated: String(translated.text), back: back?.ok ? String(back.text || '') : '' })})`).catch(() => null);
+  return { ok: true, translated: String(translated.text), back: back?.ok ? String(back.text || '') : '' };
+}
+
+async function commitSignalDraft(tabId, { pressEnter = true } = {}) {
+  const entry = signalCdpSessions.get(tabId);
+  const draft = signalCdpDrafts.get(tabId);
+  if (!entry?.session || !draft) return { ok: false, error: '没有待发送的 Signal 译文' };
+  if (pressEnter) await entry.session.pressEnter().catch(() => null);
+  await new Promise((resolve) => setTimeout(resolve, 950));
+  const current = await entry.session.evaluate('window.__ctSignal ? window.__ctSignal.readComposer() : ""').catch(() => '');
+  if (!normalizeComposerText(current)) {
+    for (const token of draft.tokens || []) await settleCharge(token, 'commit', `signal-cdp:${tabId}`, draft.draftId).catch(() => null);
+    signalCdpDrafts.delete(tabId);
+    await entry.session.evaluate('window.__ctSignal && window.__ctSignal.clearDraft()').catch(() => null);
+    return { ok: true, charged: Boolean(draft.tokens?.length) };
+  }
+  for (const token of draft.tokens || []) await settleCharge(token, 'cancel', `signal-cdp:${tabId}`, draft.draftId).catch(() => null);
+  signalCdpDrafts.delete(tabId);
+  if (pressEnter) {
+    await entry.session.evaluate(`window.__ctSignal && window.__ctSignal.restore(${JSON.stringify(draft.original)})`).catch(() => null);
+    await entry.session.evaluate('window.__ctSignal && window.__ctSignal.clearDraft()').catch(() => null);
+    return { ok: false, error: '未确认消息已发出，已恢复原文，本次不扣字符' };
+  }
+  return { ok: false, error: '消息尚未发出，本次不扣字符' };
+}
+
+async function translateSignalIncoming(tabId, items) {
+  const entry = signalCdpSessions.get(tabId);
+  if (!entry?.session) return;
+  const config = signalTabConfigs.get(tabId) || {};
+  const source = String(config.receive?.source || 'auto');
+  const target = String(config.receive?.target || 'zh-CN');
+  const results = [];
+  for (const item of (Array.isArray(items) ? items : []).slice(0, 8)) {
+    const text = String(item?.text || '').trim();
+    if (!text) continue;
+    const result = await runChatTranslation({ text, kind: 'receive', source, target, tabLabel: 'Signal', appName: 'Signal' }, 'receive', { ownerId: `signal-cdp:${tabId}` }).catch(() => null);
+    if (result?.ok && result.text) results.push({ id: String(item.id || ''), translated: String(result.text) });
+  }
+  if (!results.length) return;
+  await entry.session.evaluate(`window.__ctSignal && window.__ctSignal.applyTranslations(${JSON.stringify(results)})`).catch(() => null);
+}
+
+async function handleSignalBridgeEvent(tabId, raw) {
+  let payload;
+  try { payload = JSON.parse(String(raw || '')); } catch { return; }
+  const type = String(payload?.type || '');
+  if (type === 'messages') { translateSignalIncoming(tabId, payload.items).catch(() => null); return; }
+  if (type === 'compose') { composeSignalDraft(tabId, payload.text).catch(() => null); return; }
+  if (type === 'commit') { commitSignalDraft(tabId, { pressEnter: true }).catch(() => null); return; }
+  if (type === 'commit-click') { commitSignalDraft(tabId, { pressEnter: false }).catch(() => null); return; }
+  if (type === 'cancel') {
+    const draft = signalCdpDrafts.get(tabId);
+    await cancelSignalDraftTokens(tabId);
+    const entry = signalCdpSessions.get(tabId);
+    if (entry?.session && draft) await entry.session.evaluate(`window.__ctSignal && window.__ctSignal.restore(${JSON.stringify(draft.original)})`).catch(() => null);
+    if (entry?.session) await entry.session.evaluate('window.__ctSignal && window.__ctSignal.clearDraft()').catch(() => null);
+  }
+}
+
+async function attachSignalCdp(instance) {
+  const tabId = instance.tabId;
+  if (!instance.debugPort) return null;
+  const existing = signalCdpSessions.get(tabId);
+  if (existing?.session) return existing;
+  if (existing?.attaching) return null;
+  const entry = { tabId, port: instance.debugPort, session: null, attaching: true };
+  signalCdpSessions.set(tabId, entry);
+  try {
+    const { session } = await signalCdp.openChatSession(instance.debugPort, { timeoutMs: 20000 });
+    if (instance.closing || signalInstances.get(tabId) !== instance) { session.close(); signalCdpSessions.delete(tabId); return null; }
+    entry.session = session;
+    entry.attaching = false;
+    session.on('Runtime.bindingCalled', (params) => { if (params?.name === '__ctBridge') handleSignalBridgeEvent(tabId, params.payload).catch(() => null); });
+    session.on('__close', () => {
+      const current = signalCdpSessions.get(tabId);
+      if (current === entry) signalCdpSessions.delete(tabId);
+      if (!instance.closing) scheduleSignalCdpAttach(instance, 2500, 0);
+    });
+    await session.evaluate(signalPageSource(), { timeoutMs: 15000 });
+    await pushSignalPageConfig(tabId);
+    return entry;
+  } catch {
+    entry.attaching = false;
+    if (signalCdpSessions.get(tabId) === entry) signalCdpSessions.delete(tabId);
+    return null;
+  }
+}
+
+function scheduleSignalCdpAttach(instance, delay = 1500, attempt = 0) {
+  const tabId = instance.tabId;
+  if (!instance.debugPort || instance.closing) return;
+  if (signalCdpSessions.get(tabId)?.session) return;
+  clearTimeout(signalCdpTimers.get(tabId));
+  const timer = setTimeout(async () => {
+    signalCdpTimers.delete(tabId);
+    if (instance.closing || signalInstances.get(tabId) !== instance) return;
+    const entry = await attachSignalCdp(instance);
+    if (entry?.session) return;
+    if (attempt < 6) { scheduleSignalCdpAttach(instance, 2500, attempt + 1); return; }
+    // 复用了用户自己启动的 Signal 时没有调试端口，需要重启一次才能注入页面脚本。
+    if (instance.reused && !instance.injectionRestarted) restartSignalForInjection(instance).catch(() => null);
+  }, delay);
+  timer.unref?.();
+  signalCdpTimers.set(tabId, timer);
+}
+
+async function teardownSignalCdp(tabId) {
+  clearTimeout(signalCdpTimers.get(tabId));
+  signalCdpTimers.delete(tabId);
+  const entry = signalCdpSessions.get(tabId);
+  signalCdpSessions.delete(tabId);
+  try { entry?.session?.evaluate('window.__ctSignal && window.__ctSignal.destroy()', { timeoutMs: 2000 }); } catch { /* 页面可能已关闭 */ }
+  try { entry?.session?.close(); } catch { /* ignore */ }
+  await cancelSignalDraftTokens(tabId);
+}
 
 /* ---------------------------- Windows 安全防护（Microsoft Defender） ---------------------------- */
 let windowsProtection = null;

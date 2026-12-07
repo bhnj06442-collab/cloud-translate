@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Signal Mock</title>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #121212; color: #e8e8e8; height: 100vh; display: flex; flex-direction: column; }
+  #list { flex: 1; overflow: auto; padding: 16px; }
+  .module-message__container { margin: 8px 0; display: flex; }
+  .module-message__container--incoming { justify-content: flex-start; }
+  .module-message__container--outgoing { justify-content: flex-end; }
+  .module-message__text { max-width: 70%; padding: 8px 12px; border-radius: 12px; background: #2a2a2a; }
+  .module-message__container--outgoing .module-message__text { background: #2f5d8a; }
+  #composer { margin: 12px; padding: 10px; border-radius: 10px; background: #1e1e1e; min-height: 42px; outline: none; }
+  #composer:focus { box-shadow: 0 0 0 2px #3d82ff; }
+</style>
+</head>
+<body>
+  <div id="list">
+    <div class="module-message__container module-message__container--incoming"><div class="module-message__text" dir="auto">Hello there, how are you?</div></div>
+    <div class="module-message__container module-message__container--outgoing"><div class="module-message__text" dir="auto">I am fine, thanks.</div></div>
+    <div class="module-message__container module-message__container--incoming"><div class="module-message__text" dir="auto">See you tomorrow at nine.</div></div>
+  </div>
+  <div id="composer" contenteditable="true" role="textbox" aria-label="Message"></div>
+<script>
+  const composer = document.getElementById('composer');
+  const list = document.getElementById('list');
+  composer.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.shiftKey) return;
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    const text = composer.innerText.trim();
+    if (!text) return;
+    const row = document.createElement('div');
+    row.className = 'module-message__container module-message__container--outgoing';
+    const body = document.createElement('div');
+    body.className = 'module-message__text';
+    body.setAttribute('dir', 'auto');
+    body.textContent = text;
+    row.appendChild(body);
+    list.appendChild(row);
+    composer.innerText = '';
+    list.scrollTop = list.scrollHeight;
+  });
+</script>
+</body>
+</html>
