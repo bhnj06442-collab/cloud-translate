@@ -1,5 +1,4 @@
 'use strict';
-/* 验证 Signal 页面注入脚本：绑定缺失时不吞回车、输入法不误伤、提示条不挡点击、附件文案框可识别。 */
 
 const { app, BrowserWindow } = require('electron');
 const fs = require('fs');
@@ -23,21 +22,39 @@ const run = (code) => win.webContents.executeJavaScript(code, true);
 async function inject() {
   await run(`(function(){
     window.__bridgeCalls = [];
-    window.__ctBridge = function (payload) { try { window.__bridgeCalls.push(JSON.parse(payload)); } catch (e) {} };
+    window.__ctBridge = function (payload) {
+      try { window.__bridgeCalls.push(JSON.parse(payload)); } catch (e) {}
+    };
     return true;
   })()`);
   return run(SCRIPT);
 }
 
-async function dispatchEnter(selector, options = '{}') {
+async function dispatchKey(selector, key, extra = {}) {
   return run(`(function(){
     const el = document.querySelector(${JSON.stringify(selector)});
     if (!el) return 'missing';
-    const extra = ${options};
-    const event = new KeyboardEvent('keydown', Object.assign({ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }, extra));
-    const notCancelled = el.dispatchEvent(event);
-    return notCancelled ? 'passed' : 'blocked';
+    const event = new KeyboardEvent('keydown', Object.assign({
+      key: ${JSON.stringify(key)}, code: ${JSON.stringify(key)},
+      keyCode: ${key === 'Enter' ? 13 : key === 'Escape' ? 27 : 65},
+      which: ${key === 'Enter' ? 13 : key === 'Escape' ? 27 : 65},
+      bubbles: true, cancelable: true
+    }, ${JSON.stringify(extra)}));
+    return el.dispatchEvent(event) ? 'passed' : 'blocked';
   })()`);
+}
+
+async function dispatchClick(selector) {
+  return run(`(function(){
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return 'missing';
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true, view: window });
+    return el.dispatchEvent(event) ? 'passed' : 'blocked';
+  })()`);
+}
+
+async function bridgeCount(type) {
+  return run(`window.__bridgeCalls.filter((item) => item.type === ${JSON.stringify(type)}).length`);
 }
 
 async function main() {
@@ -46,55 +63,154 @@ async function main() {
     webPreferences: { contextIsolation: false, nodeIntegration: false, sandbox: false }
   });
   await win.loadFile(path.join(__dirname, 'page.html'));
-  await wait(150);
-
+  await wait(120);
+  await run(`(function(){ for (let i = 3; i < 18; i += 1) window.addSignalMessage('初始历史消息 ' + i, i % 2 === 0); })()`);
   await inject();
-  await wait(100);
+  await run(`window.__ctSignal.applyConfig(${JSON.stringify({ autoTranslate: true, ownMessage: true, history: true, receiveTarget: 'zh-CN' })})`);
+  await wait(900);
 
   const version = await run('window.__ctSignal && window.__ctSignal.version');
-  check('注入脚本加载成功', Boolean(version), String(version));
+  check('v1.0.74 页面脚本加载成功', version === '1.0.74', String(version));
 
   const diag = JSON.parse(await run('window.__ctSignal.diagnose()') || '{}');
-  check('能识别聊天输入框', Boolean(diag.composer) && /module-composer__input/.test(diag.composer.cls || ''), JSON.stringify(diag.composer));
-  check('能识别聊天消息节点', diag.messages >= 2, String(diag.messages));
+  check('按官方 CompositionInput/Quill 语义识别编辑框', Boolean(diag.composer) && /ql-editor/.test(diag.composer.cls || '') && diag.composer.testId === '', JSON.stringify(diag.composer));
+  check('按官方 module-message 语义识别双向消息', diag.messages === 18, String(diag.messages));
   check('绑定状态正常', diag.bridge === true);
 
-  // 第一次回车：应被拦截并请求翻译
-  await run("(function(){const c=document.getElementById('signal-composer');c.focus();c.textContent='你好，很高兴认识你';return true;})()");
-  const first = await dispatchEnter('#signal-composer');
-  await wait(150);
-  const composeCall = await run("window.__bridgeCalls.filter((item) => item.type === 'compose').length");
-  check('回车被拦截并请求翻译', first === 'blocked', first);
-  check('主进程收到 compose 请求', composeCall === 1, String(composeCall));
+  const firstScan = await run('window.__bridgeCalls.find((item) => item.type === "messages")');
+  check('历史消息扫描最多 8 条且包含自己的出站消息', Boolean(firstScan) && firstScan.items.length <= 8 && firstScan.items.some((item) => item.outbound === true) && firstScan.items.some((item) => item.outbound === false), JSON.stringify(firstScan));
+  check('历史扫描项带 history kind、稳定 id 与原文', Boolean(firstScan) && firstScan.items.every((item) => item.kind === 'history' && item.id && item.text), JSON.stringify(firstScan));
+  const initialItems = await run(`window.__bridgeCalls.filter((item) => item.type === 'messages').flatMap((item) => item.items || []).filter((item) => item.text === 'Hi, this is Bella. 👋' || item.text === 'Hello Bella, nice to meet you.' || item.text === 'See you tomorrow at nine.' || item.text.indexOf('初始历史消息 ') === 0)`);
+  check('首轮 18 条消息均固定为 history，第二批第 9 条不重分类', initialItems.length >= 18 && initialItems[8]?.kind === 'history', JSON.stringify(initialItems.slice(7, 10)));
+  check('首轮第三批第 17 条仍固定为 history', initialItems.length >= 18 && initialItems[16]?.kind === 'history', JSON.stringify(initialItems.slice(15, 18)));
+  check('消息正文优先语义外层并合并多个 dir 子节点', Boolean(firstScan) && firstScan.items.some((item) => item.text === 'Hi, this is Bella. 👋') && !firstScan.items.some((item) => item.text === 'React'), JSON.stringify(firstScan));
 
-  // 输入法组合中的回车不能被拦截
-  const ime = await dispatchEnter('#signal-composer', '{ isComposing: true }');
-  check('输入法组合回车不拦截', ime === 'passed', ime);
+  const applied = await run(`window.__ctSignal.applyTranslations(${JSON.stringify((firstScan?.items || []).map((item) => ({ id: item.id, sourceText: item.text, translated: '译文：' + item.text })))})`);
+  check('双向消息原文下各显示一次译文', applied === firstScan.items.length && await run('document.querySelectorAll(".ct-signal-tr").length') === firstScan.items.length, String(applied));
+  check('译文没有重复挂载到同一气泡', await run(`Array.from(document.querySelectorAll('.module-message__container')).every((holder) => holder.querySelectorAll(':scope > .ct-signal-tr').length <= 1)`), 'same bubble');
 
-  // 提示条不能挡住鼠标
-  await run("window.__ctSignal.applyDraft({ original: '你好', translated: 'Hello', back: '你好' })");
-  const chipPointer = await run("(function(){const chip=document.querySelector('.ct-signal-chip');if(!chip)return 'none';return getComputedStyle(chip).pointerEvents;})()");
-  check('确认提示条不拦截点击', chipPointer === 'none', chipPointer);
+  const copyBefore = await bridgeCount('copy');
+  const copyResult = await dispatchClick('.ct-signal-tr [data-ct-action="copy"]');
+  const copyAfter = await bridgeCount('copy');
+  check('译文复制通过既有 bridge 事件', (copyResult === 'passed' || copyResult === 'blocked') && copyAfter === copyBefore + 1, `${copyResult}/${copyBefore}->${copyAfter}`);
+  const refreshBefore = await bridgeCount('messages');
+  const refreshResult = await dispatchClick('.ct-signal-tr [data-ct-action="refresh"]');
+  const refreshCall = await run('window.__bridgeCalls.filter((item) => item.type === "messages").slice(-1)[0]');
+  check('刷新只请求当前气泡且标记 force', (refreshResult === 'passed' || refreshResult === 'blocked') && await bridgeCount('messages') === refreshBefore + 1 && refreshCall.items.length === 1 && refreshCall.items[0].force === true, JSON.stringify(refreshCall));
+  await run(`window.__ctSignal.applyTranslations(${JSON.stringify([{ id: refreshCall.items[0].id, sourceText: refreshCall.items[0].text, translated: '刷新后的译文' }])})`);
 
-  // 绑定丢失时不能吞回车，否则用户会觉得输入框坏了
-  await run('delete window.__ctBridge');
-  const noBridge = await dispatchEnter('#signal-composer');
-  check('绑定丢失时回车完全放行', noBridge === 'passed', noBridge);
-  const sent = await run('window.__sent.length');
-  check('绑定丢失时消息仍可正常发出', sent >= 1, String(sent));
+  const messageCallStart = await bridgeCount('messages');
+  await run(`(function(){ for (let i = 0; i < 17; i += 1) window.addSignalMessage('连续加载消息 ' + i, i % 2 === 0); })()`);
+  await wait(1200);
+  const bulkCalls = await run(`window.__bridgeCalls.filter((item) => item.type === 'messages').slice(${messageCallStart})`);
+  const bulkItems = bulkCalls.flatMap((item) => item.items || []);
+  check('超过 16 条消息分批发送且每批不超过 8 条', bulkCalls.length >= 3 && bulkCalls.every((item) => item.items.length <= 8), JSON.stringify(bulkCalls.map((item) => item.items.length)));
+  check('连续 DOM 变化最终覆盖全部新消息且使用 receive kind', new Set(bulkItems.map((item) => item.text)).size >= 17 && bulkItems.every((item) => item.kind === 'receive'), `items=${bulkItems.length}`);
 
-  // 恢复绑定后附件预览里的文案框要被识别
-  await run("window.__ctBridge = function (payload) { window.__bridgeCalls.push(JSON.parse(payload)); }; window.openAttachmentPreview();");
+  // 虚拟列表复用同一个官方 data-testid 外壳：旧译文必须被移除，不能串到新原文。
+  await run(`(function(){ const body=document.querySelector('[data-testid="1001"] .module-message__text'); body.textContent='复用后的新消息 🧩'; })()`);
+  await wait(700);
+  const reusedScan = await run('window.__bridgeCalls.filter((item) => item.type === "messages").slice(-1)[0]');
+  check('虚拟复用后按新原文重新请求', reusedScan.items.length === 1 && reusedScan.items[0].text === '复用后的新消息 🧩', JSON.stringify(reusedScan));
+  await run(`window.__ctSignal.applyTranslations(${JSON.stringify([{ id: reusedScan.items[0].id, sourceText: reusedScan.items[0].text, translated: '复用消息译文' }])})`);
+  check('虚拟复用不会保留旧气泡译文', await run(`(function(){ const holder=document.querySelector('[data-testid="1001"] .module-message__container'); return holder.querySelectorAll(':scope > .ct-signal-tr').length === 1 && holder.querySelector('.ct-signal-tr').textContent.indexOf('复用消息译文') >= 0; })()`));
+
+  const languageOld = firstScan.items.find((item) => item.text === 'See you tomorrow at nine.');
+  const languageCallStart = await bridgeCount('messages');
+  await run(`window.__ctSignal.applyConfig(${JSON.stringify({ receiveTarget: 'en-US' })})`);
+  await wait(700);
+  const languageCalls = await run(`window.__bridgeCalls.filter((item) => item.type === 'messages').slice(${languageCallStart}).flatMap((item) => item.items || []).filter((item) => item.text === ${JSON.stringify(languageOld?.text || '')})`);
+  const languageNew = languageCalls.find((item) => item.id !== languageOld?.id) || languageCalls[0];
+  check('切换语言为消息 ID 增加本地代次', Boolean(languageOld && languageNew && languageNew.id !== languageOld.id), JSON.stringify({ old: languageOld, fresh: languageNew }));
+  const lateLanguage = await run(`window.__ctSignal.applyTranslations(${JSON.stringify([{ id: languageOld?.id || 'missing', sourceText: languageOld?.text || '', translated: '旧语言迟到译文' }])})`);
+  check('迟到的旧语言结果被忽略', lateLanguage === 0 && await run(`!Array.from(document.querySelectorAll('.ct-signal-tr')).some((box) => box.textContent.includes('旧语言迟到译文'))`), String(lateLanguage));
+  const freshLanguage = await run(`window.__ctSignal.applyTranslations(${JSON.stringify(languageNew ? [{ id: languageNew.id, sourceText: languageNew.text, translated: '新语言译文' }] : [])})`);
+  check('当前语言代次结果正常显示', freshLanguage === 1 && await run(`Array.from(document.querySelectorAll('.ct-signal-tr')).some((box) => box.textContent.includes('新语言译文'))`), String(freshLanguage));
+
+  // 普通字母完全不拦截；IME 候选确认 Enter 也不拦截。
+  await run("document.getElementById('signal-composer').textContent='普通字母测试'");
+  check('普通字母不被页面逻辑拦截', await dispatchKey('#signal-composer', 'a') === 'passed');
+  check('IME 组合回车不被拦截', await dispatchKey('#signal-composer', 'Enter', { isComposing: true }) === 'passed');
+
+  // 新协议：首次 Enter 只建立 pending 快照并发 compose，不改写原文。
+  await run("document.getElementById('signal-composer').textContent='你好，👋 很高兴认识你'");
+  const composeBefore = await bridgeCount('compose');
+  const firstEnter = await dispatchKey('#signal-composer', 'Enter');
+  await wait(80);
+  const composeCall = await run('window.__bridgeCalls.filter((item) => item.type === "compose").slice(-1)[0]');
+  check('首次回车被拦截并建立 compose requestId', firstEnter === 'blocked' && await bridgeCount('compose') === composeBefore + 1 && composeCall.requestId && composeCall.text === '你好，👋 很高兴认识你', JSON.stringify(composeCall));
+  check('首次翻译请求不改写编辑框原文', await run('window.__ctSignal.readComposer()') === '你好，👋 很高兴认识你');
+
+  const staleDraft = await run(`window.__ctSignal.applyDraft(${JSON.stringify({ requestId: 'stale-request', original: composeCall.text, translated: 'stale', back: 'stale' })})`);
+  check('过期 requestId 不覆盖当前草稿卡片', staleDraft === false && !(await run('document.querySelector(".ct-signal-chip")?.textContent || ""')).includes('stale'));
+  const acceptedDraft = await run(`window.__ctSignal.applyDraft(${JSON.stringify({ requestId: composeCall.requestId, original: composeCall.text, translated: 'Nice to meet you 👋', back: '你好，👋 很高兴认识你' })})`);
+  const chipText = await run('document.querySelector(".ct-signal-chip")?.textContent || ""');
+  check('匹配 requestId 才显示页内确认卡片', acceptedDraft === true && /Nice to meet you/.test(chipText) && /你好/.test(chipText) && /回翻/.test(chipText), chipText);
+  check('确认卡片不拦截鼠标', await run('getComputedStyle(document.querySelector(".ct-signal-chip")).pointerEvents') === 'none');
+
+  const commitBefore = await bridgeCount('commit');
+  const confirmEnter = await dispatchKey('#signal-composer', 'Enter');
+  const commitCall = await run('window.__bridgeCalls.filter((item) => item.type === "commit").slice(-1)[0]');
+  check('二次回车只发送一次 commit requestId', confirmEnter === 'blocked' && await bridgeCount('commit') === commitBefore + 1 && commitCall.requestId === composeCall.requestId, JSON.stringify(commitCall));
+  check('主进程 prepareCommit 只接受当前 pending', await run(`window.__ctSignal.prepareCommit(${JSON.stringify(composeCall.requestId + '-stale')})`) === false);
+  check('prepareCommit 校验原文、会话并选中原文', await run(`window.__ctSignal.prepareCommit(${JSON.stringify(composeCall.requestId)})`) === true);
+  await run("(function(){ const c=document.getElementById('signal-composer'); c.textContent='Nice to meet you 👋'; c.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:'Nice to meet you 👋'})); })()");
+  check('主进程只写入一次译文后可 armSend', await run(`window.__ctSignal.armSend(${JSON.stringify(composeCall.requestId)})`) === true);
+  const nativeEnter = await dispatchKey('#signal-composer', 'Enter');
+  await wait(80);
+  const sentTranslated = await run('window.__sent.includes("Nice to meet you 👋")');
+  const nativeSawOpen = await run('window.__nativeSendSawOpenEvent === true');
+  check('armSend 后仅放行一次真实回车', nativeSawOpen && sentTranslated, `${nativeEnter}/${nativeSawOpen}/${sentTranslated}/${await run('window.__ctSignal.status()')}`);
+  check('sentEvidence 只认可同会话新出站气泡', await run(`window.__ctSignal.sentEvidence(${JSON.stringify(composeCall.requestId)})`) === true);
+  check('成功 clearDraft 清理页内卡片', await run(`window.__ctSignal.clearDraft(${JSON.stringify(composeCall.requestId)})`) === 'ok' && await run('document.querySelector(".ct-signal-chip") === null'));
+
+  // 失败 / Esc / 用户新输入：旧 requestId 不能恢复或覆盖新内容。
+  await run("document.getElementById('signal-composer').textContent='这次取消测试'");
+  await dispatchKey('#signal-composer', 'Enter');
+  const cancelCompose = await run('window.__bridgeCalls.filter((item) => item.type === "compose").slice(-1)[0]');
+  await run(`window.__ctSignal.applyDraft(${JSON.stringify({ requestId: cancelCompose.requestId, original: cancelCompose.text, translated: 'cancel me', back: cancelCompose.text })})`);
+  const cancelBefore = await bridgeCount('cancel');
+  const escResult = await dispatchKey('#signal-composer', 'Escape');
+  check('Esc 取消并只回调一次 cancel', escResult === 'blocked' && await bridgeCount('cancel') === cancelBefore + 1, String(escResult));
+  await run("document.getElementById('signal-composer').textContent='用户已经输入的新内容'");
+  check('取消后新输入保持不变', await run('window.__ctSignal.readComposer()') === '用户已经输入的新内容');
+  check('旧 requestId 的失败通知不覆盖新输入', await run(`window.__ctSignal.clearDraft(${JSON.stringify({ requestId: cancelCompose.requestId, error: '发送失败' })})`) === false && await run('window.__ctSignal.readComposer()') === '用户已经输入的新内容');
+
+  // 发送按钮使用与 Enter 相同的 compose/commit 流程，不能让原生按钮提前发送。
+  await run("document.getElementById('signal-composer').textContent='点击发送也先翻译'");
+  const clickResult = await dispatchClick('#send-button');
+  const clickCompose = await run('window.__bridgeCalls.filter((item) => item.type === "compose").slice(-1)[0]');
+  check('发送按钮拦截原生发送并走 compose', clickResult === 'blocked' && clickCompose.text === '点击发送也先翻译' && !(await run('window.__sent.includes("点击发送也先翻译")')), JSON.stringify(clickCompose));
+  await dispatchKey('#signal-composer', 'Escape');
+
+  // 附件/GIF 文案框优先级与 Esc 取消。
+  await run('window.openAttachmentPreview()');
   await wait(80);
   const captionDiag = JSON.parse(await run('window.__ctSignal.diagnose()') || '{}');
-  check('能识别 GIF/图片文案框', /module-attachment-preview__caption/.test(captionDiag.composer?.cls || ''), JSON.stringify(captionDiag.composer));
+  check('附件预览优先识别文案框', /module-attachment-preview__caption/.test(captionDiag.composer?.cls || ''), JSON.stringify(captionDiag.composer));
+  await run("document.getElementById('attachment-caption').textContent='图片说明 ✨'");
+  const captionEnter = await dispatchKey('#attachment-caption', 'Enter');
+  const captionCompose = await run('window.__bridgeCalls.filter((item) => item.type === "compose").slice(-1)[0]');
+  check('附件文案框 Enter 同样建立 compose', captionEnter === 'blocked' && captionCompose.text === '图片说明 ✨', JSON.stringify(captionCompose));
+  await dispatchKey('#attachment-caption', 'Escape');
 
-  await run("(function(){window.__ctSignal.clearDraft();const c=document.getElementById('attachment-caption');c.focus();c.textContent='这个表情包送给你';return true;})()");
-  await wait(60);
-  const captionEnter = await dispatchEnter('#attachment-caption');
+  // 独立首轮：关闭历史时，初始 DOM 不得因后续 MutationObserver 扫描补发；只有新消息进入 receive。
+  await win.loadFile(path.join(__dirname, 'page.html'));
   await wait(120);
-  const captionCompose = await run("window.__bridgeCalls.filter((item) => item.type === 'compose').length");
-  check('附件文案框回车同样走翻译', captionEnter === 'blocked' && captionCompose >= 2, `${captionEnter}/${captionCompose}`);
+  await run(SCRIPT);
+  await run(`window.__ctSignal.applyConfig(${JSON.stringify({ autoTranslate: true, ownMessage: true, history: false, receiveTarget: 'zh-CN' })})`);
+  await wait(900);
+  const bridgeOffBefore = await run(`Array.isArray(window.__bridgeCalls) ? window.__bridgeCalls.filter((item) => item.type === 'messages').length : 0`);
+  check('bridge 未连接时不建立首轮消息请求', bridgeOffBefore === 0, String(bridgeOffBefore));
+  await run(`(function(){ window.__bridgeCalls = []; window.__ctBridge = function (payload) { try { window.__bridgeCalls.push(JSON.parse(payload)); } catch (e) {} }; })()`);
+  await run('window.__ctSignal.scan()');
+  await wait(500);
+  const historyOffBefore = await bridgeCount('messages');
+  check('关闭历史后首轮老消息不发请求', historyOffBefore === 0, String(historyOffBefore));
+  await run(`window.addSignalMessage('关闭历史后新消息', false)`);
+  await wait(700);
+  const historyOffCalls = await run(`window.__bridgeCalls.filter((item) => item.type === 'messages').flatMap((item) => item.items || [])`);
+  check('关闭历史后只发送新消息且使用 receive kind', historyOffCalls.length === 1 && historyOffCalls[0].text === '关闭历史后新消息' && historyOffCalls[0].kind === 'receive', JSON.stringify(historyOffCalls));
 
   console.log(results.join('\n'));
   console.log(`# pass ${results.length - failures.length}`);
@@ -103,6 +219,6 @@ async function main() {
 }
 
 app.whenReady().then(main).catch((error) => {
-  console.log('测试异常：', error?.message || error);
+  console.log('测试异常：', error?.stack || error);
   app.exit(1);
 });

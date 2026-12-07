@@ -1,16 +1,40 @@
 /* ============================================================
-   云端翻译 · Signal 页面注入脚本
-   由主进程通过 Chrome DevTools Protocol 注入到官方 Signal Desktop 的聊天页面。
-   注入后与 WhatsApp / Telegram 使用同一套体验：
-   - 收到的新消息自动在原文下方显示译文（实线分隔）
-   - 在输入框按回车先翻译并显示回翻，再按一次回车才真正发送
-   - 译文样式跟随统一翻译设置（字体、字号、颜色、加粗、分隔线）
+   云端翻译 · Signal 页面逻辑 v1.0.74
+   只使用已有 CDP 页面绑定 __ctBridge，不增加注入或调试通道。
+
+   页面与主进程的约定：
+   - 首次 Enter / 顶栏 beginCompose() 建立 requestId + 原文 + 编辑框 + 会话快照，发送 compose。
+   - applyDraft 只接受当前 requestId；页面不在首次翻译时改写编辑框，只显示页内确认卡片。
+   - 二次 Enter / 发送按钮发送 commit；主进程 prepareCommit → insertText 一次 → armSend → pressEnter 一次。
+   - sentEvidence 只认可同一会话中新出现、且确实为出站的对应气泡。
+   - clearDraft 只清理匹配 requestId，不覆盖用户已经输入的新内容。
    ============================================================ */
 (function () {
   'use strict';
-  var VERSION = '1.0.73';
+
+  var VERSION = '1.0.74';
   var existing = window.__ctSignal;
-  if (existing && existing.version === VERSION) { return 'already'; }
+  if (existing && existing.version === VERSION) return 'already';
+  if (existing && typeof existing.destroy === 'function') {
+    try { existing.destroy(); } catch (error) { /* 旧脚本清理失败不影响重新挂载 */ }
+  }
+
+  var defaults = {
+    autoTranslate: true,
+    ownMessage: true,
+    history: true,
+    receiveTarget: 'zh-CN',
+    sendEnterTranslate: true,
+    confirm: true,
+    blockChinese: false,
+    boxStyle: 'simple',
+    showActions: true,
+    divider: true,
+    fontFamily: '',
+    fontSize: 15,
+    color: '#7cc7ff',
+    bold: false
+  };
 
   var bridge = function (payload) {
     try {
@@ -19,31 +43,374 @@
       return true;
     } catch (error) { return false; }
   };
-  // 页面重载或 Signal 升级后 CDP 绑定可能失效。绑定不可用时绝不拦截回车，
-  // 否则用户会感觉「输入框发不出去」，这里改为完全放行，由主进程健康检查重新挂接。
   var bridgeReady = function () { return typeof window.__ctBridge === 'function'; };
-
-  // 中文输入法提交候选词时也会发 Enter，必须避开，否则会吞掉用户正在输入的内容。
-  var lastCompositionAt = 0;
-  document.addEventListener('compositionend', function () { lastCompositionAt = Date.now(); }, true);
 
   var state = {
     version: VERSION,
-    config: {
-      autoTranslate: true, ownMessage: true, divider: true,
-      fontFamily: '', fontSize: 15, color: '#7cc7ff', bold: false,
-      sendEnterTranslate: true, confirm: true
-    },
-    draft: null,          // { original, translated, back }
-    translated: Object.create(null),
+    config: Object.assign({}, defaults),
+    configApplied: false,
+    pending: null,
+    records: Object.create(null),
     requested: Object.create(null),
     nodes: Object.create(null),
+    nodeToId: typeof WeakMap === 'function' ? new WeakMap() : null,
+    objectIds: typeof WeakMap === 'function' ? new WeakMap() : null,
+    objectIdSeed: 0,
+    translated: Object.create(null),
     chip: null,
     observer: null,
-    timer: null
+    scanTimer: null,
+    evidenceTimer: null,
+    bootstrapped: false,
+    scanSessionKey: '',
+    translationGeneration: 0,
+    composing: false,
+    lastCompositionAt: 0,
+    internalWrite: false,
+    requestSeed: 0,
+    destroyed: false
   };
 
-  /* ---------------------------- 样式 ---------------------------- */
+  /* ---------------------------- 基础工具 ---------------------------- */
+  function text(value) { return String(value == null ? '' : value); }
+  function normalize(value) { return text(value).replace(/\u00a0/g, ' ').replace(/\u200b/g, '').replace(/\s+/g, ' ').trim(); }
+  function hasChinese(value) { return /[\u3400-\u9fff\uf900-\ufaff]/.test(text(value)); }
+  function safeClass(value) { return text(value).replace(/[^a-z0-9_-]/gi, '-').toLowerCase(); }
+  function nextObjectId(object, prefix) {
+    if (!object || !state.objectIds) return prefix + '-root';
+    var found = state.objectIds.get(object);
+    if (!found) { found = prefix + '-' + (++state.objectIdSeed); state.objectIds.set(object, found); }
+    return found;
+  }
+  function nextRequestId() {
+    state.requestSeed += 1;
+    return 'signal-compose-' + Date.now().toString(36) + '-' + state.requestSeed.toString(36);
+  }
+  function arrayContains(array, value) { return Array.prototype.indexOf.call(array, value) >= 0; }
+  function attr(el, names) {
+    if (!el || !el.getAttribute) return '';
+    for (var i = 0; i < names.length; i += 1) {
+      var value = el.getAttribute(names[i]);
+      if (value) return text(value);
+    }
+    return '';
+  }
+  function visible(el) {
+    if (!el || !el.getBoundingClientRect) return false;
+    var rect = el.getBoundingClientRect();
+    if (rect.width > 1 && rect.height > 1 && rect.bottom > -40 && rect.top < window.innerHeight + 240) return true;
+    return Boolean(el.getClientRects && el.getClientRects().length && getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden');
+  }
+
+  // 文本节点 + Signal emoji 图片 alt + Quill 换行，避免 emoji 在翻译请求中丢失。
+  function readText(el) {
+    if (!el) return '';
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return text(el.value || '');
+    var output = '';
+    function walk(node) {
+      for (var i = 0; i < node.childNodes.length; i += 1) {
+        var child = node.childNodes[i];
+        if (child.nodeType === 3) output += child.nodeValue || '';
+        else if (child.nodeType === 1) {
+          if (/^(SCRIPT|STYLE|BUTTON)$/.test(child.tagName) || (child.getAttribute && child.getAttribute('role') === 'button') || (child.closest && child.closest('.ct-signal-actions'))) continue;
+          if (child.tagName === 'IMG') output += child.getAttribute('alt') || child.getAttribute('aria-label') || child.getAttribute('data-plain-text') || '';
+          else if (child.tagName === 'BR') output += '\n';
+          else if (child.getAttribute && child.getAttribute('role') === 'img' && child.getAttribute('aria-label')) output += child.getAttribute('aria-label');
+          else {
+            var block = /^(P|DIV|LI|PRE|BLOCKQUOTE)$/.test(child.tagName);
+            if (block && output && !/\n$/.test(output)) output += '\n';
+            walk(child);
+            if (block && !/\n$/.test(output)) output += '\n';
+          }
+        }
+      }
+    }
+    walk(el);
+    var fallback = text(el.innerText || el.textContent || '');
+    return output || fallback;
+  }
+  function readComposerElement(composer) {
+    if (!composer) return '';
+    return text(readText(composer)).replace(/\u200b/g, '').trim();
+  }
+  function readComposer() { return readComposerElement(findComposer()); }
+
+  function composerCandidates(scope) {
+    if (!scope || !scope.querySelectorAll) return [];
+    var selectors = [
+      '[data-testid="CompositionInput"] .ql-editor',
+      '[data-testid="CompositionInput"].ql-editor',
+      '[data-testid="CompositionInput"] [contenteditable="true"]',
+      '.ql-editor[contenteditable="true"]',
+      '.module-composer__input[contenteditable="true"]',
+      '.module-composer__input',
+      '[contenteditable="true"]',
+      'textarea',
+      '[role="textbox"]'
+    ].join(',');
+    var result = [];
+    Array.prototype.forEach.call(scope.querySelectorAll(selectors), function (el) {
+      if (arrayContains(result, el)) return;
+      if (!visible(el) || el.disabled || el.readOnly) return;
+      if (el.closest && el.closest('.ct-signal-tr, .ct-signal-chip')) return;
+      if (el.getAttribute && el.getAttribute('contenteditable') === 'false') return;
+      result.push(el);
+    });
+    return result;
+  }
+  function mediaCaptionComposer() {
+    var scopes = Array.prototype.slice.call(document.querySelectorAll('[class*="attachment" i], [class*="media-editor" i], [class*="MediaEditor" i], [class*="media-preview" i], [role="dialog"]'));
+    for (var i = 0; i < scopes.length; i += 1) {
+      var scope = scopes[i];
+      if (!scope || (scope.closest && scope.closest('.ct-signal-tr, .ct-signal-chip'))) continue;
+      var boxes = composerCandidates(scope);
+      for (var j = boxes.length - 1; j >= 0; j -= 1) {
+        if (visible(boxes[j])) return boxes[j];
+      }
+    }
+    return null;
+  }
+  function composerScore(el) {
+    var score = 0;
+    var testId = attr(el, ['data-testid']);
+    var cls = text(el.className || '');
+    if (/CompositionInput/i.test(testId)) score += 120;
+    if (/ql-editor/i.test(cls)) score += 100;
+    if (/module-composer__input/i.test(cls)) score += 90;
+    if (el.isContentEditable || el.getAttribute('contenteditable') === 'true') score += 40;
+    if (el.tagName === 'TEXTAREA') score += 20;
+    var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { top: 0, bottom: 0 };
+    if (rect.top > window.innerHeight * 0.25) score += 20;
+    return score + (Number(rect.bottom) || 0) / 100000;
+  }
+  function findComposer() {
+    var caption = mediaCaptionComposer();
+    if (caption) return caption;
+    var candidates = composerCandidates(document);
+    if (!candidates.length) return null;
+    candidates.sort(function (a, b) { return composerScore(b) - composerScore(a); });
+    return candidates[0] || null;
+  }
+  function focusComposer(composer) {
+    var target = composer || findComposer();
+    if (!target) return false;
+    try { target.focus(); return true; } catch (error) { return false; }
+  }
+  function selectAllComposer(composer) {
+    var target = composer || findComposer();
+    if (!target) return false;
+    try { target.focus(); } catch (error) { return false; }
+    if (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT') {
+      try { target.select(); return true; } catch (error2) { return false; }
+    }
+    try {
+      var range = document.createRange();
+      range.selectNodeContents(target);
+      var selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return true;
+    } catch (error3) { return false; }
+  }
+  function writeComposer(composer, value) {
+    var target = composer || findComposer();
+    if (!target) return false;
+    var next = text(value);
+    state.internalWrite = true;
+    try {
+      target.focus();
+      if (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT') target.value = next;
+      else {
+        document.execCommand('selectAll');
+        if (!document.execCommand('insertText', false, next)) target.textContent = next;
+      }
+    } catch (error) {
+      try { if (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT') target.value = next; else target.textContent = next; } catch (error2) { /* ignore */ }
+    }
+    state.internalWrite = false;
+    return normalize(readComposerElement(target)) === normalize(next);
+  }
+
+  /* ---------------------------- 会话与消息结构 ---------------------------- */
+  function sessionKeyForElement(el) {
+    if (!el) return '';
+    var markerNames = ['data-conversation-id', 'data-chat-id', 'data-thread-id', 'data-conversation-key'];
+    function markerValue(node) { return attr(node, markerNames); }
+    function markerKey(node) {
+      var value = markerValue(node);
+      return value ? 'conversation:' + value : '';
+    }
+    var cursor = el;
+    while (cursor && cursor.nodeType === 1) {
+      var marked = markerKey(cursor);
+      if (marked) return marked;
+      cursor = cursor.parentElement;
+    }
+
+    // v8 的时间线与编辑器在不同的 ConversationView__* 子树中，但同属一个 ConversationPanel。
+    // 绝不能把各自最近的子树认作整个会话，否则实际发出的译文永远无法核对。
+    var panel = el.closest && el.closest('.ConversationPanel, .ConversationView__pane');
+    if (panel) {
+      var parentPanel = panel.closest('.ConversationPanel') || panel;
+      var title = parentPanel.querySelector('.module-ConversationHeader__header__info__title');
+      return 'signal-panel:' + nextObjectId(parentPanel, 'session') + ':' + text(title && title.textContent).trim();
+    }
+
+    var timelineSelector = [
+      '[class*="ConversationPanel" i]',
+      '[class*="ConversationView" i]',
+      '[class*="conversation-view" i]',
+      '[class*="conversation" i]',
+      '[class*="timeline" i]',
+      '[data-testid*="conversation" i]',
+      '[data-testid*="timeline" i]',
+      '[aria-label*="conversation" i]',
+      '[aria-label*="timeline" i]'
+    ].join(',');
+    function usableTimeline(node) {
+      if (!node || !node.matches || !node.matches(timelineSelector)) return false;
+      var cls = text(node.className || '') + ' ' + attr(node, ['data-testid', 'aria-label']);
+      if (/left-pane|conversation-list|search/i.test(cls)) return false;
+      if (attr(node, ['aria-hidden']) === 'true') return false;
+      return true;
+    }
+    function timelineKey(node) { return markerKey(node) || 'timeline-root:' + nextObjectId(node, 'session'); }
+
+    var nearest = el.closest && el.closest(timelineSelector);
+    if (usableTimeline(nearest)) return timelineKey(nearest);
+
+    // In Signal the active timeline and composer can be sibling nodes. Reuse a
+    // unique/current timeline only when it is unambiguous; otherwise stay
+    // element-scoped so an unknown session can never become evidence.
+    var candidates = [];
+    if (typeof document !== 'undefined' && document.querySelectorAll) {
+      Array.prototype.forEach.call(document.querySelectorAll(timelineSelector), function (node) {
+        if (!usableTimeline(node) || candidates.indexOf(node) >= 0) return;
+        candidates.push(node);
+      });
+    }
+    var active = candidates.filter(function (node) {
+      var stateValue = attr(node, ['aria-current', 'data-active', 'data-state']);
+      return /^(true|page|active|selected|current)$/i.test(stateValue) || /(^|[ _-])(active|selected|current)([ _-]|$)/i.test(text(node.className || ''));
+    });
+    if (active.length === 1) return timelineKey(active[0]);
+    if (candidates.length === 1) return timelineKey(candidates[0]);
+
+    var wrapper = el.closest && el.closest('[class*="composer" i], [class*="composition" i], [data-testid="CompositionInput"]');
+    return 'unknown-session:' + nextObjectId(wrapper || el, 'session');
+  }
+  function samePendingContext(pending) {
+    if (!pending) return false;
+    var composer = findComposer();
+    if (!composer || !pending.composer || composer !== pending.composer) return false;
+    var currentKey = sessionKeyForElement(composer);
+    return Boolean(currentKey && pending.sessionKey && currentKey === pending.sessionKey);
+  }
+  function samePendingSession(pending) {
+    if (!pending) return false;
+    var composer = findComposer();
+    var currentKey = composer && sessionKeyForElement(composer);
+    return Boolean(currentKey && pending.sessionKey && currentKey === pending.sessionKey);
+  }
+  function messageOuter(el) {
+    if (!el || !el.closest) return el;
+    return el.closest('.module-message__container-outer') || el.closest('[data-testid]:not([data-testid="message-content"])') || el.closest('[class*="message" i]') || el;
+  }
+  function messageHolder(el) {
+    if (!el) return null;
+    if (el.classList && el.classList.contains('module-message__container')) return el;
+    return (el.closest && (el.closest('.module-message__container') || el.closest('[class*="message-body" i]') || el.closest('[class*="message-container" i]'))) || el.parentElement || el;
+  }
+  function directionOf(el) {
+    var holder = messageHolder(el);
+    var outer = messageOuter(el);
+    var cls = text((el && el.className) || '') + ' ' + text((holder && holder.className) || '') + ' ' + text((outer && outer.className) || '');
+    var dataDirection = attr(el, ['data-direction']) || attr(holder, ['data-direction']) || attr(outer, ['data-direction']);
+    var outgoing = attr(el, ['data-outgoing']) || attr(holder, ['data-outgoing']) || attr(outer, ['data-outgoing']);
+    if (/outgoing|outbound|sent/i.test(dataDirection) || /^(true|1)$/i.test(outgoing) || /outgoing|outbound/i.test(cls)) return 'out';
+    if (/incoming|inbound|received/i.test(dataDirection) || /^(false|0)$/i.test(outgoing) || /incoming|inbound/i.test(cls)) return 'in';
+    var rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : { left: 0, width: 0 };
+    return rect.left + rect.width / 2 > window.innerWidth / 2 ? 'out' : 'in';
+  }
+  function semanticDirectionOf(el) {
+    var holder = messageHolder(el);
+    var outer = messageOuter(el);
+    var cls = text((el && el.className) || '') + ' ' + text((holder && holder.className) || '') + ' ' + text((outer && outer.className) || '');
+    var dataDirection = attr(el, ['data-direction']) || attr(holder, ['data-direction']) || attr(outer, ['data-direction']);
+    var outgoing = attr(el, ['data-outgoing']) || attr(holder, ['data-outgoing']) || attr(outer, ['data-outgoing']);
+    if (/outgoing|outbound|sent/i.test(dataDirection) || /^(true|1)$/i.test(outgoing) || /outgoing|outbound/i.test(cls)) return 'out';
+    if (/incoming|inbound|received/i.test(dataDirection) || /^(false|0)$/i.test(outgoing) || /incoming|inbound/i.test(cls)) return 'in';
+    return '';
+  }
+  function hash(value) {
+    var result = 5381;
+    var source = text(value);
+    for (var i = 0; i < source.length; i += 1) result = ((result << 5) + result + source.charCodeAt(i)) >>> 0;
+    return result.toString(36);
+  }
+  function messageStablePart(el) {
+    var holder = messageHolder(el);
+    var outer = messageOuter(el);
+    var candidate = attr(outer, ['data-message-id', 'data-id', 'data-testid']) || attr(holder, ['data-message-id', 'data-id', 'data-testid']) || attr(el, ['data-message-id', 'data-id']);
+    if (candidate && !/message-content|compositioninput/i.test(candidate)) return candidate;
+    if (holder && holder.id) return holder.id;
+    if (outer && outer.id) return outer.id;
+    if (state.objectIds) return nextObjectId(el, 'message');
+    return hash(readText(el));
+  }
+  function messageId(el, direction, source) { return direction + '-' + messageStablePart(el) + '-' + hash(source); }
+
+  function messageNodes() {
+    var selector = [
+      '.module-message__text--incoming',
+      '.module-message__text--outgoing',
+      '[class*="module-message__text"]',
+      '[data-testid="message-content"]',
+      '[class*="message-body"]',
+      '[class*="MessageBody"]',
+      '[class*="message"] [dir="auto"]'
+    ].join(',');
+    var all = Array.prototype.slice.call(document.querySelectorAll(selector));
+    var picked = [];
+    var depth = function (node) { var count = 0; while (node && node.parentElement) { count += 1; node = node.parentElement; } return count; };
+    var priority = function (node) {
+      var cls = text(node.className || '');
+      if (/module-message__text--(incoming|outgoing)/i.test(cls)) return 100;
+      if (/module-message__text/i.test(cls)) return 95;
+      if (node.getAttribute && node.getAttribute('data-testid') === 'message-content') return 90;
+      if (/message-body|MessageBody/i.test(cls)) return 80;
+      return 10;
+    };
+    all.sort(function (a, b) {
+      var byPriority = priority(b) - priority(a);
+      return byPriority || depth(a) - depth(b);
+    });
+    all.forEach(function (el) {
+      if (!visible(el) || !readText(el).trim() || readText(el).length > 8000) return;
+      if (el.closest && el.closest('.ct-signal-tr, .ct-signal-chip, footer, form, [class*="left-pane" i], [class*="conversation-list" i], [class*="search" i]')) return;
+      if (el.isContentEditable || (el.closest && el.closest('[contenteditable="true"]'))) return;
+      for (var i = 0; i < picked.length; i += 1) {
+        if (picked[i] === el || picked[i].contains(el) || el.contains(picked[i])) return;
+      }
+      picked.push(el);
+    });
+    return picked;
+  }
+  function removeBox(record) {
+    if (!record) return;
+    if (record.box && record.box.parentNode) record.box.parentNode.removeChild(record.box);
+    record.box = null;
+  }
+  function directTranslationBox(holder) {
+    if (!holder || !holder.children) return null;
+    for (var i = 0; i < holder.children.length; i += 1) {
+      if (holder.children[i].classList && holder.children[i].classList.contains('ct-signal-tr')) return holder.children[i];
+    }
+    return null;
+  }
+  function translationBoxFor(record) { return directTranslationBox(messageHolder(record.node)); }
+
+  /* ---------------------------- 消息译文与设置 ---------------------------- */
   function ensureStyle() {
     var id = 'ct-signal-style';
     var style = document.getElementById(id);
@@ -52,364 +419,653 @@
     var family = c.fontFamily ? c.fontFamily + ',' : '';
     style.textContent = [
       '.ct-signal-tr{display:block!important;margin:4px 0 2px!important;padding:5px 0 0!important;',
-      c.divider ? 'border-top:1px solid rgba(127,127,127,.45)!important;' : '',
+      c.divider ? 'border-top:1px solid rgba(127,127,127,.45)!important;' : 'border-top:0!important;',
       'font-family:' + family + 'system-ui,"Microsoft YaHei",sans-serif!important;',
       'font-size:' + (Number(c.fontSize) || 15) + 'px!important;line-height:1.55!important;',
       'color:' + (c.color || '#7cc7ff') + '!important;',
       c.bold ? 'font-weight:700!important;' : 'font-weight:500!important;',
-      'white-space:pre-wrap!important;word-break:break-word!important;letter-spacing:0!important;}',
-      '.ct-signal-chip{position:fixed!important;z-index:2147483000!important;display:flex!important;flex-direction:column!important;gap:3px!important;',
-      'max-width:min(560px,72vw)!important;padding:7px 10px!important;border-radius:10px!important;',
+      'white-space:pre-wrap!important;word-break:break-word!important;letter-spacing:0!important;',
+      'pointer-events:auto!important;}',
+      '.ct-signal-tr[data-error="1"]{color:#ffadad!important;}',
+      '.ct-signal-tr .ct-signal-source{display:block!important;opacity:.72!important;font-size:.86em!important;margin-bottom:2px!important;}',
+      '.ct-signal-tr .ct-signal-translation{display:block!important;}',
+      '.ct-signal-actions{display:flex!important;gap:8px!important;margin-top:4px!important;}',
+      '.ct-signal-actions button{appearance:none!important;border:0!important;background:transparent!important;color:inherit!important;opacity:.72!important;padding:0!important;font:inherit!important;font-size:.78em!important;cursor:pointer!important;}',
+      '.ct-signal-actions button:hover{opacity:1!important;text-decoration:underline!important;}',
+      '.ct-signal-chip{position:fixed!important;z-index:2147483000!important;display:flex!important;flex-direction:column!important;gap:4px!important;',
+      'max-width:min(560px,72vw)!important;padding:9px 11px!important;border-radius:10px!important;',
       'background:rgba(8,20,38,.96)!important;border:1px solid rgba(64,170,255,.55)!important;',
       'box-shadow:0 8px 24px rgba(0,0,0,.45)!important;color:#e8f4ff!important;pointer-events:none!important;',
       'font-family:system-ui,"Microsoft YaHei",sans-serif!important;font-size:12.5px!important;line-height:1.5!important;}',
       '.ct-signal-chip b{color:#7cc7ff!important;font-weight:700!important;font-size:13px!important;}',
-      '.ct-signal-chip i{font-style:normal!important;color:#9fb4cc!important;font-size:11.5px!important;}',
-      '.ct-signal-chip .ct-signal-back{color:#b9c7d8!important;font-size:12px!important;}'
+      '.ct-signal-chip .ct-signal-row{display:block!important;white-space:pre-wrap!important;word-break:break-word!important;}',
+      '.ct-signal-chip .ct-signal-label{color:#9fb4cc!important;font-size:11.5px!important;margin-right:4px!important;}',
+      '.ct-signal-chip .ct-signal-target{color:#f2f7ff!important;}',
+      '.ct-signal-chip .ct-signal-back{color:#b9c7d8!important;}',
+      '.ct-signal-chip .ct-signal-error{color:#ffadad!important;}'
     ].join('');
   }
-
-  /* ---------------------------- 输入框 ---------------------------- */
-  function visible(el) {
-    if (!el || !el.getBoundingClientRect) return false;
-    var rect = el.getBoundingClientRect();
-    return rect.width > 20 && rect.height > 8 && rect.bottom > 0 && rect.top < window.innerHeight + 200;
-  }
-
-  /** 发送图片 / GIF 时 Signal 会打开附件预览，文案框是另一个编辑框，优先识别它。 */
-  function mediaCaptionComposer() {
-    var scopes = Array.prototype.slice.call(document.querySelectorAll(
-      '[class*="attachment" i], [class*="media-editor" i], [class*="MediaEditor" i], [class*="media-preview" i], [role="dialog"]'
-    ));
-    for (var i = 0; i < scopes.length; i += 1) {
-      var scope = scopes[i];
-      if (!scope || scope.closest('.ct-signal-tr, .ct-signal-chip')) continue;
-      var rect = scope.getBoundingClientRect();
-      if (rect.width < 160 || rect.height < 80) continue;
-      var boxes = Array.prototype.slice.call(scope.querySelectorAll('[contenteditable="true"], textarea'));
-      for (var j = boxes.length - 1; j >= 0; j -= 1) {
-        var box = boxes[j];
-        if (!visible(box)) continue;
-        if (box.disabled || box.readOnly) continue;
-        return box;
+  function renderTranslation(record) {
+    if (!record || !record.node || !record.node.isConnected) return false;
+    var holder = messageHolder(record.node);
+    if (!holder) return false;
+    var box = directTranslationBox(holder);
+    if (!box) { box = document.createElement('div'); box.className = 'ct-signal-tr'; box.setAttribute('data-ct-signal', 'translation'); holder.appendChild(box); }
+    record.box = box;
+    box.setAttribute('data-message-id', record.id);
+    box.setAttribute('data-source-text', record.sourceText);
+    box.setAttribute('data-direction', record.outbound ? 'out' : 'in');
+    box.className = 'ct-signal-tr ct-signal-box-' + safeClass(state.config.boxStyle || 'simple');
+    while (box.firstChild) box.removeChild(box.firstChild);
+    if (record.error) {
+      box.setAttribute('data-error', '1');
+      var errorText = document.createElement('span'); errorText.className = 'ct-signal-translation'; errorText.textContent = '翻译失败：' + record.error; box.appendChild(errorText);
+    } else {
+      box.removeAttribute('data-error');
+      if (String(state.config.boxStyle || '').toLowerCase() === 'detail') {
+        var source = document.createElement('span'); source.className = 'ct-signal-source'; source.textContent = '原文：' + record.sourceText; box.appendChild(source);
       }
+      var translated = document.createElement('span'); translated.className = 'ct-signal-translation'; translated.textContent = record.translated || ''; box.appendChild(translated);
     }
-    return null;
-  }
-
-  function findComposer() {
-    var caption = mediaCaptionComposer();
-    if (caption) return caption;
-    var nodes = Array.prototype.slice.call(document.querySelectorAll('[contenteditable="true"], textarea'));
-    var candidates = nodes.filter(function (el) {
-      if (!visible(el)) return false;
-      if (el.disabled || el.readOnly) return false;
-      var rect = el.getBoundingClientRect();
-      return rect.top > window.innerHeight * 0.35;
-    });
-    if (!candidates.length) return null;
-    candidates.sort(function (a, b) { return b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom; });
-    return candidates[0];
-  }
-
-  // Signal 若把表情渲染成带 alt 的图片，innerText 会漏字，这里统一按文本节点 + 图片 alt 读取。
-  function readText(el) {
-    if (!el) return '';
-    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return String(el.value || '');
-    var output = '';
-    var walk = function (node) {
-      for (var i = 0; i < node.childNodes.length; i += 1) {
-        var child = node.childNodes[i];
-        if (child.nodeType === 3) output += child.nodeValue;
-        else if (child.nodeType === 1) {
-          if (child.tagName === 'IMG') output += child.getAttribute('alt') || child.getAttribute('data-plain-text') || '';
-          else if (child.tagName === 'BR') output += '\n';
-          else walk(child);
-        }
-      }
-    };
-    walk(el);
-    return String(output || el.innerText || el.textContent || '');
-  }
-
-  function readComposer() {
-    var composer = findComposer();
-    if (!composer) return '';
-    if (composer.tagName === 'TEXTAREA') return String(composer.value || '').trim();
-    return String(readText(composer) || '').replace(/\u200b/g, '').trim();
-  }
-
-  function focusComposer() {
-    var composer = findComposer();
-    if (!composer) return false;
-    try { composer.focus(); } catch (error) { return false; }
+    if (state.config.showActions !== false && String(state.config.boxStyle || '').toLowerCase() !== 'minimal') {
+      var actions = document.createElement('span'); actions.className = 'ct-signal-actions';
+      var refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = '刷新'; refresh.setAttribute('data-ct-action', 'refresh');
+      refresh.addEventListener('click', function (event) { event.preventDefault(); event.stopPropagation(); requestMessage(record.id, true); });
+      var copy = document.createElement('button'); copy.type = 'button'; copy.textContent = '复制'; copy.setAttribute('data-ct-action', 'copy');
+      copy.addEventListener('click', function (event) { event.preventDefault(); event.stopPropagation(); if (record.translated) bridge({ type: 'copy', text: record.translated }); });
+      actions.appendChild(refresh); actions.appendChild(copy); box.appendChild(actions);
+    }
     return true;
   }
-
-  function selectAllComposer() {
-    var composer = findComposer();
-    if (!composer) return false;
-    composer.focus();
-    if (composer.tagName === 'TEXTAREA') { composer.select(); return true; }
-    try {
-      var range = document.createRange();
-      range.selectNodeContents(composer);
-      var selection = window.getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
-      return true;
-    } catch (error) { return false; }
+  function requestMessage(id, force) {
+    var record = state.records[id];
+    if (!record || !record.sourceText || (state.requested[id] && !force)) return false;
+    if (force) { state.requested[id] = null; record.error = ''; record.translated = ''; delete state.translated[id]; removeBox(record); }
+    state.requested[id] = record.sourceText;
+    clearTimeout(record.requestTimer);
+    var item = { id: id, text: record.sourceText, outbound: Boolean(record.outbound), kind: record.kind || 'receive' };
+    if (force) item.force = true;
+    if (!bridge({ type: 'messages', items: [item] })) { delete state.requested[id]; return false; }
+    record.requestTimer = setTimeout(function () {
+      if (state.requested[id] !== record.sourceText) return;
+      delete state.requested[id];
+      record.error = '翻译超时，请点击刷新重试';
+      renderTranslation(record);
+    }, 8000);
+    return true;
+  }
+  function applyTranslations(list) {
+    var applied = 0;
+    (Array.isArray(list) ? list : []).forEach(function (item) {
+      if (!item || !item.id) return;
+      var record = state.records[String(item.id)];
+      if (!record || !record.node || !record.node.isConnected) return;
+      if (record.languageGeneration !== (Number(state.translationGeneration) || 0)) return;
+      var sourceText = item.sourceText == null ? record.sourceText : text(item.sourceText);
+      if (sourceText && normalize(sourceText) !== normalize(record.sourceText)) return;
+      if (item.error) {
+        clearTimeout(record.requestTimer);
+        delete state.requested[record.id];
+        record.error = text(item.error).slice(0, 240);
+        renderTranslation(record);
+        return;
+      }
+      var translated = text(item.translated || '').trim();
+      if (!translated) return;
+      clearTimeout(record.requestTimer);
+      record.error = '';
+      record.translated = translated;
+      state.translated[record.id] = translated;
+      delete state.requested[record.id];
+      if (renderTranslation(record)) applied += 1;
+    });
+    ensureStyle();
+    return applied;
+  }
+  function syncMessageRecord(el, direction, source) {
+    var id = messageId(el, direction, source) + '-g' + (Number(state.translationGeneration) || 0).toString(36);
+    var oldId = state.nodeToId && state.nodeToId.get(el);
+    if (oldId && oldId !== id && state.records[oldId] && state.records[oldId].node === el) {
+      clearTimeout(state.records[oldId].requestTimer);
+      removeBox(state.records[oldId]);
+      delete state.requested[oldId];
+      delete state.translated[oldId];
+      delete state.records[oldId];
+    }
+    if (state.nodeToId) state.nodeToId.set(el, id);
+    var record = state.records[id];
+    if (!record) record = state.records[id] = { id: id, node: el, sourceText: source, outbound: direction === 'out', translated: '', error: '', box: null, kind: '', sessionKey: '', languageGeneration: Number(state.translationGeneration) || 0 };
+    if (record.sourceText !== source || record.node !== el) {
+      if (record.sourceText !== source) { removeBox(record); delete state.translated[id]; delete state.requested[id]; record.translated = ''; record.error = ''; }
+      record.node = el; record.sourceText = source; record.outbound = direction === 'out';
+    }
+    record.sessionKey = sessionKeyForElement(el);
+    record.lastSeen = Date.now();
+    state.nodes[id] = el;
+    if (record.translated && !record.box?.isConnected) renderTranslation(record);
+    return record;
+  }
+  function scan() {
+    state.scanTimer = null;
+    if (state.destroyed || !state.configApplied || !bridgeReady()) return;
+    var nodes = messageNodes();
+    var sessionNode = findComposer() || nodes[0] || null;
+    var sessionKey = sessionNode ? sessionKeyForElement(sessionNode) : '';
+    var clearRecords = function () {
+      Object.keys(state.records).forEach(function (id) {
+        var record = state.records[id];
+        if (!record) return;
+        clearTimeout(record.requestTimer);
+        removeBox(record);
+        delete state.requested[id];
+        delete state.translated[id];
+      });
+      state.records = Object.create(null);
+      state.nodes = Object.create(null);
+      state.requested = Object.create(null);
+      state.translated = Object.create(null);
+    };
+    if (sessionKey && state.scanSessionKey && sessionKey !== state.scanSessionKey) {
+      clearRecords();
+      state.bootstrapped = false;
+    }
+    if (sessionKey) state.scanSessionKey = sessionKey;
+    state.nodes = Object.create(null);
+    var initial = !state.bootstrapped;
+    var pendingItems = [];
+    var liveIds = Object.create(null);
+    nodes.forEach(function (el) {
+      var source = text(readText(el)).trim();
+      var direction = directionOf(el);
+      var record = syncMessageRecord(el, direction, source);
+      liveIds[record.id] = true;
+      if (!record.kind) record.kind = initial ? 'history' : 'receive';
+      if (direction === 'out' && state.config.ownMessage === false) return;
+      if (!state.config.autoTranslate) return;
+      if (record.kind === 'history' && state.config.history === false) return;
+      if (record.translated || record.error || state.requested[record.id]) return;
+      pendingItems.push({ id: record.id, text: record.sourceText, outbound: record.outbound, kind: record.kind });
+    });
+    Object.keys(state.records).forEach(function (id) {
+      if (liveIds[id]) return;
+      var record = state.records[id];
+      if (!record || (record.node && record.node.isConnected)) return;
+      clearTimeout(record.requestTimer);
+      removeBox(record);
+      delete state.requested[id];
+      delete state.translated[id];
+      delete state.records[id];
+    });
+    state.bootstrapped = true;
+    checkPendingContext();
+    if (pendingItems.length) {
+      var batch = pendingItems.slice(0, 8);
+      if (bridge({ type: 'messages', items: batch })) batch.forEach(function (item) {
+        state.requested[item.id] = item.text;
+        var record = state.records[item.id];
+        if (!record) return;
+        clearTimeout(record.requestTimer);
+        record.requestTimer = setTimeout(function () {
+          if (state.requested[item.id] !== item.text) return;
+          delete state.requested[item.id];
+          record.error = '翻译超时，请点击刷新重试';
+          renderTranslation(record);
+        }, 8000);
+      });
+      if (pendingItems.length > 8) scheduleScan(50);
+    }
+    detectEvidence();
+  }
+  function scheduleScan(delay) {
+    clearTimeout(state.scanTimer);
+    state.scanTimer = setTimeout(scan, Number(delay) || 420);
   }
 
-  /* ---------------------------- 确认提示条 ---------------------------- */
+  /* ---------------------------- 页内确认卡片 ---------------------------- */
   function removeChip() {
     if (state.chip && state.chip.parentNode) state.chip.parentNode.removeChild(state.chip);
     state.chip = null;
   }
-
   function positionChip() {
     if (!state.chip) return;
     var composer = findComposer();
     if (!composer) { removeChip(); return; }
     var rect = composer.getBoundingClientRect();
-    var width = Math.min(560, Math.max(320, rect.width));
     state.chip.style.left = Math.max(8, rect.left) + 'px';
-    state.chip.style.width = width + 'px';
+    state.chip.style.width = Math.min(560, Math.max(320, rect.width || 320)) + 'px';
     state.chip.style.bottom = Math.max(8, window.innerHeight - rect.top + 8) + 'px';
   }
-
+  function addChipRow(parent, label, value, className) {
+    var row = document.createElement('span'); row.className = 'ct-signal-row ' + (className || '');
+    var labelNode = document.createElement('span'); labelNode.className = 'ct-signal-label'; labelNode.textContent = label;
+    var valueNode = document.createElement('span'); valueNode.textContent = text(value);
+    row.appendChild(labelNode); row.appendChild(valueNode); parent.appendChild(row);
+  }
   function showChip() {
-    if (!state.draft) { removeChip(); return; }
+    var pending = state.pending;
+    if (!pending) { removeChip(); return; }
     if (!state.chip) {
       state.chip = document.createElement('div');
       state.chip.className = 'ct-signal-chip';
       state.chip.setAttribute('data-ct-signal', 'chip');
       document.body.appendChild(state.chip);
     }
-    var back = state.draft.back ? '<span class="ct-signal-back">回翻：' + escapeHtml(state.draft.back) + '</span>' : '';
-    state.chip.innerHTML = '<b>译文已填入 · 回车再次确认发送</b>' + back + '<i>Esc 取消并恢复原文 · 也可以直接点发送按钮</i>';
+    state.chip.setAttribute('data-request-id', pending.requestId);
+    while (state.chip.firstChild) state.chip.removeChild(state.chip.firstChild);
+    var title = document.createElement('b');
+    title.textContent = pending.error || (pending.phase === 'composing' ? '正在翻译…' : pending.phase === 'commit-requested' || pending.phase === 'prepared' || pending.phase === 'armed' || pending.phase === 'await-evidence' ? '正在准备发送译文…' : '译文已准备 · 回车再次确认发送');
+    state.chip.appendChild(title);
+    addChipRow(state.chip, '原文：', pending.original, 'ct-signal-original');
+    if (pending.translated) addChipRow(state.chip, '译文：', pending.translated, 'ct-signal-target');
+    if (pending.back || (state.config.boxStyle !== 'compact' && state.config.boxStyle !== 'minimal')) addChipRow(state.chip, '回翻：', pending.back || '（未提供回翻）', 'ct-signal-back');
+    var hint = document.createElement('i'); hint.className = pending.error ? 'ct-signal-error' : ''; hint.textContent = pending.error || 'Esc 取消；确认前可以继续编辑'; state.chip.appendChild(hint);
     positionChip();
   }
 
-  function escapeHtml(value) {
-    return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
-    });
+  /* ---------------------------- 草稿协议 ---------------------------- */
+  function shouldTranslate(textValue, forced) {
+    if (forced) return true;
+    if (state.config.sendEnterTranslate !== false) return true;
+    return Boolean(state.config.blockChinese && hasChinese(textValue));
   }
-
-  function normalize(value) { return String(value == null ? '' : value).replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim(); }
-
-  /* ---------------------------- 消息扫描 ---------------------------- */
-  function messageNodes() {
-    var selector = [
-      '[class*="module-message__text"]',
-      '[class*="module-message__container"] [dir="auto"]',
-      '[data-testid="message-content"]',
-      '[class*="message-body"]',
-      '[class*="MessageBody"]',
-      '[class*="message"] [dir="auto"]',
-      '[class*="Message"] [dir="auto"]'
-    ].join(',');
-    var all = Array.prototype.slice.call(document.querySelectorAll(selector));
-    var picked = [];
-    all.forEach(function (el) {
-      if (!visible(el)) return;
-      var text = String(readText(el) || '').trim();
-      if (!text || text.length > 4000) return;
-      if (el.closest('.ct-signal-tr')) return;
-      // 左侧会话列表、搜索框、输入框里的文字不是消息。
-      if (el.closest('[class*="left-pane"], [class*="conversation-list"], [class*="search"], footer, form')) return;
-      if (el.isContentEditable || el.closest('[contenteditable="true"]')) return;
-      // 过滤嵌套：父级已被选中的节点跳过，避免同一条消息重复翻译。
-      for (var i = 0; i < picked.length; i += 1) { if (picked[i].contains(el)) return; }
-      picked.push(el);
-    });
-    return picked;
+  function cancelPending(reason, notify) {
+    var pending = state.pending;
+    if (!pending) return false;
+    if (notify !== false && !pending.cancelSent && bridgeReady()) {
+      pending.cancelSent = bridge({ type: 'cancel', requestId: pending.requestId, reason: text(reason || 'cancel') });
+    }
+    state.pending = null;
+    removeChip();
+    return true;
   }
-
-  function directionOf(el) {
-    var container = el.closest('[class*="module-message__container"]') || el.closest('[class*="module-message"]');
-    var className = container ? String(container.className || '') : '';
-    if (/outgoing|outbound|sent/i.test(className)) return 'out';
-    if (/incoming|inbound|received/i.test(className)) return 'in';
-    var rect = el.getBoundingClientRect();
-    return rect.left + rect.width / 2 > window.innerWidth / 2 ? 'out' : 'in';
+  function beginCompose(forced) {
+    if (!bridgeReady()) return false;
+    var composer = findComposer();
+    var original = readComposerElement(composer);
+    if (!composer || !original || !shouldTranslate(original, forced)) return false;
+    if (state.pending) {
+      if (samePendingContext(state.pending) && normalize(readComposer()) === normalize(state.pending.original) && !state.pending.commitSent) return state.pending.requestId;
+      cancelPending('superseded', true);
+    }
+    var pending = {
+      requestId: nextRequestId(), original: original, composer: composer,
+      sessionKey: sessionKeyForElement(composer), translated: '', back: '', phase: 'composing',
+      commitSent: false, cancelSent: false, baseline: null, evidence: false, error: '', wroteTranslated: false
+    };
+    state.pending = pending;
+    showChip();
+    if (!bridge({ type: 'compose', text: original, requestId: pending.requestId })) { state.pending = null; removeChip(); return false; }
+    return pending.requestId;
   }
-
-  function hash(value) {
-    var result = 5381;
-    var text = String(value);
-    for (var i = 0; i < text.length; i += 1) result = ((result << 5) + result + text.charCodeAt(i)) >>> 0;
-    return result.toString(36);
+  function requestCommit() {
+    var pending = state.pending;
+    if (!pending || pending.commitSent || !bridgeReady()) return Boolean(pending);
+    if (!samePendingContext(pending)) { cancelPending('session-switch', true); return false; }
+    var current = readComposerElement(pending.composer);
+    if (normalize(current) !== normalize(pending.original)) { cancelPending('edit', true); return false; }
+    if (!pending.translated) return false;
+    pending.commitSent = bridge({ type: 'commit', requestId: pending.requestId });
+    if (!pending.commitSent) return false;
+    pending.phase = 'commit-requested';
+    showChip();
+    return true;
   }
-
-  function scan() {
-    if (!state.config.autoTranslate) return;
-    var items = [];
-    var nodes = messageNodes();
-    state.nodes = Object.create(null);
-    nodes.forEach(function (el) {
-      var text = String(readText(el) || '').trim();
-      var direction = directionOf(el);
-      if (direction === 'out' && !state.config.ownMessage) return;
-      var id = direction + '-' + hash(text);
-      state.nodes[id] = el;
-      if (state.translated[id] || state.requested[id]) return;
-      state.requested[id] = true;
-      items.push({ id: id, text: text.slice(0, 4000), outbound: direction === 'out' });
-    });
-    if (items.length) bridge({ type: 'messages', items: items.slice(0, 12) });
+  function applyDraft(payload) {
+    payload = payload || {};
+    var requestId = text(payload.requestId || '');
+    var original = text(payload.original || '');
+    var translated = text(payload.translated || '').trim();
+    if (!translated) return false;
+    var pending = state.pending;
+    if (!pending) return false;
+    if (!requestId || requestId !== pending.requestId) return false;
+    if (original && normalize(original) !== normalize(pending.original)) return false;
+    if (!samePendingContext(pending)) return false;
+    var current = readComposerElement(pending.composer);
+    if (normalize(current) !== normalize(pending.original)) return false;
+    pending.translated = translated;
+    pending.back = text(payload.back || '');
+    pending.error = '';
+    pending.phase = 'ready';
+    showChip();
+    if (state.config.confirm === false) {
+      setTimeout(function () { if (state.pending === pending && pending.phase === 'ready') requestCommit(); }, 0);
+    }
+    return true;
   }
-
-  function scheduleScan() {
-    clearTimeout(state.timer);
-    state.timer = setTimeout(scan, 420);
-  }
-
-  function applyTranslations(list) {
-    var applied = 0;
-    (list || []).forEach(function (item) {
-      if (!item || !item.id || !item.translated) return;
-      var el = state.nodes[item.id];
-      if (!el || !el.isConnected) return;
-      state.translated[item.id] = item.translated;
-      var holder = el.closest('[class*="module-message__container"]') || el;
-      var box = holder.querySelector(':scope > .ct-signal-tr');
-      if (!box) {
-        box = document.createElement('div');
-        box.className = 'ct-signal-tr';
-        box.setAttribute('data-ct-signal', 'translation');
-        holder.appendChild(box);
+  function captureOutboundSnapshot(pending) {
+    if (!pending) return;
+    var scopeKey = sessionKeyForElement(pending.composer);
+    pending.baseline = [];
+    pending.baselineSessionKey = scopeKey;
+    pending.baselineCount = 0;
+    pending.baselineTailKey = '';
+    if (!scopeKey || scopeKey !== pending.sessionKey) return;
+    function metadata(el) {
+      var holder = messageHolder(el);
+      var outer = messageOuter(el);
+      var nodes = [el, holder, outer];
+      var timestamp = '';
+      var order = '';
+      for (var i = 0; i < nodes.length && (!timestamp || !order); i += 1) {
+        timestamp = timestamp || attr(nodes[i], ['data-timestamp', 'data-timestamp-ms', 'data-message-timestamp', 'data-sent-at', 'data-created-at', 'datetime']);
+        order = order || attr(nodes[i], ['data-sequence', 'data-order', 'data-index']);
       }
-      box.textContent = String(item.translated);
-      applied += 1;
+      return { timestamp: timestamp, order: order };
+    }
+    var current = messageNodes();
+    var position = 0;
+    current.forEach(function (el) {
+      if (semanticDirectionOf(el) !== 'out') return;
+      if (sessionKeyForElement(el) !== scopeKey) return;
+      var meta = metadata(el);
+      pending.baseline.push({ key: messageStablePart(el), text: normalize(readText(el)), node: el, position: position, timestamp: meta.timestamp, order: meta.order });
+      position += 1;
     });
-    ensureStyle();
-    return applied;
+    pending.baselineCount = pending.baseline.length;
+    if (pending.baseline.length) pending.baselineTailKey = pending.baseline[pending.baseline.length - 1].key;
   }
+  function prepareCommit(requestId) {
+    var pending = state.pending;
+    if (!pending || text(requestId) !== pending.requestId || !pending.translated) return false;
+    if (!samePendingContext(pending)) return false;
+    if (normalize(readComposerElement(pending.composer)) !== normalize(pending.original)) return false;
+    captureOutboundSnapshot(pending);
+    if (!focusComposer(pending.composer) || !selectAllComposer(pending.composer)) return false;
+    pending.phase = 'prepared';
+    pending.error = '';
+    return true;
+  }
+  function armSend(requestId) {
+    var pending = state.pending;
+    if (!pending || text(requestId) !== pending.requestId || !pending.translated) return false;
+    if (!samePendingContext(pending)) return false;
+    if (normalize(readComposerElement(pending.composer)) !== normalize(pending.translated)) return false;
+    pending.phase = 'armed';
+    pending.enterSeen = false;
+    pending.wroteTranslated = true;
+    return true;
+  }
+  function collectOutgoing(pending) {
+    var result = [];
+    var scopeKey = pending && text(pending.sessionKey);
+    if (!scopeKey) return result;
+    function metadata(el) {
+      var holder = messageHolder(el);
+      var outer = messageOuter(el);
+      var nodes = [el, holder, outer];
+      var timestamp = '';
+      var order = '';
+      for (var i = 0; i < nodes.length && (!timestamp || !order); i += 1) {
+        timestamp = timestamp || attr(nodes[i], ['data-timestamp', 'data-timestamp-ms', 'data-message-timestamp', 'data-sent-at', 'data-created-at', 'datetime']);
+        order = order || attr(nodes[i], ['data-sequence', 'data-order', 'data-index']);
+      }
+      return { timestamp: timestamp, order: order };
+    }
+    messageNodes().forEach(function (el) {
+      if (semanticDirectionOf(el) !== 'out' || sessionKeyForElement(el) !== scopeKey) return;
+      var meta = metadata(el);
+      result.push({ key: messageStablePart(el), text: normalize(readText(el)), node: el, position: result.length, timestamp: meta.timestamp, order: meta.order });
+    });
+    result.forEach(function (item, index) { item.isTail = index === result.length - 1; });
+    return result;
+  }
+  function detectEvidence() {
+    var pending = state.pending;
+    if (!pending || pending.phase !== 'await-evidence' || !pending.baseline || !pending.translated || !samePendingSession(pending)) return false;
+    if (!pending.baselineSessionKey || pending.baselineSessionKey !== pending.sessionKey) return false;
+    var expected = normalize(pending.translated);
+    var current = collectOutgoing(pending);
+    var baselineCount = Number(pending.baselineCount);
+    if (!isFinite(baselineCount) || baselineCount < 0) baselineCount = pending.baseline.length;
+    function newerTimestamp(currentItem, oldItem) {
+      if (!currentItem || !oldItem || !currentItem.timestamp || !oldItem.timestamp) return false;
+      var currentNumber = Number(currentItem.timestamp);
+      var oldNumber = Number(oldItem.timestamp);
+      if (isFinite(currentNumber) && isFinite(oldNumber)) return currentNumber > oldNumber;
+      var currentDate = Date.parse(currentItem.timestamp);
+      var oldDate = Date.parse(oldItem.timestamp);
+      return isFinite(currentDate) && isFinite(oldDate) && currentDate > oldDate;
+    }
+    for (var i = 0; i < current.length; i += 1) {
+      var candidate = current[i];
+      if (candidate.text !== expected) continue;
+      var old = pending.baseline.filter(function (item) { return item.key === candidate.key; });
+      var sameNode = pending.baseline.filter(function (item) { return item.node === candidate.node; });
+      if (!old.length && !sameNode.length) {
+        // A new stable id is evidence only when it appeared in the new tail;
+        // prepended history must not settle the send.
+        if (candidate.position >= baselineCount && candidate.isTail) {
+          pending.evidence = true; pending.evidenceItem = candidate; return true;
+        }
+        continue;
+      }
+      // Reused DOM / stable id is not a send. Only an explicit newer timestamp
+      // can prove that the same id represents a newly delivered message.
+      var previous = old[0] || sameNode[0];
+      if (newerTimestamp(candidate, previous)) {
+        pending.evidence = true; pending.evidenceItem = candidate; return true;
+      }
+    }
+    return Boolean(pending.evidence);
+  }
+  function sentEvidence(requestId) {
+    var pending = state.pending;
+    if (!pending || text(requestId) !== pending.requestId || !samePendingSession(pending)) return false;
+    if (pending.phase !== 'await-evidence') return false;
+    return detectEvidence();
+  }
+  function clearDraft(requestId, errorString) {
+    var pending = state.pending;
+    if (!pending || !requestId || text(requestId) !== pending.requestId) return false;
+    if (errorString) {
+      var current = readComposerElement(pending.composer);
+      // 只有输入框仍是本次译文时才恢复原文；用户已输入新内容时绝不覆盖。
+      if (pending.wroteTranslated && normalize(current) === normalize(pending.translated)) writeComposer(pending.composer, pending.original);
+    }
+    state.pending = null;
+    removeChip();
+    if (errorString) {
+      var notice = { requestId: text(requestId), original: pending.original, translated: '', back: '', phase: 'error', error: text(errorString).slice(0, 240) };
+      state.pending = notice;
+      showChip();
+      state.pending = null;
+    }
+    return 'ok';
+  }
+  function restore(value) { return writeComposer(findComposer(), text(value == null ? '' : value)) ? 'ok' : 'no-composer'; }
 
-  /* ---------------------------- 键盘拦截 ---------------------------- */
+  /* ---------------------------- 键盘 / 点击 / 输入事件 ---------------------------- */
   function isComposerEvent(event) {
     var composer = findComposer();
-    if (!composer || !event.target) return false;
-    return event.target === composer || composer.contains(event.target);
+    return Boolean(composer && event && event.target && (event.target === composer || composer.contains(event.target)));
   }
-
+  function isSendButton(target) {
+    if (!target || !target.closest) return null;
+    var button = target.closest('button, [role="button"], [class*="send" i]');
+    if (!button || (button.closest && button.closest('.ct-signal-tr, .ct-signal-chip'))) return null;
+    var label = attr(button, ['aria-label', 'data-testid', 'data-action']) + ' ' + text(button.className || '') + ' ' + text(button.textContent || '');
+    return /send|发送|submit/i.test(label) ? button : null;
+  }
   function onKeyDown(event) {
-    try { handleKeyDown(event); } catch (error) { /* 注入脚本异常绝不能影响页面输入 */ }
+    try { handleKeyDown(event); } catch (error) { /* 注入脚本不得影响 Signal 原生输入 */ }
   }
-
   function handleKeyDown(event) {
     if (!bridgeReady()) return;
-    if (event.isComposing || event.keyCode === 229) return;
-    if (event.key === 'Enter' && Date.now() - lastCompositionAt < 260) return;
-    if (event.key === 'Escape' && state.draft) {
+    if (event.isComposing || event.keyCode === 229 || state.composing) return;
+    if (event.key === 'Enter' && Date.now() - state.lastCompositionAt < 260) return;
+    var pending = state.pending;
+    if (event.key === 'Escape' && pending) {
       event.preventDefault(); event.stopPropagation();
-      bridge({ type: 'cancel' });
+      cancelPending('escape', true);
       return;
     }
-    if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (!isComposerEvent(event)) return;
-    if (state.draft && state.draft.filled) {
-      // 主进程收到 commit 后会再发一次真实回车；这一次必须放行给 Signal 自己发送。
-      if (state.allowSend) {
-        state.allowSend = false;
-        clearTimeout(state.allowSendTimer);
+    if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || !isComposerEvent(event)) return;
+    if (pending) {
+      if (!samePendingContext(pending)) { event.preventDefault(); event.stopPropagation(); cancelPending('session-switch', true); return; }
+      if (pending.phase === 'armed' || pending.phase === 'await-evidence') {
+        if (normalize(readComposerElement(pending.composer)) === normalize(pending.translated) && pending.phase === 'armed') {
+          pending.phase = 'await-evidence'; pending.enterSeen = true;
+          return; // 仅这一回放行给 Signal 原生发送
+        }
+        event.preventDefault(); event.stopPropagation();
         return;
       }
-      // 第二次回车：交给主进程确认，再由主进程发真实回车。
       event.preventDefault(); event.stopPropagation();
-      state.allowSend = true;
-      clearTimeout(state.allowSendTimer);
-      state.allowSendTimer = setTimeout(function () { state.allowSend = false; }, 4000);
-      bridge({ type: 'commit' });
+      if (pending.phase === 'ready' || pending.phase === 'composing') requestCommit();
       return;
     }
-    var text = readComposer();
-    if (!text) return;
+    var value = readComposer();
+    if (!value || !shouldTranslate(value, false)) return;
     event.preventDefault(); event.stopPropagation();
-    bridge({ type: 'compose', text: text });
+    beginCompose(false);
   }
-
   function onClick(event) {
-    try { handleClick(event); } catch (error) { /* 忽略注入脚本异常 */ }
+    try { handleClick(event); } catch (error) { /* ignore */ }
   }
-
   function handleClick(event) {
-    if (!bridgeReady()) return;
-    if (!state.draft || !state.draft.filled) return;
-    var target = event.target && event.target.closest ? event.target.closest('button, [class*="module-composer__send"], [class*="send"]') : null;
-    if (!target) return;
-    // 用户直接点发送按钮：通知主进程按“已发出”结算。
-    bridge({ type: 'commit-click' });
+    var button = isSendButton(event.target);
+    if (!button) return;
+    var pending = state.pending;
+    if (pending) {
+      if (!bridgeReady()) return;
+      event.preventDefault(); event.stopPropagation();
+      if (pending.phase === 'ready' || pending.phase === 'composing') requestCommit();
+      return;
+    }
+    if (pending) return;
+    var value = readComposer();
+    if (!value || !shouldTranslate(value, false) || !bridgeReady()) return;
+    event.preventDefault(); event.stopPropagation();
+    beginCompose(false);
+  }
+  function onInput(event) {
+    if (state.internalWrite || !state.pending || !isComposerEvent(event)) return;
+    var pending = state.pending;
+    var value = readComposerElement(pending.composer);
+    // Signal 原生发送后通常会先清空 Quill，再异步插入出站气泡；在证据窗口内
+    // 空值是发送过程，不是用户编辑，不能提前清掉 pending。
+    if (pending.phase === 'await-evidence' && !value) return;
+    if ((pending.phase === 'prepared' || pending.phase === 'armed' || pending.phase === 'await-evidence') && normalize(value) === normalize(pending.translated)) return;
+    if (pending.phase === 'composing' && normalize(value) === normalize(pending.original)) return;
+    cancelPending('edit', true);
+  }
+  function onCompositionStart() { state.composing = true; }
+  function onCompositionEnd() { state.composing = false; state.lastCompositionAt = Date.now(); }
+  function checkPendingContext() {
+    var pending = state.pending;
+    if (!pending) return;
+    var composer = findComposer();
+    if (!composer || !pending.composer || !pending.composer.isConnected) return;
+    if (composer !== pending.composer || sessionKeyForElement(composer) !== pending.sessionKey) cancelPending('session-switch', true);
   }
 
-  /* ---------------------------- 对外接口 ---------------------------- */
+  /* ---------------------------- 对外接口与生命周期 ---------------------------- */
   var api = {
     version: VERSION,
     readComposer: readComposer,
-    focusComposer: focusComposer,
-    selectAllComposer: selectAllComposer,
+    focusComposer: function () { return focusComposer(); },
+    selectAllComposer: function () { return selectAllComposer(); },
     removeChip: removeChip,
     scan: scan,
-    status: function () {
-      return JSON.stringify({ version: VERSION, draft: Boolean(state.draft), translated: Object.keys(state.translated).length, composer: Boolean(findComposer()) });
-    },
+    beginCompose: function () { return beginCompose(true); },
+    prepareCommit: prepareCommit,
+    armSend: armSend,
+    sentEvidence: sentEvidence,
+    status: function () { return JSON.stringify({ version: VERSION, requestId: state.pending ? state.pending.requestId : '', phase: state.pending ? state.pending.phase : '', translated: Object.keys(state.translated).length, composer: Boolean(findComposer()) }); },
     applyConfig: function (config) {
+      var previousOwn = state.config.ownMessage;
+      var previousTarget = state.config.receiveTarget || state.config.target || '';
+      var previousSource = state.config.receiveSource || state.config.source || '';
+      var previousHistory = state.config.history;
       state.config = Object.assign({}, state.config, config || {});
+      var nextTarget = state.config.receiveTarget || state.config.target || '';
+      var nextSource = state.config.receiveSource || state.config.source || '';
+      var languageChanged = previousTarget !== nextTarget || previousSource !== nextSource;
+      state.configApplied = true;
       ensureStyle();
-      if (!state.config.autoTranslate) { state.requested = Object.create(null); }
-      scheduleScan();
-      return 'ok';
-    },
-    applyDraft: function (payload) {
-      var original = String(payload && payload.original || '');
-      var translated = String(payload && payload.translated || '');
-      state.draft = { original: original, translated: translated, back: String(payload && payload.back || ''), filled: false };
-      // 主进程通常已经通过 CDP 写入译文；这里再校验一次，避免编辑框被重新渲染后内容回退成原文。
-      if (normalize(readComposer()) !== normalize(translated)) {
-        var composer = findComposer();
-        if (composer) {
-          composer.focus();
-          try { document.execCommand('selectAll'); document.execCommand('insertText', false, translated); } catch (error) { /* 保底由主进程重试 */ }
+      if (languageChanged) {
+        state.translationGeneration = (Number(state.translationGeneration) || 0) + 1;
+        Object.keys(state.records).forEach(function (id) {
+          var record = state.records[id];
+          if (!record) return;
+          clearTimeout(record.requestTimer);
+          removeBox(record);
+          delete state.requested[id];
+          delete state.translated[id];
+        });
+        state.records = Object.create(null);
+        state.nodes = Object.create(null);
+        state.requested = Object.create(null);
+        state.translated = Object.create(null);
+        state.bootstrapped = false;
+      }
+      if (previousOwn !== state.config.ownMessage) {
+        state.requested = Object.create(null);
+        if (state.config.ownMessage === false) {
+          Object.keys(state.records).forEach(function (id) {
+            var record = state.records[id];
+            if (!record || !record.outbound) return;
+            clearTimeout(record.requestTimer);
+            record.translated = ''; record.error = '';
+            delete state.translated[id];
+            removeBox(record);
+          });
         }
       }
-      state.draft.filled = true;
-      showChip();
+      if (previousTarget !== nextTarget) {
+        Object.keys(state.records).forEach(function (id) {
+          var record = state.records[id];
+          if (!record || record.outbound) return;
+          clearTimeout(record.requestTimer);
+          record.translated = ''; record.error = '';
+          delete state.translated[id]; delete state.requested[id];
+          removeBox(record);
+        });
+      }
+      if (previousHistory !== state.config.history && state.config.history === false) {
+        Object.keys(state.records).forEach(function (id) {
+          var record = state.records[id];
+          if (!record || record.kind !== 'history') return;
+          clearTimeout(record.requestTimer);
+          delete state.requested[id];
+        });
+      }
+      Object.keys(state.records).forEach(function (id) {
+        var record = state.records[id];
+        if (record && record.translated) renderTranslation(record);
+      });
+      scheduleScan(0);
       return 'ok';
     },
-    clearDraft: function () {
-      state.draft = null;
-      removeChip();
-      return 'ok';
-    },
+    applyDraft: applyDraft,
+    clearDraft: clearDraft,
     applyTranslations: applyTranslations,
     diagnose: function () {
       var composer = findComposer();
       return JSON.stringify({
         version: VERSION,
         bridge: bridgeReady(),
-        composer: composer ? { tag: composer.tagName, cls: String(composer.className || '').slice(0, 120), editable: Boolean(composer.isContentEditable) } : null,
+        composer: composer ? { tag: composer.tagName, cls: text(composer.className || '').slice(0, 160), editable: Boolean(composer.isContentEditable), testId: attr(composer, ['data-testid']) } : null,
         messages: messageNodes().length,
         translated: Object.keys(state.translated).length,
-        draft: Boolean(state.draft)
+        requestId: state.pending ? state.pending.requestId : '',
+        phase: state.pending ? state.pending.phase : ''
       });
     },
-    restore: function (text) {
-      var composer = findComposer();
-      if (!composer) return 'no-composer';
-      composer.focus();
-      try {
-        document.execCommand('selectAll');
-        document.execCommand('insertText', false, String(text == null ? '' : text));
-      } catch (error) { /* 恢复失败时保持原样，不阻塞后续操作 */ }
-      removeChip();
-      return 'ok';
-    },
+    restore: restore,
     destroy: function () {
+      if (state.destroyed) return 'ok';
+      state.destroyed = true;
       document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('click', onClick, true);
+      document.removeEventListener('input', onInput, true);
+      document.removeEventListener('compositionstart', onCompositionStart, true);
+      document.removeEventListener('compositionend', onCompositionEnd, true);
+      window.removeEventListener('resize', positionChip);
+      window.removeEventListener('scroll', positionChip, true);
       if (state.observer) state.observer.disconnect();
+      clearTimeout(state.scanTimer); clearTimeout(state.evidenceTimer);
       removeChip();
       state.observer = null;
       return 'ok';
@@ -419,13 +1075,18 @@
   ensureStyle();
   document.addEventListener('keydown', onKeyDown, true);
   document.addEventListener('click', onClick, true);
+  document.addEventListener('input', onInput, true);
+  document.addEventListener('compositionstart', onCompositionStart, true);
+  document.addEventListener('compositionend', onCompositionEnd, true);
   window.addEventListener('resize', positionChip);
   window.addEventListener('scroll', positionChip, true);
-  if (state.observer) state.observer.disconnect();
-  state.observer = new MutationObserver(scheduleScan);
-  state.observer.observe(document.body || document.documentElement, { childList: true, subtree: true, characterData: true });
+  state.observer = new MutationObserver(function () {
+    scheduleScan();
+    if (state.pending && state.pending.phase === 'await-evidence') detectEvidence();
+  });
+  state.observer.observe(document.body || document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class', 'data-testid', 'data-message-id', 'data-id'] });
   window.__ctSignal = api;
-  setTimeout(scan, 600);
+  scheduleScan(600);
   bridge({ type: 'ready', version: VERSION });
   return 'ok';
 })();

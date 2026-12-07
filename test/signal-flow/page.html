@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Signal chat-flow local fixture</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; width: 100%; height: 100%; }
+    body {
+      overflow: hidden;
+      background: #17181b;
+      color: #e9edf2;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    .module-conversation {
+      position: absolute;
+      inset: 0 0 112px;
+      overflow: auto;
+      padding: 26px 34px 40px;
+      background: #1b1d21;
+    }
+    .module-message__wrapper {
+      display: block;
+      width: 100%;
+      margin: 12px 0;
+    }
+    .module-message {
+      display: flex;
+      width: 100%;
+    }
+    .module-message--incoming { justify-content: flex-start; }
+    .module-message--outgoing { justify-content: flex-end; }
+    .module-message__container {
+      width: fit-content;
+      max-width: 76%;
+      padding: 9px 13px 10px;
+      border-radius: 14px;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, .22);
+    }
+    .module-message__container--incoming { background: #30343b; }
+    .module-message__container--outgoing { background: #275a91; }
+    .module-message__text {
+      min-height: 18px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    .module-message__container--outgoing .module-message__text { color: #f4f8ff; }
+    .module-composition-input {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      min-height: 112px;
+      padding: 18px 30px 24px;
+      background: #25282d;
+      border-top: 1px solid #353a43;
+    }
+    .module-composition-input__input {
+      width: 100%;
+      min-height: 60px;
+      padding: 0;
+      border: 1px solid #4c5563;
+      border-radius: 12px;
+      background: #1c1f24;
+      outline: none;
+    }
+    .module-composition-input__input:focus-within {
+      border-color: #6ba9ef;
+      box-shadow: 0 0 0 2px rgba(107, 169, 239, .2);
+    }
+    .ql-container {
+      min-height: 58px;
+      border: 0;
+      font-size: 15px;
+    }
+    .ql-editor {
+      min-height: 58px;
+      padding: 17px 18px;
+      outline: none;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      line-height: 1.45;
+    }
+    .ql-editor:empty::before {
+      content: attr(data-placeholder);
+      color: #7f8997;
+      pointer-events: none;
+    }
+    #textarea-composer {
+      display: none;
+      width: 100%;
+      min-height: 58px;
+      resize: none;
+      border: 0;
+      padding: 17px 18px;
+      outline: none;
+      background: transparent;
+      color: #e9edf2;
+      font: inherit;
+      line-height: 1.45;
+    }
+    .ct-signal-tr {
+      display: block;
+      margin-top: 6px;
+      color: #9ed6ff;
+      font-size: 13px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div class="ConversationPanel"><div class="ConversationPanel">
+  <div class="ConversationView__header"><div class="module-ConversationHeader__header__info__title">Local test chat</div></div>
+  <div class="ConversationView__pane"><div class="ConversationView__timeline--container"><div class="ConversationView__timeline">
+  <main class="module-conversation module-timeline__messages__container" id="conversation" aria-label="Signal conversation">
+    <div class="module-message__wrapper" role="article" data-testid="1700000000001">
+      <div
+        class="module-message module-message--incoming"
+        data-testid="1700000000001"
+        role="row"
+      >
+        <div
+          class="module-message__container module-message__container--incoming"
+          id="message-accessibility-contents:incoming-long"
+          role="row"
+        >
+          <div class="module-message__text" dir="auto">This is a deliberately long English Signal message used only by the local end to end test. It stays visible as the original while the Chinese translation is rendered directly below it. No contact, account, network request, or external translation service is involved.</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="module-message__wrapper" role="article" data-testid="1700000000002">
+      <div
+        class="module-message module-message--outgoing"
+        data-testid="1700000000002"
+        role="row"
+      >
+        <div
+          class="module-message__container module-message__container--outgoing"
+          id="message-accessibility-contents:seed-outgoing"
+          data-seed="true"
+          role="row"
+        >
+          <div class="module-message__text" dir="auto">Hello, this is a local Signal send confirmation test.</div>
+        </div>
+      </div>
+    </div>
+  </main>
+  </div></div>
+
+  <div class="ConversationView__composition-area">
+  <section class="module-composition-input" aria-label="Message composer">
+    <div
+      class="module-composition-input__input"
+      data-testid="CompositionInput"
+      data-enabled="true"
+    >
+      <div class="ql-container">
+        <div
+          class="ql-editor"
+          id="quill-composer"
+          contenteditable="true"
+          role="textbox"
+          data-placeholder="Message"
+          aria-label="Message"
+        ></div>
+      </div>
+      <textarea
+        id="textarea-composer"
+        aria-label="Message"
+        rows="2"
+      ></textarea>
+    </div>
+  </section>
+  </div></div></div></div>
+
+  <script>
+    'use strict';
+
+    window.__nativeSends = [];
+    window.__nativeSendEnabled = true;
+
+    const conversation = document.getElementById('conversation');
+    const quillComposer = document.getElementById('quill-composer');
+    const textareaComposer = document.getElementById('textarea-composer');
+    let composerMode = 'quill';
+    let outgoingSequence = 0;
+
+    function activeComposer() {
+      return composerMode === 'textarea' ? textareaComposer : quillComposer;
+    }
+
+    function readComposer(element = activeComposer()) {
+      if (!element) return '';
+      if (element.tagName === 'TEXTAREA') return String(element.value || '');
+      return String(element.innerText || element.textContent || '');
+    }
+
+    function clearComposer(element = activeComposer()) {
+      if (!element) return;
+      if (element.tagName === 'TEXTAREA') element.value = '';
+      else element.textContent = '';
+    }
+
+    function addOutgoing(text) {
+      outgoingSequence += 1;
+      const messageId = `sent-${outgoingSequence}`;
+      const wrapper = document.createElement('div');
+      wrapper.className = 'module-message__wrapper';
+      wrapper.setAttribute('role', 'article');
+      wrapper.dataset.testid = String(Date.now() + outgoingSequence);
+
+      const message = document.createElement('div');
+      message.className = 'module-message module-message--outgoing';
+      message.dataset.testid = wrapper.dataset.testid;
+      message.setAttribute('role', 'row');
+
+      const bubble = document.createElement('div');
+      bubble.className = 'module-message__container module-message__container--outgoing';
+      bubble.id = `message-accessibility-contents:${messageId}`;
+      bubble.setAttribute('role', 'row');
+      bubble.dataset.messageId = messageId;
+
+      const body = document.createElement('div');
+      body.className = 'module-message__text';
+      body.setAttribute('dir', 'auto');
+      body.textContent = text;
+
+      bubble.appendChild(body);
+      message.appendChild(bubble);
+      wrapper.appendChild(message);
+      conversation.appendChild(wrapper);
+      conversation.scrollTop = conversation.scrollHeight;
+      window.__nativeSends.push(text);
+    }
+
+    function onComposerKeyDown(event) {
+      if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.defaultPrevented) return;
+      const composer = activeComposer();
+      const text = readComposer(composer).trim();
+      if (!text) return;
+      event.preventDefault();
+      if (window.__nativeSendEnabled !== false) {
+        addOutgoing(text);
+        clearComposer(composer);
+      }
+    }
+
+    quillComposer.addEventListener('keydown', onComposerKeyDown);
+    textareaComposer.addEventListener('keydown', onComposerKeyDown);
+
+    window.__setComposerMode = function (mode) {
+      composerMode = mode === 'textarea' ? 'textarea' : 'quill';
+      clearComposer(quillComposer);
+      clearComposer(textareaComposer);
+      quillComposer.style.display = composerMode === 'quill' ? 'block' : 'none';
+      textareaComposer.style.display = composerMode === 'textarea' ? 'block' : 'none';
+      activeComposer().focus();
+      return composerMode;
+    };
+
+    window.__setComposerMode('quill');
+  </script>
+</body>
+</html>

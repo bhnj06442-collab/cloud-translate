@@ -180,30 +180,27 @@ function listTargets(port, timeoutMs = 2000) {
   });
 }
 
-function pickChatTarget(targets) {
-  const pages = (targets || []).filter((item) => item && item.type === 'page' && item.webSocketDebuggerUrl);
-  if (!pages.length) return null;
-  const scored = pages.map((item) => {
-    const url = String(item.url || '');
-    const title = String(item.title || '');
-    let score = 0;
-    if (/signal/i.test(title)) score += 6;
-    if (/signal/i.test(url)) score += 3;
-    if (/^file:/i.test(url)) score += 2; // Signal 的聊天界面来自打包内的本地页面
-    if (/devtools/i.test(url)) score -= 10;
-    return { item, score };
-  }).sort((a, b) => b.score - a.score);
-  return scored[0].item;
+function pickChatTarget(targets, { expectedPageUrl, port } = {}) {
+  if (!expectedPageUrl || !Number.isInteger(port)) return null;
+  const pages = (targets || []).filter(item => {
+    try {
+      const page = new URL(item.url), expected = new URL(expectedPageUrl), ws = new URL(item.webSocketDebuggerUrl);
+      const samePath = process.platform === 'win32' ? page.pathname.toLowerCase() === expected.pathname.toLowerCase() : page.pathname === expected.pathname;
+      return item.type === 'page' && page.protocol === 'file:' && expected.protocol === 'file:' && !page.hostname && samePath &&
+        ws.protocol === 'ws:' && ['localhost', '127.0.0.1', '[::1]'].includes(ws.hostname) && Number(ws.port) === port && !ws.username && !ws.password;
+    } catch { return false; }
+  });
+  return pages.length === 1 ? pages[0] : null;
 }
 
 /** 等 Signal 的聊天页面出现在调试端口上。 */
-async function waitForChatTarget(port, { timeoutMs = 30000, intervalMs = 400 } = {}) {
+async function waitForChatTarget(port, { timeoutMs = 30000, intervalMs = 400, expectedPageUrl } = {}) {
   const startedAt = Date.now();
   let lastError = null;
   while (Date.now() - startedAt < timeoutMs) {
     try {
       const targets = await listTargets(port);
-      const target = pickChatTarget(targets);
+      const target = pickChatTarget(targets, { expectedPageUrl, port });
       if (target) return target;
     } catch (error) { lastError = error; }
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
@@ -300,8 +297,8 @@ class CdpSession {
 }
 
 /** 建立到 Signal 聊天页面的注入会话，并打开页面 → 主进程的回传绑定。 */
-async function openChatSession(port, { bindingName = '__ctBridge', timeoutMs = 30000 } = {}) {
-  const target = await waitForChatTarget(port, { timeoutMs });
+async function openChatSession(port, { bindingName = '__ctBridge', timeoutMs = 30000, expectedPageUrl } = {}) {
+  const target = await waitForChatTarget(port, { timeoutMs, expectedPageUrl });
   const session = await CdpSession.connect(target.webSocketDebuggerUrl);
   await session.send('Runtime.enable', {}, 10000);
   await session.send('Runtime.addBinding', { name: bindingName }, 10000).catch(() => null);

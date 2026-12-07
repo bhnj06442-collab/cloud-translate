@@ -2,46 +2,96 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <title>Signal 聊天页模拟</title>
+  <title>Signal 页面语义夹具</title>
   <style>
     body { margin: 0; height: 100vh; background: #1b1b1d; color: #e9e9e9; font-family: system-ui, "Microsoft YaHei", sans-serif; }
-    .module-conversation { position: absolute; inset: 0 0 90px 0; padding: 20px; overflow: auto; }
-    .module-message__container { margin: 10px 0; max-width: 70%; }
-    .module-message__container--outgoing { margin-left: auto; background: #2c6bed; padding: 8px 10px; border-radius: 10px; }
-    .module-message__container--incoming { background: #3a3a3c; padding: 8px 10px; border-radius: 10px; }
-    .module-message__text { font-size: 14px; }
-    .module-composer { position: absolute; left: 0; right: 0; bottom: 0; height: 90px; padding: 16px; background: #2a2a2c; }
-    .module-composer__input { min-height: 34px; background: #3a3a3c; border-radius: 10px; padding: 8px 12px; outline: none; }
+    .module-conversation { position: absolute; inset: 0 0 122px 0; padding: 20px; overflow: auto; }
+    .module-message__container-outer { margin: 10px 0; }
+    .module-message__container { max-width: 70%; padding: 8px 10px; border-radius: 10px; }
+    .module-message__container--outgoing { margin-left: auto; background: #2c6bed; }
+    .module-message__container--incoming { background: #3a3a3c; }
+    .module-message__text { font-size: 14px; white-space: pre-wrap; }
+    .module-composer { position: absolute; left: 0; right: 0; bottom: 0; height: 90px; padding: 16px; background: #2a2a2c; display: flex; gap: 10px; align-items: center; }
+    [data-testid="CompositionInput"] { flex: 1; min-width: 0; }
+    .ql-editor { min-height: 34px; background: #3a3a3c; border-radius: 10px; padding: 8px 12px; outline: none; }
+    .module-composer__send { height: 34px; padding: 0 14px; border: 0; border-radius: 9px; background: #4b8dff; color: white; }
     .module-attachment-preview { position: fixed; inset: 40px 120px; background: #262628; border-radius: 12px; padding: 16px; z-index: 20; }
     .module-attachment-preview__caption { min-height: 36px; background: #3a3a3c; border-radius: 8px; padding: 8px 12px; outline: none; margin-top: 12px; }
   </style>
 </head>
 <body>
-  <div class="module-conversation" id="conversation">
-    <div class="module-message__container module-message__container--incoming" id="incoming-1">
-      <div class="module-message__text" dir="auto">Hi, this is Bella. I hope I didn't call the wrong number.</div>
+  <div class="module-conversation" id="conversation" data-conversation-id="chat-1" role="main">
+    <div class="module-message__container-outer" data-testid="1001">
+      <div class="module-message__container module-message__container--incoming" id="incoming-1" role="row">
+        <div class="module-message__text module-message__text--incoming" dir="auto"><span dir="auto">Hi, this is </span><span dir="auto">Bella. 👋</span><button type="button" class="message-action"><span dir="auto">React</span></button></div>
+      </div>
     </div>
-    <div class="module-message__container module-message__container--outgoing" id="outgoing-1">
-      <div class="module-message__text" dir="auto">Hello Bella, nice to meet you.</div>
+    <div class="module-message__container-outer" data-testid="1002">
+      <div class="module-message__container module-message__container--outgoing" id="outgoing-1" role="row">
+        <div class="module-message__text module-message__text--outgoing" dir="auto">Hello Bella, nice to meet you.</div>
+      </div>
+    </div>
+    <div class="module-message__container-outer" data-testid="1003">
+      <div class="module-message__container module-message__container--incoming" id="incoming-2" role="row">
+        <div class="module-message__text module-message__text--incoming" dir="auto">See you tomorrow at nine.</div>
+      </div>
     </div>
   </div>
-  <div class="module-composer">
-    <div class="module-composer__input" id="signal-composer" contenteditable="true" role="textbox"></div>
+  <div class="module-composer" data-conversation-id="chat-1">
+    <div data-testid="CompositionInput" data-enabled="true">
+      <div class="ql-editor" id="signal-composer" contenteditable="true" role="textbox" aria-label="Message"></div>
+    </div>
+    <button class="module-composer__send" id="send-button" type="button" aria-label="Send message">发送</button>
   </div>
   <script>
-    // 页面自身行为：输入框回车即发送（注入脚本应拦住第一次回车）。
     window.__sent = [];
-    document.getElementById('signal-composer').addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' && !event.defaultPrevented) {
-        window.__sent.push(document.getElementById('signal-composer').innerText.trim());
+    window.__nativeSendSawOpenEvent = false;
+    window.__messageSeed = 2000;
+    const list = document.getElementById('conversation');
+    const editor = document.getElementById('signal-composer');
+    const sendButton = document.getElementById('send-button');
+
+    window.addSignalMessage = function (value, outgoing, id) {
+      const outer = document.createElement('div');
+      outer.className = 'module-message__container-outer';
+      outer.dataset.testid = String(id || (++window.__messageSeed));
+      const row = document.createElement('div');
+      row.className = 'module-message__container ' + (outgoing ? 'module-message__container--outgoing' : 'module-message__container--incoming');
+      row.setAttribute('role', 'row');
+      const body = document.createElement('div');
+      body.className = 'module-message__text ' + (outgoing ? 'module-message__text--outgoing' : 'module-message__text--incoming');
+      body.dir = 'auto';
+      body.textContent = value;
+      row.appendChild(body);
+      outer.appendChild(row);
+      list.appendChild(outer);
+      return body;
+    };
+    window.sendFromSignal = function () {
+      const value = editor.innerText.trim();
+      if (!value) return false;
+      window.__sent.push(value);
+      window.addSignalMessage(value, true);
+      editor.innerText = '';
+      return true;
+    };
+    editor.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && !event.shiftKey && !event.defaultPrevented) {
+        if (event.isComposing || event.keyCode === 229) return;
+        window.__nativeSendSawOpenEvent = true;
+        event.preventDefault();
+        window.sendFromSignal();
       }
     });
-    // 附件预览层：发 GIF 时的文案框。
+    sendButton.addEventListener('click', (event) => {
+      if (!event.defaultPrevented) window.sendFromSignal();
+    });
     window.openAttachmentPreview = function () {
       if (document.getElementById('attachment')) return;
       const box = document.createElement('div');
       box.className = 'module-attachment-preview';
       box.id = 'attachment';
+      box.dataset.conversationId = 'chat-1';
       box.innerHTML = '<div class="module-attachment-preview__caption" id="attachment-caption" contenteditable="true" aria-label="Add a message"></div>';
       document.body.appendChild(box);
     };

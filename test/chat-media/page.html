@@ -14,6 +14,10 @@
     #media-dialog { position: fixed; inset: 60px 120px; background: #202c33; border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 12px; z-index: 50; }
     #caption { min-height: 40px; background: #2a3942; border-radius: 8px; padding: 8px 10px; outline: none; }
     #media-send { align-self: flex-end; background: #00a884; color: #fff; border: 0; border-radius: 50%; width: 44px; height: 44px; font-size: 18px; cursor: pointer; }
+    #media-footer-preview { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+    #media-footer-preview [data-testid="media-preview"] { width: 64px; height: 42px; overflow: hidden; border-radius: 6px; background: #000; }
+    #media-footer-preview [data-testid="media-preview"] img { width: 100%; height: 100%; object-fit: cover; }
+    #media-footer-send { align-self: flex-end; background: #00a884; color: #fff; border: 0; border-radius: 50%; width: 44px; height: 44px; font-size: 18px; cursor: pointer; }
   </style>
 </head>
 <body>
@@ -54,6 +58,7 @@
       for (const node of targets) node.replaceWith(emojiNodes(node.nodeValue));
     }
     function readRich(el) {
+      if (el && /^(TEXTAREA|INPUT)$/.test(el.tagName || '')) return String(el.value || '').replace(/\u200b/g, '').trim();
       let output = '';
       const walk = (node) => {
         for (const child of node.childNodes) {
@@ -76,8 +81,12 @@
     };
     // 模拟 WhatsApp 媒体预览层：回车或点绿色按钮 = 带着文案发送 GIF。
     function sendMedia() {
+      if (window.__suppressMediaSend) { window.__sendMediaAttempts = (window.__sendMediaAttempts || 0) + 1; return; }
       const caption = document.getElementById('caption');
-      const dialog = document.getElementById('media-dialog');
+      const dialog = document.getElementById('media-dialog') || document.getElementById('media-footer-preview');
+      window.__sendMediaTrace = window.__sendMediaTrace || [];
+      window.__sendMediaTrace.push({ hasCaption: Boolean(caption), hasPreview: Boolean(dialog) });
+      if (!caption) return false;
       const text = readRich(caption);
       const bubble = document.createElement('div');
       bubble.className = 'message-out';
@@ -89,18 +98,59 @@
       bubble.appendChild(span);
       document.getElementById('bubbles').appendChild(bubble);
       window.__lastSentCaption = text;
-      caption.textContent = '';
+      if (/^(TEXTAREA|INPUT)$/.test(caption.tagName || '')) caption.value = '';
+      else caption.textContent = '';
       if (dialog) dialog.remove();
     }
     window.__sendMedia = sendMedia;
-    for (const id of ['caption', 'chat-composer']) {
-      const box = document.getElementById(id);
-      box.addEventListener('input', () => renderEmoji(box));
+    window.__addOutgoing = function(text) {
+      const bubble = document.createElement('div');
+      bubble.className = 'message-out'; bubble.dataset.id = 'noise_' + Date.now();
+      const span = document.createElement('span'); span.className = 'selectable-text';
+      span.setAttribute('data-pre-plain-text', '[10:01, 2026/12/7] 我: ');
+      span.textContent = String(text || ''); bubble.appendChild(span);
+      document.getElementById('bubbles').appendChild(bubble);
+      return true;
+    };
+    window.__captionInputs = 0;
+    function bindCaption(box) {
+      box.addEventListener('input', () => {
+        window.__captionInputs += 1;
+        if (box.isContentEditable) renderEmoji(box);
+      });
+      box.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' && !event.defaultPrevented && !event.shiftKey) { event.preventDefault(); sendMedia(); }
+      });
     }
-    document.getElementById('caption').addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' && !event.defaultPrevented && !event.shiftKey) { event.preventDefault(); sendMedia(); }
-    });
-    document.getElementById('media-send').addEventListener('click', () => sendMedia());
+    bindCaption(document.getElementById('caption'));
+    document.getElementById('chat-composer').addEventListener('input', () => renderEmoji(document.getElementById('chat-composer')));
+    window.__setCaptionMode = function(mode) {
+      const old = document.getElementById('caption');
+      if (!old) return false;
+      const value = readRich(old);
+      const next = mode === 'textarea' ? document.createElement('textarea') : document.createElement('div');
+      next.id = 'caption'; next.setAttribute('aria-label', 'Add a caption');
+      if (mode === 'textarea') { next.rows = 2; next.style.cssText = 'min-height:40px;background:#2a3942;color:#e9edef;border:0;border-radius:8px;padding:8px 10px;outline:none;resize:none;'; next.value = value; }
+      else { next.contentEditable = 'true'; next.style.cssText = old.style.cssText; next.appendChild(emojiNodes(value)); }
+      old.replaceWith(next); bindCaption(next); return true;
+    };
+    function bindMediaSend(button) { if (button) button.addEventListener('click', () => sendMedia()); }
+    bindMediaSend(document.getElementById('media-send'));
+    window.__setPreviewMode = function(mode) {
+      if (mode !== 'footer') return false;
+      const oldDialog = document.getElementById('media-dialog');
+      const oldCaption = document.getElementById('caption');
+      if (!oldDialog || !oldCaption) return false;
+      const footer = document.querySelector('#main footer');
+      const preview = document.createElement('div');
+      preview.id = 'media-footer-preview'; preview.className = 'media-preview'; preview.setAttribute('data-testid', 'composer-preview');
+      preview.innerHTML = '<div data-testid="media-preview"><img alt="GIF preview" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></div>';
+      const caption = document.createElement('div');
+      caption.id = 'caption'; caption.contentEditable = 'true'; caption.setAttribute('aria-label', '添加图注');
+      preview.appendChild(caption);
+      const send = document.createElement('button'); send.id = 'media-footer-send'; send.setAttribute('aria-label', '发送'); send.textContent = '➤';
+      oldDialog.remove(); footer.append(preview, send); bindCaption(caption); bindMediaSend(send); return true;
+    };
   </script>
 </body>
 </html>

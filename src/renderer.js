@@ -15,6 +15,7 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { v: 2, separate: false, enterTranslate: true, confirm: true, blockChinese: true, noPunctuation: false, stripPeriod: false, sendTarget: 'en-US', boxStyle: 'compact-back', autoTranslate: true, history: true, ownMessage: true, receiveSource: 'auto', readTarget: 'zh-CN', showActions: true, divider: true, fontFamily: '', fontSize: 15, color: '', bold: false, italic: false };
 
 const RELEASE_NOTES = {
+  '1.0.74': { summary: 'WhatsApp 的 GIF 文案不再叠写译文；Signal 的气泡翻译与回车发送回到聊天页内。', items: ['WhatsApp：第一次回车或点媒体发送只预览译文，原文保留；确认后才替换文案，防止原文后反复追加译文或表情。', 'Signal：可见聊天消息的译文显示在对应气泡的原文下方，历史消息分批处理；显示和语言使用原有翻译设置。', 'Signal：打开回车翻译和二次确认时，第一次回车预览原文、译文和按设置提供的回翻，第二次回车才发送。Esc 取消，不弹独立窗口。', '发送翻译只有观察到对应的新出站气泡才结算；取消、确认前修改或无法核对发送结果均不扣本次发送字符。'] },
   '1.0.73': { summary: '带表情符号的文案与消息现在都能正常翻译，表情不会再丢失。', items: ['修复 WhatsApp / Telegram 把输入框表情渲染成图片后读不到文字、导致“带表情就翻译失败”的问题。', '读取输入框改为按节点解析，文本与图片 alt 一起读，原文、译文、回翻、出站比对全部统一。', '比对增加表情容错：去掉表情后文字一致即判定写入成功，不再误报“无法写入文案输入框”。', '翻译线路若丢掉表情，会自动把原文表情补回译文；组合表情按字素簇整体保留，不会被拆散。', '普通聊天输入框带表情时不再被误判为“原文已修改”而关闭确认框。', 'Signal 页面脚本同步改为按节点读取，表情同样不会漏。'] },
   '1.0.72': { summary: '修复 Signal 输入框打不出字，GIF / 图片文案补齐二次确认卡片。', items: ['Signal 输入框可以正常打字了：跨进程挂载的子窗口此前收不到激活消息，Chromium 认为窗口未激活就丢弃键盘和输入法事件；现在由原生宿主补发 WM_ACTIVATE、WM_SETFOCUS 并真正设置焦点。', '挂载完成、切回 Signal 标签、翻译器窗口重新获得焦点时都会自动补激活；后台低频校正，已激活时立即返回，不会抢焦点。', '发 GIF / 图片时文案翻译后弹出二次确认卡片，显示原文、待发送译文和回翻结果，再按回车或点“发送”才真正发出。', '直接点媒体发送按钮同样先翻译再弹卡片，确认后才发出，不会把中文文案跟着图片一起发出去。', '修复媒体草稿回翻静默中断导致卡片一直停在“回翻中、发送不可点”的问题，回翻、发送、结算全链路恢复。', '媒体文案卡片里可以修改译文，修改后自动重新回翻；只有消息真正发出才结算字符。'] },
   '1.0.71': { summary: '发 GIF / 图片时的文案现在也会先翻译再发送，并修复 Signal 无法翻译与输入框失灵。', items: ['所有应用识别媒体预览层里的文案输入框：WhatsApp、Telegram、Signal 发 GIF/图片时，文案会先翻译再发出。','文案框按回车先翻译并等待二次确认，再按回车才发出；直接点发送按钮也会先翻译文案再自动发送。','媒体文案只在确认发出后结算字符，取消预览或未确认都不扣额度。','修复 Signal 页面重载后注入绑定失效导致回车被吞、消息发不出去的问题，绑定丢失时完全放行回车。','Signal 中文输入法提交候选词的回车不再被拦截，确认提示条不再挡住输入框点击。','扩大 Signal 消息识别范围，链接预览卡片里的文字也能翻译；附件文案框同样支持翻译。'] },
@@ -1202,6 +1203,7 @@ async function startSignalTab(tab) {
   const host = embeddedViews.get(tab?.id);
   if (!tab?.native || !host) return;
   if (!api.openSignalAccount) { applyNativeState(tab, 'unsupported'); return; }
+  if (typeof pushChatConfig === 'function') pushChatConfig(tab);
   applyNativeState(tab, 'starting');
   const result = await Promise.resolve(api.openSignalAccount(nativeHostPlacement(tab, host))).catch((error) => ({ ok: false, error: error?.message }));
   if (!embeddedTabs.has(tab.id)) return;
@@ -1235,6 +1237,7 @@ async function installSignalForTab(tab) {
 function handleNativeState(payload = {}) {
   const tab = embeddedTabs.get(payload.tabId);
   if (!tab?.native) return;
+  if (payload.translationNotice) { if (tab.id === activeEmbeddedTab) toast(payload.translationNotice, 'warn'); return; }
   if (payload.state === 'embedded' && tab.nativeState !== 'embedded' && tab.id === activeEmbeddedTab) toast(`${tab.customName || tab.name} 已嵌入当前标签`, 'success');
   applyNativeState(tab, payload.state, payload.message || '');
 }
@@ -1478,8 +1481,7 @@ function bindAppCenter() {
     const result = await Promise.resolve(api.translateSignalComposer?.({ tabId: tab.id })).catch((error) => ({ ok: false, error: error?.message }));
     if (button) button.disabled = false;
     if (!result?.ok) toast(result?.error || 'Signal 翻译失败', 'warn');
-    else if (result.mode === 'inline') toast('译文已填入 Signal 输入框，回车再次确认发送', 'success');
-    else toast('翻译已完成，请在确认条中确认发送', 'success');
+    // 翻译中的状态、回翻和发送都由当前聊天输入框上方的确认条显示。
   });
   $('#embeddedTranslateToggle').addEventListener('click', () => {
     const panel = $('#embeddedAppPanel');

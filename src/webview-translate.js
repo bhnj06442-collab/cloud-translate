@@ -33,7 +33,8 @@ const state = {
   ui: null,
   split: emptySplit(),
   mediaDraft: null,
-  mediaBusy: false
+  mediaBusy: false,
+  mediaGeneration: 0
 };
 const MAX_PARALLEL = 4;
 const OUTBOUND_TIMEOUT = 20000;
@@ -67,15 +68,11 @@ function firstMatch(root, selectors) {
 function buttonFrom(element) { return element ? (element.closest('button,[role="button"]') || element) : null; }
 function clamp(value, min, max) { return Math.min(Math.max(value, min), Math.max(min, max)); }
 function normalize(text) { return String(text || '').replace(/\s+/g, ' ').trim(); }
-/* WhatsApp / Telegram 会把输入框里的表情符号渲染成 <img alt="😀">，innerText 读不到，
- * 直接比对就会误判“写入失败”或“原文已修改”。这里统一去掉表情再比一次作为兜底。 */
-const EMOJI_RE = /[\p{Extended_Pictographic}\uFE0F\u200D\u{1F3FB}-\u{1F3FF}]/gu;
-function stripEmoji(text) { return String(text || '').replace(EMOJI_RE, '').replace(/\s+/g, ' ').trim(); }
+/* WhatsApp / Telegram 会把表情符号渲染成 <img alt="😀">。比较时必须读回 alt，
+ * 不能“去掉 emoji 再比”，否则缺一个表情也会被误判为写入成功并继续出站。 */
 function sameComposerText(left, right) {
-  if (normalize(left) === normalize(right)) return true;
-  const a = stripEmoji(left); const b = stripEmoji(right);
-  if (!a && !b) return true;
-  return Boolean(a) && a === b;
+  const clean = (value) => String(value ?? '').replace(/\r\n?/g, '\n').replace(/\u200b|\u200e|\u200f/g, '').trim();
+  return clean(left) === clean(right);
 }
 
 const ADAPTERS = {
@@ -746,12 +743,44 @@ function ensureChatSplit() {
   }
 }
 
+function mediaForDraft(draft) {
+  if (!draft?.media || draft.closed) return null;
+  const current = mediaComposer();
+  if (!current?.box) return null;
+  if (current.box === draft.mediaBox) return current;
+  // React/Lexical 可能在同一预览层重挂载编辑器；只接受同一 scope 且仍为原文的替身。
+  if (draft.mediaScope && current.scope === draft.mediaScope && sameComposerText(composerText(current.box), draft.original)) {
+    draft.mediaBox = current.box;
+    return current;
+  }
+  return null;
+}
+
+function cancelMediaDraft(draft, reason = '用户取消') {
+  if (!draft || draft.closed) return;
+  draft.closed = true; draft.cancelled = true;
+  clearTimeout(draft.editTimer); clearTimeout(draft.waitTimer); clearTimeout(draft.pollTimer);
+  if (state.confirm === draft) state.confirm = null;
+  if (state.mediaDraft === draft) state.mediaDraft = null;
+  cancelOpenTokens(draft);
+  if (state.confirm === null) renderConfirm();
+  focusComposerSoon();
+  if (reason && reason !== '用户取消') toast(reason, true);
+}
+
+function cancelClosedMediaDraft() {
+  const draft = state.mediaDraft;
+  if (!draft || draft.closed || draft.sending || draft.waiting) return;
+  if (!mediaForDraft(draft)) cancelMediaDraft(draft, '媒体预览已关闭，未发送');
+}
+
 function scan() {
   state.scanTimer = null;
   const current = adapter();
   if (!current || !state.config?.enabled) return;
   ensureStyles();
   ensureChatSplit();
+  cancelClosedMediaDraft();
   const key = current.chatKey();
   if (key !== state.chatKey) {
     if (state.confirm && state.confirm.chatKey && state.confirm.chatKey !== key) closeConfirm('聊天已切换');
@@ -800,6 +829,7 @@ function scan() {
 function scheduleScan(delay = 220) { if (!state.scanTimer) state.scanTimer = setTimeout(scan, delay); }
 function resetAll() {
   closeConfirm('翻译设置已变化');
+  if (state.mediaDraft) cancelMediaDraft(state.mediaDraft, '翻译设置已变化');
   for (const el of state.tracked) { const record = state.registry.get(el); record?.node?.remove(); state.registry.delete(el); state.io?.unobserve(el); }
   state.tracked.clear(); state.queue = [];
   state.chatKey = null;
@@ -862,7 +892,7 @@ function ui() {
   });
   editor.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') { event.preventDefault(); closeConfirm('用户取消'); }
-    else if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); confirmSend(); }
+    else if (event.key === 'Enter' && !event.shiftKey && !event.repeat) { event.preventDefault(); confirmSend(); }
   });
   const head = wrap.querySelector('.head');
   head.addEventListener('pointerdown', (event) => {
@@ -913,6 +943,10 @@ function renderConfirm() {
 function closeConfirm(reason = '用户取消') {
   const draft = state.confirm;
   if (!draft) return;
+  if (draft.media) {
+    cancelMediaDraft(draft, reason);
+    return;
+  }
   state.confirm = null;
   draft.closed = true; draft.cancelled = true;
   clearTimeout(draft.editTimer); clearTimeout(draft.waitTimer); clearTimeout(draft.pollTimer);
@@ -924,7 +958,9 @@ function closeConfirm(reason = '用户取消') {
 function completeConfirm(draft) {
   if (state.confirm !== draft) return;
   clearTimeout(draft.editTimer); clearTimeout(draft.waitTimer); clearTimeout(draft.pollTimer);
-  state.confirm = null; draft.completed = true; renderConfirm();
+  state.confirm = null; draft.completed = true;
+  if (state.mediaDraft === draft) state.mediaDraft = null;
+  renderConfirm();
   focusComposerSoon();
 }
 function toast(message, warn = false) {
@@ -937,28 +973,63 @@ function toast(message, warn = false) {
 
 /* ---------------------------- 草稿发送、出站观察和额度结算 ---------------------------- */
 function newDraft(original, translated, hidden = false) {
-  return { draftId: draftId(), original, translated, back: '', backDone: false, backLoading: false, backError: '', error: '', hidden, chatKey: adapter()?.chatKey?.() || '', baseline: new Set(), baselineIds: new Set(), baselineCount: 0, waitStart: 0, lateUntil: 0, timedOut: false, lateObserving: false, observed: false, tokens: new Map(), sendTokenEver: false, sendTokenNeeded: false, backTokenNeeded: false, edited: false, sending: false, waiting: false, closed: false, cancelled: false, completed: false, rearming: false, editTimer: null, waitTimer: null, pollTimer: null, backGeneration: 0 };
+  return { draftId: draftId(), original, translated, back: '', backDone: false, backLoading: false, backError: '', error: '', hidden, chatKey: adapter()?.chatKey?.() || '', baseline: new Set(), baselineIds: new Set(), baselineCount: 0, waitStart: 0, lateUntil: 0, timedOut: false, lateObserving: false, observed: false, tokens: new Map(), sendTokenEver: false, sendTokenNeeded: false, backTokenNeeded: false, edited: false, sending: false, waiting: false, dispatching: false, closed: false, cancelled: false, completed: false, rearming: false, editTimer: null, waitTimer: null, pollTimer: null, backGeneration: 0 };
 }
 /* 用 textOf 读取而不是 innerText：表情符号在 WhatsApp / Telegram 里是带 alt 的图片节点。 */
-function composerText(composer) { return textOf(composer); }
+function composerText(composer) {
+  if (!composer) return '';
+  if (/^(TEXTAREA|INPUT)$/.test(composer.tagName || '')) return String(composer.value || '');
+  return textOf(composer);
+}
 function setComposerText(composer, text) {
   if (!composer) return false;
-  composer.focus();
-  const selection = window.getSelection();
-  const range = document.createRange(); range.selectNodeContents(composer);
-  selection.removeAllRanges(); selection.addRange(range);
-  let ok = false;
-  try { ok = document.execCommand('insertText', false, text); } catch { ok = false; }
-  if (!ok || !sameComposerText(composerText(composer), text)) {
+  const target = String(text ?? '');
+  // 已经是目标内容时不要再次触发受控编辑器的写回，避免重复拼接或重复计费。
+  if (sameComposerText(composerText(composer), target)) return true;
+  if (/^(TEXTAREA|INPUT)$/.test(composer.tagName || '')) {
     try {
-      selection.removeAllRanges(); const again = document.createRange(); again.selectNodeContents(composer); selection.addRange(again);
-      const data = new DataTransfer(); data.setData('text/plain', text);
-      composer.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
-    } catch { /* 忽略 */ }
+      const prototype = composer.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
+      if (!setter) return false;
+      setter.call(composer, target);
+      const event = typeof InputEvent === 'function'
+        ? new InputEvent('input', { bubbles: true, inputType: 'insertText', data: target })
+        : new Event('input', { bubbles: true });
+      composer.dispatchEvent(event);
+    } catch { return false; }
+    return sameComposerText(composerText(composer), target);
   }
-  if (!sameComposerText(composerText(composer), text)) { composer.textContent = text; composer.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text })); }
-  const end = document.createRange(); end.selectNodeContents(composer); end.collapse(false); selection.removeAllRanges(); selection.addRange(end);
-  return sameComposerText(composerText(composer), text);
+
+  const before = composerText(composer);
+  let commandResult = false;
+  try {
+    composer.focus();
+    const selection = window.getSelection();
+    const range = document.createRange(); range.selectNodeContents(composer);
+    selection.removeAllRanges(); selection.addRange(range);
+    // 受控 contenteditable / Lexical 只允许一次真实替换；不要再串联 paste 或 textContent 兜底。
+    commandResult = document.execCommand('insertText', false, target);
+    if (sameComposerText(composerText(composer), target)) {
+      const end = document.createRange(); end.selectNodeContents(composer); end.collapse(false);
+      selection.removeAllRanges(); selection.addRange(end);
+      return true;
+    }
+  } catch { commandResult = false; }
+  // execCommand 可能在无实现的测试/旧内核中返回 false 且完全没有改动；此时只允许一次 DOM range 替换。
+  // 如果第一次尝试已经产生了部分改动，立即失败，绝不再追加第二种插入方式。
+  if (commandResult || !sameComposerText(composerText(composer), before)) return false;
+  try {
+    const selection = window.getSelection();
+    const range = document.createRange(); range.selectNodeContents(composer); range.deleteContents();
+    range.insertNode(document.createTextNode(target));
+    const event = typeof InputEvent === 'function'
+      ? new InputEvent('input', { bubbles: true, inputType: 'insertText', data: target })
+      : new Event('input', { bubbles: true });
+    composer.dispatchEvent(event);
+    const end = document.createRange(); end.selectNodeContents(composer); end.collapse(false);
+    selection.removeAllRanges(); selection.addRange(end);
+  } catch { return false; }
+  return sameComposerText(composerText(composer), target);
 }
 function rememberSent(original, translated) {
   if (!original || !translated) return;
@@ -1048,6 +1119,8 @@ function findNewOwnMessage(draft) {
   const matches = (el) => {
     const text = looseText(bubbleText(el));
     if (!text || !target) return false;
+    // 媒体预览没有“输入框清空”这一可靠证据，只接受发送后新增且内容完整相等的气泡。
+    if (draft.media) return text === target;
     if (text === target || text.includes(target)) return true;
     return head.length >= 6 && text.includes(head);
   };
@@ -1120,21 +1193,34 @@ function clearSentComposer(draft) {
 }
 /** 媒体文案发送：点媒体预览层自己的发送按钮，再确认聊天里真的出现了这条消息。 */
 async function dispatchMediaDraft(draft, current) {
-  const media = mediaComposer();
-  if (!media?.box) { draft.error = '媒体预览已关闭，未发送'; renderConfirm(); return false; }
+  const media = mediaForDraft(draft);
+  if (!media?.box) { cancelMediaDraft(draft, '媒体预览已关闭，未发送'); return false; }
+  if (!sameComposerText(composerText(media.box), draft.original)) {
+    cancelMediaDraft(draft, '媒体文案已修改，未发送');
+    return false;
+  }
   const backBlocked = needsBack() && (draft.backLoading || !draft.backDone || draft.backError);
   if (!draft.translated || backBlocked || draft.rearming) { toast('翻译或回翻尚未完成，暂不能发送', true); return false; }
   const prepared = await rearmDraft(draft);
   if (!prepared && (draft.sendTokenNeeded || draft.backTokenNeeded)) return false;
+  if (draft.closed || state.confirm !== draft) return false;
   draft.baseline = new Set(current.messages());
   draft.baselineIds = new Set(current.messages().map((el) => bubbleId(el)).filter(Boolean));
   draft.baselineCount = ownBubbles().length;
   draft.waitStart = Date.now(); draft.timedOut = false; draft.lateUntil = 0;
   draft.sending = true; draft.error = ''; renderConfirm();
   try {
-    if (normalize(composerText(media.box)) !== normalize(draft.translated)) setComposerText(media.box, draft.translated);
+    if (!sameComposerText(composerText(media.box), draft.translated) && !setComposerText(media.box, draft.translated)) {
+      draft.sending = false; draft.error = '译文未能安全写入媒体文案输入框';
+      await cancelOpenTokens(draft); renderConfirm(); return false;
+    }
+    if (!sameComposerText(composerText(media.box), draft.translated)) {
+      draft.sending = false; draft.error = '译文校验失败，未发送';
+      await cancelOpenTokens(draft); renderConfirm(); return false;
+    }
     state.dispatchPass = { until: Date.now() + 2500 };
-    if (!sendMediaNow(media)) {
+    const currentMedia = mediaForDraft(draft);
+    if (!currentMedia || !sendMediaNow(currentMedia)) {
       draft.sending = false; draft.error = '找不到媒体发送按钮，请手动点击发送'; await cancelOpenTokens(draft); renderConfirm(); return false;
     }
     draft.sending = false; draft.waiting = true; draft.waitDeadline = Date.now() + OUTBOUND_TIMEOUT;
@@ -1147,10 +1233,16 @@ async function dispatchMediaDraft(draft, current) {
 }
 
 async function dispatchDraft(draft) {
-  if (!draft || draft.closed || draft.sending || draft.waiting) return false;
+  if (!draft || draft.closed || draft.sending || draft.waiting || draft.dispatching) return false;
   const current = adapter();
   if (!current || current.chatKey() !== draft.chatKey) { draft.error = '聊天已切换，草稿未发送'; renderConfirm(); return false; }
-  if (draft.media) return dispatchMediaDraft(draft, current);
+  if (draft.media) {
+    draft.dispatching = true;
+    const result = await dispatchMediaDraft(draft, current);
+    // 进入 waiting 后保持锁定，直到观察到同一条出站消息或用户取消。
+    if (!result) draft.dispatching = false;
+    return result;
+  }
   const backBlocked = needsBack() && (draft.backLoading || !draft.backDone || draft.backError);
   if (!draft.translated || (!draft.hidden && (backBlocked || draft.rearming))) { toast('翻译或回翻尚未完成，暂不能发送', true); return false; }
   const prepared = await rearmDraft(draft);
@@ -1216,7 +1308,15 @@ async function confirmSend() {
   if (!draft || draft.hidden) return;
   const view = ui();
   const value = String(view.editor.value || '');
-  if (normalize(value) !== normalize(draft.translated)) { draft.translated = value; draft.backDone = false; draft.backLoading = true; renderConfirm(); startBackTranslation(draft, value, false); return; }
+  if (!sameComposerText(value, draft.translated)) {
+    draft.translated = value;
+    draft.edited = true;
+    draft.back = '';
+    draft.backDone = false;
+    draft.backError = '';
+    if (!value.trim()) { draft.backLoading = false; draft.error = '译文不能为空，未发送'; renderConfirm(); return; }
+    draft.backLoading = true; renderConfirm(); startBackTranslation(draft, value, false); return;
+  }
   const backBlocked = needsBack() && (draft.backLoading || !draft.backDone || draft.backError);
   if (!draft.translated || backBlocked || draft.rearming || draft.sending || draft.waiting) { toast('翻译或回翻尚未完成，暂不能发送', true); return; }
   await dispatchDraft(draft);
@@ -1284,10 +1384,12 @@ const MEDIA_SCOPE_SELECTORS = [
   '[data-animate-modal-body="true"]',
   '[data-testid*="media-editor" i]',
   '[data-testid*="media-preview" i]',
+  '[data-testid*="composer-preview" i]',
   '[class*="media-editor" i]',
   '[class*="media-preview" i]',
   '[class*="attachment" i]',
   '[class*="composer-preview" i]',
+  '#main footer',
   '.popup',
   '[class*="media-viewer" i]'
 ];
@@ -1296,9 +1398,15 @@ const CAPTION_BOX_SELECTORS = [
   '[contenteditable="true"][aria-label*="caption" i]',
   '[contenteditable="true"][aria-label*="说明"]',
   '[contenteditable="true"][aria-label*="描述"]',
+  '[contenteditable="true"][aria-label*="添加说明"]',
+  '[contenteditable="true"][aria-label*="添加图注"]',
+  '[contenteditable="true"][aria-label*="添加文字"]',
   '[contenteditable="true"][data-testid*="caption" i]',
   'textarea[placeholder*="caption" i]',
-  'textarea[placeholder*="说明"]'
+  'textarea[placeholder*="说明"]',
+  'textarea[placeholder*="添加说明"]',
+  'textarea[placeholder*="添加图注"]',
+  'textarea[placeholder*="添加文字"]'
 ];
 
 const MEDIA_SEND_SELECTORS = [
@@ -1319,6 +1427,61 @@ function mediaSendButton(root) {
   return buttons[buttons.length - 1];
 }
 
+const MEDIA_CONTEXT_RE = /media|preview|attachment|composer-preview|gif|sticker|image|photo|picture|video|图片|图像|动图|视频|附件|预览|媒体|图注|说明/i;
+const CAPTION_HINT_RE = /caption|说明|描述|添加说明|添加图注|添加文字|图注/i;
+
+function elementDescriptor(element) {
+  if (!element || element.nodeType !== 1) return '';
+  return [element.id, element.className, element.getAttribute('data-testid'), element.getAttribute('aria-label'), element.getAttribute('placeholder')]
+    .filter(Boolean).join(' ');
+}
+
+function isCaptionBox(box) { return CAPTION_HINT_RE.test(elementDescriptor(box)); }
+
+/** 只把带有媒体/附件证据的容器当作预览；普通搜索框或聊天输入框不能凭“可编辑”单独命中。 */
+function hasMediaContext(root, box) {
+  if (!root) return false;
+  const nodes = [root, root.parentElement, box?.parentElement, root.closest?.('#main footer')].filter(Boolean);
+  for (const node of nodes) {
+    if (MEDIA_CONTEXT_RE.test(elementDescriptor(node))) return true;
+    for (const media of Array.from(node.querySelectorAll?.('video,canvas,img,[data-testid*="media" i],[data-testid*="preview" i],[class*="media" i],[class*="preview" i],[class*="attachment" i]') || [])) {
+      if (media.closest?.('[contenteditable="true"]')) continue;
+      if (media.tagName !== 'IMG' || !/emoji/i.test(elementDescriptor(media))) return true;
+    }
+  }
+  return false;
+}
+
+function mediaSendButtonNear(scope, box) {
+  const roots = [];
+  const seenRoots = new Set();
+  let node = scope;
+  for (let depth = 0; node && depth < 4; depth += 1, node = node.parentElement) {
+    if (!seenRoots.has(node)) { seenRoots.add(node); roots.push(node); }
+  }
+  if (box?.parentElement && !seenRoots.has(box.parentElement)) roots.unshift(box.parentElement);
+  const buttons = [];
+  const seenButtons = new Set();
+  for (const root of roots) {
+    for (const button of Array.from(root.querySelectorAll?.(MEDIA_SEND_SELECTORS) || [])) {
+      if (seenButtons.has(button) || button.disabled || !rectVisible(button) || button.closest('.ct-tr')) continue;
+      seenButtons.add(button); buttons.push(button);
+    }
+  }
+  if (!buttons.length) return null;
+  const chatButton = adapter()?.sendButton?.();
+  const score = (button) => {
+    let value = 0;
+    if (scope?.contains(button)) value += 120;
+    if (box?.parentElement === button.parentElement) value += 160;
+    if (scope?.parentElement === button.parentElement) value += 100;
+    if (MEDIA_CONTEXT_RE.test(elementDescriptor(button))) value += 30;
+    if (button === chatButton && buttons.length > 1) value -= 100;
+    return value;
+  };
+  return buttons.sort((left, right) => score(right) - score(left))[0];
+}
+
 /**
  * 发送 GIF / 图片时，WhatsApp、Telegram 等会弹出媒体预览层，文案输入框是另一个编辑框。
  * 原来的实现只认聊天输入框，导致文案没翻译就跟着 GIF 一起发出去了。
@@ -1330,71 +1493,80 @@ function mediaComposer() {
   for (const scope of scopes) {
     if (!scope || scope.closest('.ct-tr, #cloudtranslate-ui')) continue;
     if (!rectVisible(scope)) continue;
-    const boxes = Array.from(scope.querySelectorAll('[contenteditable="true"], textarea:not([disabled])'))
-      .filter((box) => !isChatBox(box) && rectVisible(box) && !box.closest('.ct-tr'));
+    const allBoxes = Array.from(scope.querySelectorAll('[contenteditable="true"], textarea:not([disabled])'))
+      .filter((box) => rectVisible(box) && !box.closest('.ct-tr'));
+    if (!allBoxes.length || !hasMediaContext(scope, allBoxes[allBoxes.length - 1])) continue;
+    const hinted = allBoxes.filter((box) => isCaptionBox(box));
+    const boxes = (hinted.length ? hinted : allBoxes.filter((box) => !isChatBox(box) || allBoxes.length === 1));
     if (!boxes.length) continue;
     const box = boxes[boxes.length - 1];
-    return { scope, box, send: mediaSendButton(scope) };
+    return { scope, box, send: mediaSendButtonNear(scope, box) };
   }
   for (const selector of CAPTION_BOX_SELECTORS) {
     const box = document.querySelector(selector);
-    if (!box || isChatBox(box) || !rectVisible(box)) continue;
-    const scope = box.closest('[role="dialog"], [class*="media" i], [class*="attachment" i]') || box.parentElement || box;
-    return { scope, box, send: mediaSendButton(scope) };
+    if (!box || !rectVisible(box)) continue;
+    const scope = box.closest('[role="dialog"], [data-testid*="media" i], [data-testid*="preview" i], [class*="media" i], [class*="attachment" i], #main footer') || box.parentElement || box;
+    if (isChatBox(box) && !isCaptionBox(box)) continue;
+    if (!hasMediaContext(scope, box)) continue;
+    return { scope, box, send: mediaSendButtonNear(scope, box) };
   }
   return null;
 }
 
 function mediaDraftMatches(draft, box) {
-  return Boolean(draft && box && sameComposerText(composerText(box), draft.translated));
+  if (!draft || draft.closed || !draft.media || !box) return false;
+  const media = mediaForDraft(draft);
+  return Boolean(media?.box === box && sameComposerText(composerText(box), draft.original));
 }
 
 function sendMediaNow(media) {
   const button = media?.send || mediaSendButton(media?.scope);
   if (!button) return false;
   state.dispatchPass = { until: Date.now() + 2000 };
-  try { button.click(); return true; } catch { return false; }
+  try { button.click(); return true; } catch { state.dispatchPass = null; return false; }
 }
 
 async function translateMediaCaption(media, { autoSend = false } = {}) {
-  if (!media?.box || state.mediaBusy) return false;
+  if (!media?.box) return false;
+  if (state.mediaDraft && !state.mediaDraft.closed) {
+    if (mediaDraftMatches(state.mediaDraft, media.box)) {
+      if (state.confirm !== state.mediaDraft && state.mediaDraft.translated) openConfirm(state.mediaDraft);
+      return true;
+    }
+    if (state.confirm === state.mediaDraft || state.mediaDraft.mediaBox === media.box) cancelMediaDraft(state.mediaDraft, '媒体文案已修改，未发送');
+  }
+  if (state.mediaBusy) return false;
   const send = state.config?.send || {};
   const text = composerText(media.box);
   if (!text) return false;
-  if (mediaDraftMatches(state.mediaDraft, media.box)) {
-    if (state.confirm !== state.mediaDraft) openConfirm(state.mediaDraft);
-    return true;
-  }
   state.mediaBusy = true;
-  const draft = {
-    draftId: draftId(),
-    original: text,
-    translated: '',
-    chatKey: adapter()?.chatKey?.() || '',
-    baseline: new Set(adapter()?.messages?.() || []),
-    tokens: new Map(),
-    backGeneration: 0,
-    createdAt: Date.now()
-  };
+  const draft = newDraft(text, '', false);
+  draft.media = true;
+  draft.mediaDraft = true;
+  draft.mediaBox = media.box;
+  draft.mediaScope = media.scope;
+  draft.mediaRequest = ++state.mediaGeneration;
+  draft.baseline = new Set(adapter()?.messages?.() || []);
+  state.mediaDraft = draft;
   try {
     const result = await requestTranslation({
       kind: 'send', draftId: draft.draftId, text, source: 'auto',
       target: send.target || 'en-US', options: sendOptions()
     });
+    // 请求返回前预览可能已关闭、编辑器可能已被页面重挂载；此时只取消暂存令牌，绝不写回或出站。
+    if (state.mediaDraft !== draft || draft.closed || draft.mediaRequest !== state.mediaGeneration || !mediaForDraft(draft)) {
+      for (const token of resultTokens(result)) settleTokens(draft.draftId, 'cancel', [token]);
+      if (state.mediaDraft === draft) cancelMediaDraft(draft, '媒体预览已关闭，未发送');
+      return false;
+    }
     if (!result?.ok || !String(result.text || '').trim()) {
+      state.mediaDraft = null; draft.closed = true;
       toast(`GIF/图片文案翻译失败：${result?.error || '翻译服务无响应'}`, true);
       return false;
     }
     draft.translated = String(result.text).trim();
     registerTokens(draft, result, 'send');
-    if (!setComposerText(media.box, draft.translated)) {
-      await settleTokenList(draft, 'cancel', openTokens(draft, 'send'));
-      toast('无法写入媒体文案输入框，本次不扣字符', true);
-      return false;
-    }
-    draft.media = true;
-    draft.mediaDraft = true;
-    state.mediaDraft = draft;
+    // 首次翻译不触碰真实媒体文案；原文保持可见，译文只进入既有确认卡片。
     openConfirm(draft);
     if (needsBack()) await startBackTranslation(draft, draft.translated, false);
     else { draft.backDone = true; renderConfirm(); }
@@ -1411,7 +1583,20 @@ function handleMediaKeyDown(event, media) {
   const send = state.config?.send || {};
   const text = composerText(media.box);
   const draft = state.confirm;
+  if (event.repeat) {
+    event.preventDefault(); event.stopImmediatePropagation();
+    return;
+  }
   if (draft?.media && !draft.hidden) {
+    if (draft.sending || draft.waiting) {
+      event.preventDefault(); event.stopImmediatePropagation();
+      return;
+    }
+    if (!mediaDraftMatches(draft, media.box)) {
+      event.preventDefault(); event.stopImmediatePropagation();
+      cancelMediaDraft(draft, '媒体文案已修改，未发送');
+      return;
+    }
     // 卡片已打开：这一次回车就是“二次确认”，由卡片负责发送。
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -1431,6 +1616,15 @@ function handleMediaClick(event, media) {
   const text = composerText(media.box);
   const draft = state.confirm;
   if (draft?.media && !draft.hidden) {
+    if (draft.sending || draft.waiting) {
+      event.preventDefault(); event.stopImmediatePropagation();
+      return;
+    }
+    if (!mediaDraftMatches(draft, media.box)) {
+      event.preventDefault(); event.stopImmediatePropagation();
+      cancelMediaDraft(draft, '媒体文案已修改，未发送');
+      return;
+    }
     event.preventDefault();
     event.stopImmediatePropagation();
     if (!draft.sending && !draft.waiting) confirmSend();
@@ -1451,6 +1645,7 @@ function onKeyDown(event) {
   if (state.ui?.editor && path.includes(state.ui.editor)) return;
   if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.isComposing || event.keyCode === 229) return;
   const media = mediaComposer();
+  if (state.confirm?.media && !media) { cancelMediaDraft(state.confirm, '媒体预览已关闭，未发送'); return; }
   if (media && (media.box === event.target || media.box.contains?.(event.target))) { handleMediaKeyDown(event, media); return; }
   const composer = adapter()?.composer();
   if (!composer) return;
@@ -1466,6 +1661,7 @@ function onClick(event) {
   if (!state.config?.enabled) return;
   if (state.dispatchPass && Date.now() < state.dispatchPass.until) { state.dispatchPass = null; return; }
   const media = mediaComposer();
+  if (state.confirm?.media && !media) { cancelMediaDraft(state.confirm, '媒体预览已关闭，未发送'); return; }
   if (media && media.send && (media.send === event.target || media.send.contains?.(event.target))) { handleMediaClick(event, media); return; }
   const current = adapter(); const button = current?.sendButton();
   if (!button || !(button === event.target || button.contains(event.target))) return;
@@ -1482,7 +1678,12 @@ function onClick(event) {
 }
 function onInput() {
   const draft = state.confirm;
-  if (!draft || draft.media || draft.hidden || draft.sending || draft.waiting) return;
+  if (!draft || draft.hidden || draft.sending || draft.waiting) return;
+  if (draft.media) {
+    const media = mediaForDraft(draft);
+    if (!media || !sameComposerText(composerText(media.box), draft.original)) cancelMediaDraft(draft, '媒体文案已修改，未发送');
+    return;
+  }
   const composer = adapter()?.composer();
   if (!composer) return;
   const text = composerText(composer);
