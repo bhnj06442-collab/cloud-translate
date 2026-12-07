@@ -11,6 +11,9 @@
     .module-message__container--outgoing { margin-left: auto; background: #2c6bed; }
     .module-message__container--incoming { background: #3a3a3c; }
     .module-message__text { font-size: 14px; white-space: pre-wrap; }
+    .module-message__metadata { display: inline-block; margin-left: 8px; color: #9aa0aa; font-size: 11px; }
+    .module-message__text-metadata-spacer { display: inline-block; width: 18px; }
+    .module-message__alt-accessibility-tree, .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
     .module-composer { position: absolute; left: 0; right: 0; bottom: 0; height: 90px; padding: 16px; background: #2a2a2c; display: flex; gap: 10px; align-items: center; }
     [data-testid="CompositionInput"] { flex: 1; min-width: 0; }
     .ql-editor { min-height: 34px; background: #3a3a3c; border-radius: 10px; padding: 8px 12px; outline: none; }
@@ -23,18 +26,21 @@
   <div class="module-conversation" id="conversation" data-conversation-id="chat-1" role="main">
     <div class="module-message__container-outer" data-testid="1001">
       <div class="module-message__container module-message__container--incoming" id="incoming-1" role="row">
-        <div class="module-message__text module-message__text--incoming" dir="auto"><span dir="auto">Hi, this is </span><span dir="auto">Bella. 👋</span><button type="button" class="message-action"><span dir="auto">React</span></button></div>
+        <div class="module-message__text module-message__text--incoming" dir="auto" data-timestamp="1700000000001"><span dir="auto">Hi, this is </span><span dir="auto">Bella. 👋</span><span class="module-message__text-metadata-spacer" aria-hidden="true"></span><span class="module-message__metadata"><span aria-hidden="true">刚刚</span><span class="sr-only">incoming metadata</span></span><button type="button" class="message-action"><span dir="auto">React</span></button></div>
       </div>
+      <div class="module-message__alt-accessibility-tree"><span class="module-message__text">Hi, this is Bella. 👋</span></div>
     </div>
     <div class="module-message__container-outer" data-testid="1002">
       <div class="module-message__container module-message__container--outgoing" id="outgoing-1" role="row">
-        <div class="module-message__text module-message__text--outgoing" dir="auto">Hello Bella, nice to meet you.</div>
+        <div class="module-message__text module-message__text--outgoing" dir="auto" data-timestamp="1700000000002">Hello Bella, nice to meet you.<span class="module-message__text-metadata-spacer" aria-hidden="true"></span><span class="module-message__metadata"><span aria-hidden="true">刚刚 双勾</span><span class="sr-only">sent metadata</span></span></div>
       </div>
+      <div class="module-message__alt-accessibility-tree"><span class="module-message__text">Hello Bella, nice to meet you.</span></div>
     </div>
     <div class="module-message__container-outer" data-testid="1003">
       <div class="module-message__container module-message__container--incoming" id="incoming-2" role="row">
-        <div class="module-message__text module-message__text--incoming" dir="auto">See you tomorrow at nine.</div>
+        <div class="module-message__text module-message__text--incoming" dir="auto" data-timestamp="1700000000003">See you tomorrow at nine.<span class="module-message__metadata"><span aria-hidden="true">刚刚</span><span class="sr-only">received metadata</span></span></div>
       </div>
+      <div class="module-message__alt-accessibility-tree"><span class="module-message__text">See you tomorrow at nine.</span></div>
     </div>
   </div>
   <div class="module-composer" data-conversation-id="chat-1">
@@ -54,16 +60,35 @@
     window.addSignalMessage = function (value, outgoing, id) {
       const outer = document.createElement('div');
       outer.className = 'module-message__container-outer';
-      outer.dataset.testid = String(id || (++window.__messageSeed));
+      const stableId = String(id || (++window.__messageSeed));
+      outer.dataset.testid = stableId;
       const row = document.createElement('div');
       row.className = 'module-message__container ' + (outgoing ? 'module-message__container--outgoing' : 'module-message__container--incoming');
+      row.dataset.messageId = 'signal-' + stableId;
       row.setAttribute('role', 'row');
+      row.id = 'message-accessibility-contents:signal-' + stableId;
       const body = document.createElement('div');
       body.className = 'module-message__text ' + (outgoing ? 'module-message__text--outgoing' : 'module-message__text--incoming');
       body.dir = 'auto';
-      body.textContent = value;
+      body.dataset.timestamp = String(Date.now());
+      body.appendChild(document.createTextNode(String(value)));
+      const spacer = document.createElement('span');
+      spacer.className = 'module-message__text-metadata-spacer';
+      spacer.setAttribute('aria-hidden', 'true');
+      body.appendChild(spacer);
+      const metadata = document.createElement('span');
+      metadata.className = 'module-message__metadata';
+      metadata.textContent = outgoing ? '刚刚 双勾' : '刚刚';
+      body.appendChild(metadata);
       row.appendChild(body);
       outer.appendChild(row);
+      const srOnly = document.createElement('div');
+      srOnly.className = 'module-message__alt-accessibility-tree';
+      const srBody = document.createElement('span');
+      srBody.className = 'module-message__text';
+      srBody.textContent = String(value);
+      srOnly.appendChild(srBody);
+      outer.appendChild(srOnly);
       list.appendChild(outer);
       return body;
     };

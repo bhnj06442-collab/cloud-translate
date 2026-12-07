@@ -40,10 +40,11 @@ function createSignalChatFlow({ page, insertText, pressEnter, translate, settle,
       if (!live(d)) return { ok: false };
       const cfg = getConfig() || {}, send = cfg.send || {}, target = send.target || 'en-US';
       d.translated = await reserveStep(d, { text: original, source: 'auto', target, options: { noPunctuation: !!send.noPunctuation, stripPeriod: !!send.stripPeriod } }, 'send', cfg);
-      const back = send.boxStyle === 'compact' ? '' : await reserveStep(d, { text: d.translated, source: target, target: cfg.receive?.target || 'zh-CN' }, 'send-back', cfg);
+      const readTarget = cfg.receive?.target || 'zh-CN';
+      const back = send.boxStyle === 'compact' ? '' : await reserveStep(d, { text: d.translated, source: target, target: readTarget }, 'send-back', cfg);
       if (!live(d)) return { ok: false };
       d.stage = 'ready';
-      const shown = await page('applyDraft', { requestId: id, original, translated: d.translated, back });
+      const shown = await page('applyDraft', { requestId: id, original, translated: d.translated, back, readTarget });
       if (shown !== true && shown !== 'ok') throw new Error('原文或会话已变更，本次不发送');
       return { ok: true };
     } catch (e) { await finish(d, 'cancel', e.message || '翻译失败，本次未发送'); return { ok: false }; }
@@ -56,11 +57,15 @@ function createSignalChatFlow({ page, insertText, pressEnter, translate, settle,
       if (await page('prepareCommit', d.id) !== true || !live(d)) throw new Error('输入内容或会话已变更，本次不发送');
       if (d.original !== d.translated) await insertText(d.translated); // 仅插入一次，失败不再粘贴或重复回车。
       if (!live(d) || await page('armSend', d.id) !== true || !live(d)) throw new Error('译文未完整写入，本次不发送');
-      await pressEnter();
+      // 回车已交给客户端后，后续按键回执或一次页面读取失败，不能据此认定消息未发。
+      // 不重按回车；只在原事务的有限观察期内再核对新出站气泡。
+      try { await pressEnter(); } catch { /* 已部分投递和未投递统一以气泡判定 */ }
       const deadline = now() + observationMs;
       do {
         if (!live(d)) return { ok: false };
-        if (await page('sentEvidence', d.id) === true && live(d)) { await finish(d, 'commit'); return { ok: true }; }
+        let observed = false;
+        try { observed = await page('sentEvidence', d.id) === true; } catch { /* 页面可能正在重排或关闭 */ }
+        if (observed && live(d)) { await finish(d, 'commit'); return { ok: true }; }
         if (now() >= deadline) break;
         await sleep(150);
       } while (true);

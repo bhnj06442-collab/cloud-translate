@@ -41,3 +41,21 @@ test('历史消息按条返回，不因同批首条慢请求阻塞其余消息',
 test('关闭会话后不把迟到翻译写入任何聊天页',async()=>{
   const wait=later(); const {flow,log}=harness({translate:()=>wait.promise}); const p=flow.incoming([{id:'a',text:'Hi'}]); await flow.close(); wait.resolve({ok:true,text:'你好'}); await p; assert.equal(log.ui.length,0);
 });
+test('确认页收到生成本次回翻时的阅读语言',async()=>{
+  const {flow,log}=harness({getConfig:()=>({send:{target:'en-US'},receive:{target:'ja'}})});
+  await flow.compose(draft); assert.equal(log.ui.find(x=>x[0]==='applyDraft')[1].readTarget,'ja');
+});
+test('回车回执丢失或第一次观测异常时，只核对同一事务，不重发且只结算一次',async()=>{
+  let enters=0, probes=0; const ui=[];
+  const {flow,log}=harness({pressEnter:async()=>{enters++; throw Error('回执延迟');},page:async(m,id,error)=>{
+    if(m==='sentEvidence' && ++probes===1) throw Error('读取暂不可用');
+    if(m==='clearDraft') ui.push([id,error]); return true;
+  }});
+  await flow.compose(draft); assert.equal((await flow.commit(draft)).ok,true); assert.equal(enters,1); assert.equal(probes,2);
+  assert.deepEqual(ui,[[draft.requestId,'']]); assert.deepEqual(log.set,[['send','commit'],['send-back','commit']]);
+});
+test('回车与气泡观测均失败时退回预留，不重发',async()=>{
+  let enters=0; const {flow,log}=harness({pressEnter:async()=>{enters++; throw Error();},page:async m=>{if(m==='sentEvidence')throw Error();return true;}});
+  await flow.compose(draft); assert.equal((await flow.commit(draft)).ok,false); assert.equal(enters,1);
+  assert.deepEqual(log.set,[['send','cancel'],['send-back','cancel']]);
+});

@@ -61,6 +61,7 @@ function copyApp() {
   // Signal 翻译桥只打包运行脚本，不包含源码说明与测试文件。
   fs.mkdirSync(path.join(APP_DIR, 'native'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'native', 'signal-translation-bridge.ps1'), path.join(APP_DIR, 'native', 'signal-translation-bridge.ps1'));
+  fs.copyFileSync(path.join(ROOT, 'native', 'focus-policy.js'), path.join(APP_DIR, 'native', 'focus-policy.js'));
   for (const dir of ['src', 'assets']) {
     fs.cpSync(path.join(ROOT, dir), path.join(APP_DIR, dir), { recursive: true });
   }

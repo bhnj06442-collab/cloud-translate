@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>本地 WebView 键盘回归</title>
+<style>html,body{margin:0;height:100%}nav{height:48px;display:flex;align-items:center;gap:8px}main{height:calc(100% - 48px)}webview{display:flex;width:100%;height:100%}webview[hidden]{display:none}</style>
+<nav><button id="a">聊天一</button><button id="b">聊天二</button></nav><main></main>
+<script>
+const views = {};
+for (const id of ['a','b']) {
+  const view = document.createElement('webview'); views[id] = view;
+  view.id = 'view-'+id; view.hidden = id !== 'a'; view.setAttribute('partition','ct-input-local-'+id);
+  view.src = new URL('../chat-media/page.html',location.href).href;
+  view.addEventListener('ipc-message', e => {
+    if(e.channel==='ct:ready') view.send('ct:config',{enabled:true,appId:'whatsapp',tabId:id,send:{enterTranslate:true,confirm:true,target:'en-US',boxStyle:'compact-back'},receive:{autoTranslate:false,history:false,ownMessage:false},display:{}});
+  });
+  document.querySelector('main').appendChild(view);
+  document.getElementById(id).onclick=()=>{ for(const key of Object.keys(views)) views[key].hidden=key!==id; };
+}
+</script></html>

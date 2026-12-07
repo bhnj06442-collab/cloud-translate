@@ -15,6 +15,7 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { v: 2, separate: false, enterTranslate: true, confirm: true, blockChinese: true, noPunctuation: false, stripPeriod: false, sendTarget: 'en-US', boxStyle: 'compact-back', autoTranslate: true, history: true, ownMessage: true, receiveSource: 'auto', readTarget: 'zh-CN', showActions: true, divider: true, fontFamily: '', fontSize: 15, color: '', bold: false, italic: false };
 
 const RELEASE_NOTES = {
+  '1.0.75': { summary: '修复 Signal 发出后确认框残留，以及 WhatsApp 聊天和 GIF 文案编辑时焦点跑错的问题。', items: ['Signal 只用当前对话新出站气泡的正文核对发送，不把时间、状态或读屏副本当成消息。核对成功自动收起确认框，不能核实时不扣字符、不补发。', '已确认发送的消息在气泡下显示对应中文原稿或本次回翻，不再重复显示外文原文；未确认提示可以关闭，也会自动消失。', 'WhatsApp 普通输入框和 GIF 文案框分别处理。编辑待确认的文案时保留光标，避免后续文字落进另一个框；后台 Signal 不再延时抢回焦点。'] },
   '1.0.74': { summary: 'WhatsApp 的 GIF 文案不再叠写译文；Signal 的气泡翻译与回车发送回到聊天页内。', items: ['WhatsApp：第一次回车或点媒体发送只预览译文，原文保留；确认后才替换文案，防止原文后反复追加译文或表情。', 'Signal：可见聊天消息的译文显示在对应气泡的原文下方，历史消息分批处理；显示和语言使用原有翻译设置。', 'Signal：打开回车翻译和二次确认时，第一次回车预览原文、译文和按设置提供的回翻，第二次回车才发送。Esc 取消，不弹独立窗口。', '发送翻译只有观察到对应的新出站气泡才结算；取消、确认前修改或无法核对发送结果均不扣本次发送字符。'] },
   '1.0.73': { summary: '带表情符号的文案与消息现在都能正常翻译，表情不会再丢失。', items: ['修复 WhatsApp / Telegram 把输入框表情渲染成图片后读不到文字、导致“带表情就翻译失败”的问题。', '读取输入框改为按节点解析，文本与图片 alt 一起读，原文、译文、回翻、出站比对全部统一。', '比对增加表情容错：去掉表情后文字一致即判定写入成功，不再误报“无法写入文案输入框”。', '翻译线路若丢掉表情，会自动把原文表情补回译文；组合表情按字素簇整体保留，不会被拆散。', '普通聊天输入框带表情时不再被误判为“原文已修改”而关闭确认框。', 'Signal 页面脚本同步改为按节点读取，表情同样不会漏。'] },
   '1.0.72': { summary: '修复 Signal 输入框打不出字，GIF / 图片文案补齐二次确认卡片。', items: ['Signal 输入框可以正常打字了：跨进程挂载的子窗口此前收不到激活消息，Chromium 认为窗口未激活就丢弃键盘和输入法事件；现在由原生宿主补发 WM_ACTIVATE、WM_SETFOCUS 并真正设置焦点。', '挂载完成、切回 Signal 标签、翻译器窗口重新获得焦点时都会自动补激活；后台低频校正，已激活时立即返回，不会抢焦点。', '发 GIF / 图片时文案翻译后弹出二次确认卡片，显示原文、待发送译文和回翻结果，再按回车或点“发送”才真正发出。', '直接点媒体发送按钮同样先翻译再弹卡片，确认后才发出，不会把中文文案跟着图片一起发出去。', '修复媒体草稿回翻静默中断导致卡片一直停在“回翻中、发送不可点”的问题，回翻、发送、结算全链路恢复。', '媒体文案卡片里可以修改译文，修改后自动重新回翻；只有消息真正发出才结算字符。'] },
@@ -1336,7 +1337,7 @@ function activateEmbeddedTab(id) {
   try { localStorage.setItem(APP_ACTIVE_TAB_KEY, id); } catch { /* ignore */ }
   updateEmbeddedToolbarReservation();
   embeddedViews.forEach((item, viewId) => { item.hidden = viewId !== id; setEmbeddedBackgroundPolicy(item, viewId !== id); });
-  setEmbeddedBackgroundPolicy(view, false); scheduleNativeSync(); renderEmbeddedTabs(); updateEmbeddedNetworkBanner(); renderEmbeddedTranslationSettings();
+  setEmbeddedBackgroundPolicy(view, false); syncAllNativeTabsNow(); scheduleNativeSync(); renderEmbeddedTabs(); updateEmbeddedNetworkBanner(); renderEmbeddedTranslationSettings();
 }
 function nextEmbeddedTabName(name) {
   const used = new Set(Array.from(embeddedTabs.values()).filter((tab) => tab.name === name).map((tab) => tab.customName || tab.name));

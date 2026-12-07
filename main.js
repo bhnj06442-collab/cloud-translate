@@ -15,6 +15,7 @@ const { QuotaLedger } = require(path.join(__dirname, 'quota-ledger.js'));
 const { CloudAccountService } = require(path.join(__dirname, 'cloud-account-service.js'));
 const { createWindowsProtection, SCRIPTS: DEFENDER_SCRIPTS, POWERSHELL_BASE_ARGS: DEFENDER_PS_ARGS } = require(path.join(__dirname, 'windows-protection.js'));
 const { isGif, gifToFrameDataUrls, staticImageDataUrl } = require(path.join(__dirname, 'media-ocr.js'));
+const { canFocusNativeSignal } = require('./native/focus-policy.js');
 let translatorEngine = null;
 let quotaLedger = null;
 
@@ -1229,8 +1230,7 @@ Get-CimInstance Win32_Process -Filter "Name='Signal.exe'" | Where-Object { $_.Co
  * 未激活而忽略键盘与输入法输入。这里通过原生宿主的 focus 命令补发激活消息，
  * 在挂载完成、切回 Signal 标签、主窗口重新获得焦点时调用。 */
 async function focusSignalInput(instance) {
-  if (!instance?.hwnd || instance.closing || instance.state !== 'embedded') return { ok: false };
-  if (!instance.visible || !mainWindowShowsContent()) return { ok: false };
+  if (!canFocusNativeSignal({ instance, mainWindow })) return { ok: false };
   const parent = nativeParentHandle();
   if (!parent) return { ok: false };
   return nativeHostCommand(`focus ${instance.hwnd} ${parent}`, 4000);
@@ -1284,7 +1284,9 @@ async function embedSignalWindow(instance) {
     sendNativeState(instance.tabId, 'embedded', { pid: instance.pid });
     startNativeEnsureLoop();
     scheduleSignalCdpAttach(instance, 1200, 0);
-    setTimeout(() => { focusSignalInput(instance).catch(() => null); }, 700);
+    // 定位完成后再补焦点，并在回调时重新检查实例与宿主窗口状态；不要用
+    // 固定延时，否则切到 WhatsApp 或切出主窗口后仍可能抢走当前键盘焦点。
+    placeSignalWindow(instance).then(() => focusSignalInput(instance)).catch(() => null);
   } else {
     instance.state = 'error';
     sendNativeState(instance.tabId, 'error', { message: `Signal 窗口挂载失败（${result.raw || '未知错误'}）` });
@@ -1514,8 +1516,8 @@ ipcMain.handle('native:signal-place', (_event, payload = {}) => {
   instance.bounds = normalizeNativeBounds(payload.bounds);
   instance.visible = Boolean(payload.visible);
   if (instance.state === 'embedded') {
-    placeSignalWindow(instance);
-    if (!wasVisible && instance.visible) setTimeout(() => { focusSignalInput(instance).catch(() => null); }, 160);
+    const placement = placeSignalWindow(instance);
+    if (!wasVisible && instance.visible) placement.then(() => focusSignalInput(instance)).catch(() => null);
   }
   return { ok: true, state: instance.state };
 });

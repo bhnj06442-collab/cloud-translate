@@ -48,6 +48,9 @@
       line-height: 1.45;
     }
     .module-message__container--outgoing .module-message__text { color: #f4f8ff; }
+    .module-message__metadata { display: inline-block; margin-left: 8px; color: #9aa9ba; font-size: 11px; }
+    .module-message__text-metadata-spacer { display: inline-block; width: 18px; }
+    .module-message__alt-accessibility-tree, .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
     .module-composition-input {
       position: absolute;
       left: 0;
@@ -128,8 +131,9 @@
           id="message-accessibility-contents:incoming-long"
           role="row"
         >
-          <div class="module-message__text" dir="auto">This is a deliberately long English Signal message used only by the local end to end test. It stays visible as the original while the Chinese translation is rendered directly below it. No contact, account, network request, or external translation service is involved.</div>
+          <div class="module-message__text" dir="auto"><span class="module-message__body-text">This is a deliberately long English Signal message used only by the local end to end test. It stays visible as the original while the Chinese translation is rendered directly below it. No contact, account, network request, or external translation service is involved.</span><span class="module-message__text-metadata-spacer" aria-hidden="true"></span><span class="module-message__metadata"><span aria-hidden="true">刚刚</span><span class="sr-only">incoming message metadata</span></span></div>
         </div>
+        <div class="module-message__alt-accessibility-tree"><span class="module-message__text">This is a deliberately long English Signal message used only by the local end to end test. It stays visible as the original while the Chinese translation is rendered directly below it. No contact, account, network request, or external translation service is involved.</span></div>
       </div>
     </div>
 
@@ -145,8 +149,9 @@
           data-seed="true"
           role="row"
         >
-          <div class="module-message__text" dir="auto">Hello, this is a local Signal send confirmation test.</div>
+          <div class="module-message__text" dir="auto"><span class="module-message__body-text">Hello, this is a local Signal send confirmation test.</span><span class="module-message__text-metadata-spacer" aria-hidden="true"></span><span class="module-message__metadata"><span aria-hidden="true">刚刚 双勾</span><span class="sr-only">outgoing message metadata</span></span></div>
         </div>
+        <div class="module-message__alt-accessibility-tree"><span class="module-message__text">Hello, this is a local Signal send confirmation test.</span></div>
       </div>
     </div>
   </main>
@@ -228,11 +233,37 @@
       const body = document.createElement('div');
       body.className = 'module-message__text';
       body.setAttribute('dir', 'auto');
-      body.textContent = text;
+      body.dataset.timestamp = String(Date.now());
+      const bodyText = document.createElement('span');
+      bodyText.className = 'module-message__body-text';
+      bodyText.textContent = text;
+      body.appendChild(bodyText);
+      const spacer = document.createElement('span');
+      spacer.className = 'module-message__text-metadata-spacer';
+      spacer.setAttribute('aria-hidden', 'true');
+      body.appendChild(spacer);
+      const metadata = document.createElement('span');
+      metadata.className = 'module-message__metadata';
+      const visibleMetadata = document.createElement('span');
+      visibleMetadata.setAttribute('aria-hidden', 'true');
+      visibleMetadata.textContent = '刚刚 双勾';
+      const srMetadata = document.createElement('span');
+      srMetadata.className = 'sr-only';
+      srMetadata.textContent = 'outgoing message metadata';
+      metadata.appendChild(visibleMetadata);
+      metadata.appendChild(srMetadata);
+      body.appendChild(metadata);
 
       bubble.appendChild(body);
       message.appendChild(bubble);
       wrapper.appendChild(message);
+      const srOnly = document.createElement('div');
+      srOnly.className = 'module-message__alt-accessibility-tree';
+      const srBody = document.createElement('span');
+      srBody.className = 'module-message__text';
+      srBody.textContent = text;
+      srOnly.appendChild(srBody);
+      wrapper.appendChild(srOnly);
       conversation.appendChild(wrapper);
       conversation.scrollTop = conversation.scrollHeight;
       window.__nativeSends.push(text);

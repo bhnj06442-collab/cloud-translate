@@ -756,7 +756,8 @@ function mediaForDraft(draft) {
   return null;
 }
 
-function cancelMediaDraft(draft, reason = '用户取消') {
+// 用户正在编辑媒体图注时，取消旧草稿不能把焦点抢回普通聊天框，否则下一键会落入错误输入框。
+function cancelMediaDraft(draft, reason = '用户取消', { focus = true } = {}) {
   if (!draft || draft.closed) return;
   draft.closed = true; draft.cancelled = true;
   clearTimeout(draft.editTimer); clearTimeout(draft.waitTimer); clearTimeout(draft.pollTimer);
@@ -764,7 +765,7 @@ function cancelMediaDraft(draft, reason = '用户取消') {
   if (state.mediaDraft === draft) state.mediaDraft = null;
   cancelOpenTokens(draft);
   if (state.confirm === null) renderConfirm();
-  focusComposerSoon();
+  if (focus) focusComposerSoon();
   if (reason && reason !== '用户取消') toast(reason, true);
 }
 
@@ -1196,7 +1197,7 @@ async function dispatchMediaDraft(draft, current) {
   const media = mediaForDraft(draft);
   if (!media?.box) { cancelMediaDraft(draft, '媒体预览已关闭，未发送'); return false; }
   if (!sameComposerText(composerText(media.box), draft.original)) {
-    cancelMediaDraft(draft, '媒体文案已修改，未发送');
+    cancelMediaDraft(draft, '媒体文案已修改，未发送', { focus: false });
     return false;
   }
   const backBlocked = needsBack() && (draft.backLoading || !draft.backDone || draft.backError);
@@ -1438,6 +1439,17 @@ function elementDescriptor(element) {
 
 function isCaptionBox(box) { return CAPTION_HINT_RE.test(elementDescriptor(box)); }
 
+function mediaScopePriority(scope) {
+  if (!scope?.matches) return 0;
+  let score = 0;
+  // 具体预览/dialog 优先于整片 footer；footer 可能同时包含普通聊天输入和发送按钮。
+  if (scope.matches('[role="dialog"]')) score += 40;
+  if (scope.matches('[data-testid*="media-editor" i], [data-testid*="media-preview" i], [data-testid*="composer-preview" i], [class*="media-editor" i], [class*="media-preview" i], [class*="attachment" i], [class*="composer-preview" i], [class*="media-viewer" i]')) score += 100;
+  if (scope.matches('#main footer')) score -= 100;
+  if (scope.matches('.popup')) score -= 10;
+  return score;
+}
+
 /** 只把带有媒体/附件证据的容器当作预览；普通搜索框或聊天输入框不能凭“可编辑”单独命中。 */
 function hasMediaContext(root, box) {
   if (!root) return false;
@@ -1450,6 +1462,13 @@ function hasMediaContext(root, box) {
     }
   }
   return false;
+}
+
+function siblingOffset(anchor, node) {
+  if (!anchor?.parentElement || node?.parentElement !== anchor.parentElement) return null;
+  const children = Array.from(anchor.parentElement.children);
+  const left = children.indexOf(anchor); const right = children.indexOf(node);
+  return left < 0 || right < 0 ? null : right - left;
 }
 
 function mediaSendButtonNear(scope, box) {
@@ -1476,7 +1495,10 @@ function mediaSendButtonNear(scope, box) {
     if (box?.parentElement === button.parentElement) value += 160;
     if (scope?.parentElement === button.parentElement) value += 100;
     if (MEDIA_CONTEXT_RE.test(elementDescriptor(button))) value += 30;
-    if (button === chatButton && buttons.length > 1) value -= 100;
+    const offset = siblingOffset(scope, button);
+    if (offset !== null && offset > 0) value += Math.max(0, 80 - offset * 25);
+    const immediatelyAfterPreview = offset === 1;
+    if (button === chatButton && buttons.length > 1 && !immediatelyAfterPreview && !scope.contains(button)) value -= 100;
     return value;
   };
   return buttons.sort((left, right) => score(right) - score(left))[0];
@@ -1489,7 +1511,8 @@ function mediaSendButtonNear(scope, box) {
 function mediaComposer() {
   const chat = adapter()?.composer?.() || null;
   const isChatBox = (box) => box === chat || Boolean(chat?.contains(box));
-  const scopes = Array.from(document.querySelectorAll(MEDIA_SCOPE_SELECTORS.join(',')));
+  const scopes = Array.from(document.querySelectorAll(MEDIA_SCOPE_SELECTORS.join(',')))
+    .sort((left, right) => mediaScopePriority(right) - mediaScopePriority(left));
   for (const scope of scopes) {
     if (!scope || scope.closest('.ct-tr, #cloudtranslate-ui')) continue;
     if (!rectVisible(scope)) continue;
@@ -1594,7 +1617,7 @@ function handleMediaKeyDown(event, media) {
     }
     if (!mediaDraftMatches(draft, media.box)) {
       event.preventDefault(); event.stopImmediatePropagation();
-      cancelMediaDraft(draft, '媒体文案已修改，未发送');
+      cancelMediaDraft(draft, '媒体文案已修改，未发送', { focus: false });
       return;
     }
     // 卡片已打开：这一次回车就是“二次确认”，由卡片负责发送。
@@ -1622,7 +1645,7 @@ function handleMediaClick(event, media) {
     }
     if (!mediaDraftMatches(draft, media.box)) {
       event.preventDefault(); event.stopImmediatePropagation();
-      cancelMediaDraft(draft, '媒体文案已修改，未发送');
+      cancelMediaDraft(draft, '媒体文案已修改，未发送', { focus: false });
       return;
     }
     event.preventDefault();
@@ -1681,7 +1704,7 @@ function onInput() {
   if (!draft || draft.hidden || draft.sending || draft.waiting) return;
   if (draft.media) {
     const media = mediaForDraft(draft);
-    if (!media || !sameComposerText(composerText(media.box), draft.original)) cancelMediaDraft(draft, '媒体文案已修改，未发送');
+    if (!media || !sameComposerText(composerText(media.box), draft.original)) cancelMediaDraft(draft, '媒体文案已修改，未发送', { focus: false });
     return;
   }
   const composer = adapter()?.composer();

@@ -305,6 +305,7 @@ async function pageState() {
     const conversation = document.getElementById('conversation');
     const incoming = document.getElementById('message-accessibility-contents:incoming-long');
     const incomingBody = incoming && incoming.querySelector('.module-message__text');
+    const incomingBodyText = incomingBody && (incomingBody.querySelector('.module-message__body-text') || incomingBody);
     const incomingTranslation = incoming && incoming.querySelector('.ct-signal-translation');
     const newOutgoing = conversation
       ? Array.from(conversation.querySelectorAll('.module-message__container--outgoing:not([data-seed="true"])'))
@@ -314,13 +315,17 @@ async function pageState() {
       : [];
     const chip = document.querySelector('.ct-signal-chip');
     return {
-      incomingOriginal: incomingBody ? incomingBody.textContent : '',
+      incomingOriginal: incomingBodyText ? incomingBodyText.textContent : '',
       incomingTranslation: incomingTranslation ? incomingTranslation.textContent : '',
       outgoing: newOutgoing.map(node => {
         const body = node.querySelector('.module-message__text');
-        return body ? body.textContent : '';
+        const bodyText = body && (body.querySelector('.module-message__body-text') || body);
+        return bodyText ? bodyText.textContent : '';
       }),
-      seededOutgoing: seededOutgoing.map(node => node.textContent || ''),
+      seededOutgoing: seededOutgoing.map(node => {
+        const bodyText = node.querySelector('.module-message__body-text') || node;
+        return bodyText.textContent || '';
+      }),
       chip: chip ? chip.textContent : '',
       nativeSends: Array.isArray(window.__nativeSends) ? window.__nativeSends.slice() : []
     };
@@ -337,6 +342,7 @@ async function scenarioReceiveAndCommit() {
   const initial = await pageState();
   check('英文长消息原文保留不改', initial.incomingOriginal === LONG_ENGLISH, initial.incomingOriginal);
   check('英文长消息原文下显示中文', initial.incomingTranslation === RECEIVE_CHINESE, initial.incomingTranslation);
+  check('真实 metadata 与 sr-only 重复正文不混入原文', !initial.incomingOriginal.includes('刚刚') && !initial.incomingOriginal.includes('metadata'), initial.incomingOriginal);
 
   await typeSource();
   check('Quill 编辑器真实输入可读回原文', (await composerText()) === SEND_SOURCE, String(await composerText()));
@@ -361,6 +367,7 @@ async function scenarioReceiveAndCommit() {
   const sent = await pageState();
   const committed = state.settle.filter(item => item.action === 'commit');
   check('二次回车确实由页面原生发出译文', sent.outgoing.length === 1 && sent.outgoing[0] === SEND_TRANSLATED, JSON.stringify(sent.outgoing));
+  check('新出站气泡原文只出现一次且不含 metadata', sent.outgoing.length === 1 && sent.outgoing[0] === SEND_TRANSLATED && !sent.outgoing[0].includes('刚刚'), JSON.stringify(sent.outgoing));
   check('只有新出站气泡出现后才结算', committed.length === 2, JSON.stringify(state.settle));
 
   const settleCount = state.settle.length;
@@ -415,6 +422,7 @@ async function scenarioNoBubbleFailure() {
   check('旧同文出站仍在基线中', failed.seededOutgoing.length === 1 && failed.seededOutgoing[0] === SEND_TRANSLATED, JSON.stringify(failed.seededOutgoing));
   check('无新出站气泡时不发送', failed.nativeSends.length === 0 && failed.outgoing.length === 0, JSON.stringify(failed));
   check('无新出站气泡时不提交扣费', !state.settle.some(item => item.action === 'commit'), JSON.stringify(state.settle));
+  check('未确认不会把原草稿恢复回输入框', (await composerText()) !== SEND_SOURCE, String(await composerText()));
 }
 
 async function runScenario(name, fn) {

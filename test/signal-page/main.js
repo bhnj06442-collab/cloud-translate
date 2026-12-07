@@ -70,7 +70,7 @@ async function main() {
   await wait(900);
 
   const version = await run('window.__ctSignal && window.__ctSignal.version');
-  check('v1.0.74 页面脚本加载成功', version === '1.0.74', String(version));
+  check('v1.0.75 页面脚本加载成功', version === '1.0.75', String(version));
 
   const diag = JSON.parse(await run('window.__ctSignal.diagnose()') || '{}');
   check('按官方 CompositionInput/Quill 语义识别编辑框', Boolean(diag.composer) && /ql-editor/.test(diag.composer.cls || '') && diag.composer.testId === '', JSON.stringify(diag.composer));
@@ -84,6 +84,7 @@ async function main() {
   check('首轮 18 条消息均固定为 history，第二批第 9 条不重分类', initialItems.length >= 18 && initialItems[8]?.kind === 'history', JSON.stringify(initialItems.slice(7, 10)));
   check('首轮第三批第 17 条仍固定为 history', initialItems.length >= 18 && initialItems[16]?.kind === 'history', JSON.stringify(initialItems.slice(15, 18)));
   check('消息正文优先语义外层并合并多个 dir 子节点', Boolean(firstScan) && firstScan.items.some((item) => item.text === 'Hi, this is Bella. 👋') && !firstScan.items.some((item) => item.text === 'React'), JSON.stringify(firstScan));
+  check('真实 metadata、时间和 sr-only 重复正文不进入消息正文', Boolean(firstScan) && firstScan.items.some((item) => item.text === 'Hello Bella, nice to meet you.') && !firstScan.items.some((item) => /刚刚|双勾|metadata|Hi, this is Bella\. 👋Hi/.test(item.text)), JSON.stringify(firstScan));
 
   const applied = await run(`window.__ctSignal.applyTranslations(${JSON.stringify((firstScan?.items || []).map((item) => ({ id: item.id, sourceText: item.text, translated: '译文：' + item.text })))})`);
   check('双向消息原文下各显示一次译文', applied === firstScan.items.length && await run('document.querySelectorAll(".ct-signal-tr").length') === firstScan.items.length, String(applied));
@@ -98,6 +99,21 @@ async function main() {
   const refreshCall = await run('window.__bridgeCalls.filter((item) => item.type === "messages").slice(-1)[0]');
   check('刷新只请求当前气泡且标记 force', (refreshResult === 'passed' || refreshResult === 'blocked') && await bridgeCount('messages') === refreshBefore + 1 && refreshCall.items.length === 1 && refreshCall.items[0].force === true, JSON.stringify(refreshCall));
   await run(`window.__ctSignal.applyTranslations(${JSON.stringify([{ id: refreshCall.items[0].id, sourceText: refreshCall.items[0].text, translated: '刷新后的译文' }])})`);
+
+  await run(`window.addSignalMessage('<b>text</b>', false, 'literal-message')`);
+  await wait(700);
+  const literalCall = await run(`window.__bridgeCalls.filter((item) => item.type === 'messages').flatMap((item) => item.items || []).find((item) => item.text === '<b>text</b>')`);
+  check('literal HTML 仅作为正文文本发送', Boolean(literalCall) && literalCall.text === '<b>text</b>', JSON.stringify(literalCall));
+  await run(`window.__ctSignal.applyTranslations(${JSON.stringify([{ id: literalCall?.id, sourceText: '<b>text</b>', translated: '<b>translated</b>' }])})`);
+  check('literal HTML 翻译使用 textContent 不执行或改写 HTML', await run(`(function(){ const box=Array.from(document.querySelectorAll('.ct-signal-tr')).find((node) => node.getAttribute('data-source-text') === '<b>text</b>'); return Boolean(box) && box.textContent.includes('<b>translated</b>') && !box.querySelector('b'); })()`));
+
+  await run(`window.addSignalMessage('待恢复的错误状态', false, 'error-message')`);
+  await wait(700);
+  const errorCall = await run(`window.__bridgeCalls.filter((item) => item.type === 'messages').flatMap((item) => item.items || []).find((item) => item.text === '待恢复的错误状态')`);
+  await run(`window.__ctSignal.applyTranslations(${JSON.stringify([{ id: errorCall?.id, sourceText: '待恢复的错误状态', error: 'local error' }])})`);
+  check('消息翻译错误状态显示', await run(`Array.from(document.querySelectorAll('.ct-signal-tr[data-error="1"]')).some((box) => box.textContent.includes('local error'))`));
+  await run(`window.__ctSignal.applyTranslations(${JSON.stringify([{ id: errorCall?.id, sourceText: '待恢复的错误状态', translated: '错误状态已恢复' }])})`);
+  check('迟到成功结果会清除消息错误状态', await run(`(function(){ const box=Array.from(document.querySelectorAll('.ct-signal-tr')).find((node) => node.getAttribute('data-source-text') === '待恢复的错误状态'); return Boolean(box) && !box.hasAttribute('data-error') && box.textContent.includes('错误状态已恢复'); })()`));
 
   const messageCallStart = await bridgeCount('messages');
   await run(`(function(){ for (let i = 0; i < 17; i += 1) window.addSignalMessage('连续加载消息 ' + i, i % 2 === 0); })()`);
@@ -132,6 +148,7 @@ async function main() {
   check('普通字母不被页面逻辑拦截', await dispatchKey('#signal-composer', 'a') === 'passed');
   check('IME 组合回车不被拦截', await dispatchKey('#signal-composer', 'Enter', { isComposing: true }) === 'passed');
 
+  await run(`window.__ctSignal.applyConfig({ receiveTarget:'zh-CN' })`);
   // 新协议：首次 Enter 只建立 pending 快照并发 compose，不改写原文。
   await run("document.getElementById('signal-composer').textContent='你好，👋 很高兴认识你'");
   const composeBefore = await bridgeCount('compose');
@@ -143,7 +160,7 @@ async function main() {
 
   const staleDraft = await run(`window.__ctSignal.applyDraft(${JSON.stringify({ requestId: 'stale-request', original: composeCall.text, translated: 'stale', back: 'stale' })})`);
   check('过期 requestId 不覆盖当前草稿卡片', staleDraft === false && !(await run('document.querySelector(".ct-signal-chip")?.textContent || ""')).includes('stale'));
-  const acceptedDraft = await run(`window.__ctSignal.applyDraft(${JSON.stringify({ requestId: composeCall.requestId, original: composeCall.text, translated: 'Nice to meet you 👋', back: '你好，👋 很高兴认识你' })})`);
+  const acceptedDraft = await run(`window.__ctSignal.applyDraft(${JSON.stringify({ requestId: composeCall.requestId, original: composeCall.text, translated: 'Nice to meet you 👋', back: '你好，👋 很高兴认识你', readTarget: 'zh-CN' })})`);
   const chipText = await run('document.querySelector(".ct-signal-chip")?.textContent || ""');
   check('匹配 requestId 才显示页内确认卡片', acceptedDraft === true && /Nice to meet you/.test(chipText) && /你好/.test(chipText) && /回翻/.test(chipText), chipText);
   check('确认卡片不拦截鼠标', await run('getComputedStyle(document.querySelector(".ct-signal-chip")).pointerEvents') === 'none');
@@ -162,7 +179,26 @@ async function main() {
   const nativeSawOpen = await run('window.__nativeSendSawOpenEvent === true');
   check('armSend 后仅放行一次真实回车', nativeSawOpen && sentTranslated, `${nativeEnter}/${nativeSawOpen}/${sentTranslated}/${await run('window.__ctSignal.status()')}`);
   check('sentEvidence 只认可同会话新出站气泡', await run(`window.__ctSignal.sentEvidence(${JSON.stringify(composeCall.requestId)})`) === true);
+  check('同一新出站 stable bubble 就地显示 readTarget 回翻且不重复原文', await run(`(function(){ const bubbles=Array.from(document.querySelectorAll('.module-message__container--outgoing')).filter((node) => !node.getAttribute('data-seed')); const bubble=bubbles[bubbles.length - 1]; const box=bubble && bubble.querySelector(':scope > .ct-signal-tr'); return Boolean(box) && box.querySelector('.ct-signal-translation')?.textContent === '你好，👋 很高兴认识你' && !box.querySelector('.ct-signal-source'); })()`));
+  const ownReceiveBefore = await run(`window.__bridgeCalls.filter((item) => item.type === 'messages').flatMap((item) => item.items || []).filter((item) => item.text === 'Nice to meet you 👋').length`);
+  await wait(650);
+  const ownReceiveAfter = await run(`window.__bridgeCalls.filter((item) => item.type === 'messages').flatMap((item) => item.items || []).filter((item) => item.text === 'Nice to meet you 👋').length`);
+  check('同一新出站回翻绑定不另计接收翻译请求', ownReceiveAfter === ownReceiveBefore, `${ownReceiveBefore}->${ownReceiveAfter}`);
+  const lateOwnResult = await run(`(function(){ const bubble=Array.from(document.querySelectorAll('.module-message__container--outgoing')).filter((node) => !node.getAttribute('data-seed')).pop(); const box=bubble && bubble.querySelector(':scope > .ct-signal-tr'); return window.__ctSignal.applyTranslations([{ id: box?.getAttribute('data-message-id'), sourceText: 'Nice to meet you 👋', translated: '迟到的接收译文' }]); })()`);
+  check('迟到接收翻译不能覆盖同一新出站回翻', lateOwnResult === 0 && await run(`!Array.from(document.querySelectorAll('.ct-signal-tr')).some((box) => box.textContent.includes('迟到的接收译文'))`), String(lateOwnResult));
   check('成功 clearDraft 清理页内卡片', await run(`window.__ctSignal.clearDraft(${JSON.stringify(composeCall.requestId)})`) === 'ok' && await run('document.querySelector(".ct-signal-chip") === null'));
+
+  await run("document.getElementById('signal-composer').textContent='超时提示不恢复原文'");
+  await dispatchKey('#signal-composer', 'Enter');
+  const timeoutCompose = await run('window.__bridgeCalls.filter((item) => item.type === "compose").slice(-1)[0]');
+  await run(`window.__ctSignal.applyDraft(${JSON.stringify({ requestId: timeoutCompose.requestId, original: timeoutCompose.text, translated: 'Timeout translated', back: timeoutCompose.text, readTarget: 'zh-CN' })})`);
+  await run(`window.__ctSignal.prepareCommit(${JSON.stringify(timeoutCompose.requestId)})`);
+  await run("(function(){ const c=document.getElementById('signal-composer'); c.textContent='Timeout translated'; c.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:'Timeout translated'})); })()");
+  await run(`window.__ctSignal.armSend(${JSON.stringify(timeoutCompose.requestId)})`);
+  await run(`window.__ctSignal.clearDraft(${JSON.stringify(timeoutCompose.requestId)}, '未观察到对应的已发消息，本次不扣字符，不会自动重发')`);
+  check('未确认错误提示短暂显示且可关闭', await run(`(function(){ const chip=document.querySelector('.ct-signal-chip'); return Boolean(chip) && chip.getAttribute('data-error') === '1' && chip.querySelector('[data-ct-action="dismiss"]') && getComputedStyle(chip).pointerEvents !== 'none' && document.getElementById('signal-composer').textContent === 'Timeout translated'; })()`));
+  await dispatchClick('.ct-signal-chip [data-ct-action="dismiss"]');
+  check('关闭未确认提示不会留下错误卡片', await run('document.querySelector(".ct-signal-chip") === null'));
 
   // 失败 / Esc / 用户新输入：旧 requestId 不能恢复或覆盖新内容。
   await run("document.getElementById('signal-composer').textContent='这次取消测试'");
@@ -211,6 +247,39 @@ async function main() {
   await wait(700);
   const historyOffCalls = await run(`window.__bridgeCalls.filter((item) => item.type === 'messages').flatMap((item) => item.items || [])`);
   check('关闭历史后只发送新消息且使用 receive kind', historyOffCalls.length === 1 && historyOffCalls[0].text === '关闭历史后新消息' && historyOffCalls[0].kind === 'receive', JSON.stringify(historyOffCalls));
+
+  async function fixedWindowSend(changeTarget) {
+    return run(`(() => {
+      const api=window.__ctSignal, editor=document.getElementById('signal-composer'), target='Hahaha';
+      api.applyConfig({autoTranslate:true,ownMessage:true,history:true,receiveTarget:'zh-CN'});
+      const old=window.addSignalMessage(target,true); old.dataset.timestamp=String(Date.now()-5000);
+      const oldRow=old.closest('.module-message__container-outer');
+      editor.textContent='哈哈哈'; const id=api.beginCompose();
+      if(!id || !api.applyDraft({requestId:id,original:'哈哈哈',translated:target,back:'哈哈',readTarget:'zh-CN'}))throw Error('未开始草稿');
+      if(${changeTarget})api.applyConfig({receiveTarget:'ja'});
+      if(!api.prepareCommit(id))throw Error('未准备草稿');
+      editor.textContent=target; if(!api.armSend(id))throw Error('未允许发送');
+      editor.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+      const fresh=document.querySelector('#conversation').lastElementChild;
+      fresh.remove(); old.dataset.timestamp=String(Date.now()-1000);
+      const sameIdEvidence=api.sentEvidence(id);
+      // 旧尾离开可视列表，新的尾消息补其位置：可见出站数不增加。
+      oldRow.remove(); document.querySelector('#conversation').appendChild(fresh);
+      const failed=document.createElement('span'); failed.className='module-message__error--outgoing'; fresh.appendChild(failed);
+      const failedEvidence=api.sentEvidence(id); failed.remove();
+      const sent=api.sentEvidence(id), local=fresh.querySelector('.ct-signal-translation')?.textContent||'';
+      fresh.querySelector('[data-ct-action="refresh"]')?.click(); const refreshed=fresh.querySelector('.ct-signal-translation')?.textContent||'';
+      api.clearDraft(id); return {sameIdEvidence,failedEvidence,sent,local,refreshed,closed:!document.querySelector('.ct-signal-chip')};
+    })()`);
+  }
+  const fixed=await fixedWindowSend(false);
+  check('同文旧气泡仅更新时戳，不算再次发送', !fixed.sameIdEvidence);
+  check('虚拟列表头尾替换但长度不变，仍以新消息和顺序核对发送', fixed.sent && fixed.closed);
+  check('自己刚发出的气泡保留准确中文原稿，不把三个哈变成两个', fixed.local==='哈哈哈',fixed.local);
+  check('明确标记为发送失败的气泡不能结算', !fixed.failedEvidence);
+  check('刷新已绑定的中文翻译不清空译文或反复请求', fixed.refreshed===fixed.local && !!fixed.local);
+  const switched=await fixedWindowSend(true);
+  check('确认后切换阅读语言，原中文不能覆盖新语言气泡', switched.sent && !switched.local,switched.local);
 
   console.log(results.join('\n'));
   console.log(`# pass ${results.length - failures.length}`);

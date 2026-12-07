@@ -1,5 +1,5 @@
 /* ============================================================
-   云端翻译 · Signal 页面逻辑 v1.0.74
+   云端翻译 · Signal 页面逻辑 v1.0.75
    只使用已有 CDP 页面绑定 __ctBridge，不增加注入或调试通道。
 
    页面与主进程的约定：
@@ -12,7 +12,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '1.0.74';
+  var VERSION = '1.0.75';
   var existing = window.__ctSignal;
   if (existing && existing.version === VERSION) return 'already';
   if (existing && typeof existing.destroy === 'function') {
@@ -58,6 +58,7 @@
     objectIdSeed: 0,
     translated: Object.create(null),
     chip: null,
+    notice: null,
     observer: null,
     scanTimer: null,
     evidenceTimer: null,
@@ -102,17 +103,47 @@
     return Boolean(el.getClientRects && el.getClientRects().length && getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden');
   }
 
+  function classNameOf(el) { return text((el && el.className) || ''); }
+  function isHiddenTextRegion(el) {
+    var cursor = el;
+    while (cursor && cursor.nodeType === 1) {
+      var cls = classNameOf(cursor);
+      if (attr(cursor, ['aria-hidden']) === 'true' || cursor.hidden || /(^|[\s_-])(sr-only|screen-reader|visually-hidden|offscreen|hidden)([\s_-]|$)/i.test(cls) || /alt-accessibility-tree/i.test(cls)) return true;
+      cursor = cursor.parentElement;
+    }
+    return false;
+  }
+  function isMessageBodyElement(el) {
+    if (!el || el.nodeType !== 1) return false;
+    var cls = classNameOf(el);
+    return /module-message__text|message-body|message-content/i.test(cls) || attr(el, ['data-testid']) === 'message-content';
+  }
+  function isDecorativeMessageElement(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (isHiddenTextRegion(el)) return true;
+    var cls = classNameOf(el);
+    var testId = attr(el, ['data-testid', 'data-testid-old']);
+    if (/^(SCRIPT|STYLE|BUTTON|TIME)$/.test(el.tagName)) return true;
+    if (/metadata|timestamp|message-status|status-icon|reaction|text-metadata-spacer|metadata-spacer/i.test(cls)) return true;
+    if (/metadata|timestamp|message-status|status/i.test(testId)) return true;
+    if (attr(el, ['data-message-metadata', 'data-is-metadata', 'data-metadata']) === 'true') return true;
+    return false;
+  }
+
   // 文本节点 + Signal emoji 图片 alt + Quill 换行，避免 emoji 在翻译请求中丢失。
+  // 消息正文另外排除 inline metadata、时间、状态图标和 sr-only 的重复 renderText。
   function readText(el) {
     if (!el) return '';
     if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return text(el.value || '');
+    if (isHiddenTextRegion(el)) return '';
+    if (isDecorativeMessageElement(el) && isMessageBodyElement(el) === false) return '';
     var output = '';
     function walk(node) {
       for (var i = 0; i < node.childNodes.length; i += 1) {
         var child = node.childNodes[i];
         if (child.nodeType === 3) output += child.nodeValue || '';
         else if (child.nodeType === 1) {
-          if (/^(SCRIPT|STYLE|BUTTON)$/.test(child.tagName) || (child.getAttribute && child.getAttribute('role') === 'button') || (child.closest && child.closest('.ct-signal-actions'))) continue;
+          if (isDecorativeMessageElement(child) || (child.getAttribute && child.getAttribute('role') === 'button') || (child.closest && child.closest('.ct-signal-actions'))) continue;
           if (child.tagName === 'IMG') output += child.getAttribute('alt') || child.getAttribute('aria-label') || child.getAttribute('data-plain-text') || '';
           else if (child.tagName === 'BR') output += '\n';
           else if (child.getAttribute && child.getAttribute('role') === 'img' && child.getAttribute('aria-label')) output += child.getAttribute('aria-label');
@@ -127,7 +158,7 @@
     }
     walk(el);
     var fallback = text(el.innerText || el.textContent || '');
-    return output || fallback;
+    return output || (isMessageBodyElement(el) ? '' : fallback);
   }
   function readComposerElement(composer) {
     if (!composer) return '';
@@ -351,14 +382,48 @@
   function messageStablePart(el) {
     var holder = messageHolder(el);
     var outer = messageOuter(el);
-    var candidate = attr(outer, ['data-message-id', 'data-id', 'data-testid']) || attr(holder, ['data-message-id', 'data-id', 'data-testid']) || attr(el, ['data-message-id', 'data-id']);
+    // Signal 的真实 message id 在 message-accessibility-contents:${id} 气泡上；
+    // outer 的 data-testid 可能只是时间戳，不能优先拿来做发送证据。
+    var holderId = holder && text(holder.id || '');
+    if (holderId && /^message-accessibility-contents:/i.test(holderId)) return holderId;
+    var candidate = attr(holder, ['data-message-id', 'data-id']) || attr(el, ['data-message-id', 'data-id']);
     if (candidate && !/message-content|compositioninput/i.test(candidate)) return candidate;
     if (holder && holder.id) return holder.id;
+    candidate = attr(outer, ['data-message-id', 'data-id']);
+    if (candidate && !/message-content|compositioninput/i.test(candidate)) return candidate;
     if (outer && outer.id) return outer.id;
+    candidate = attr(outer, ['data-testid']);
+    if (candidate && !/message-content|compositioninput/i.test(candidate)) return candidate;
     if (state.objectIds) return nextObjectId(el, 'message');
     return hash(readText(el));
   }
   function messageId(el, direction, source) { return direction + '-' + messageStablePart(el) + '-' + hash(source); }
+  function messageMetadata(el) {
+    var holder = messageHolder(el);
+    var outer = messageOuter(el);
+    var nodes = [holder, outer, el];
+    var timestamp = '';
+    var order = '';
+    for (var i = 0; i < nodes.length && (!timestamp || !order); i += 1) {
+      timestamp = timestamp || attr(nodes[i], ['data-timestamp', 'data-timestamp-ms', 'data-message-timestamp', 'data-sent-at', 'data-created-at', 'datetime']);
+      order = order || attr(nodes[i], ['data-sequence', 'data-order', 'data-index']);
+    }
+    if (!timestamp && holder && holder.querySelector) {
+      var timeNode = holder.querySelector('time[datetime], [data-timestamp], [data-timestamp-ms], [data-message-timestamp]');
+      timestamp = attr(timeNode, ['datetime', 'data-timestamp', 'data-timestamp-ms', 'data-message-timestamp']);
+    }
+    // v8 TimelineItem 的 outer data-testid 是时间戳，不是 message id；只在数值形态下作为时间兜底。
+    if (!timestamp) {
+      var testId = attr(outer, ['data-testid']);
+      if (/^\d{10,}$/.test(testId)) timestamp = testId;
+    }
+    var timelineRow = el.closest && el.closest('[data-item-index][data-message-id]');
+    if (!order && timelineRow) order = attr(timelineRow, ['data-item-index']);
+    var stampRow = el.closest && el.closest('[aria-labelledby^="message-accessibility-contents:"][data-testid]');
+    var rowTestId = attr(stampRow, ['data-testid']);
+    if (!timestamp && /^\d{10,}$/.test(rowTestId)) timestamp = rowTestId;
+    return { timestamp: timestamp, order: order };
+  }
 
   function messageNodes() {
     var selector = [
@@ -386,7 +451,7 @@
       return byPriority || depth(a) - depth(b);
     });
     all.forEach(function (el) {
-      if (!visible(el) || !readText(el).trim() || readText(el).length > 8000) return;
+      if (isHiddenTextRegion(el) || !visible(el) || !readText(el).trim() || readText(el).length > 8000) return;
       if (el.closest && el.closest('.ct-signal-tr, .ct-signal-chip, footer, form, [class*="left-pane" i], [class*="conversation-list" i], [class*="search" i]')) return;
       if (el.isContentEditable || (el.closest && el.closest('[contenteditable="true"]'))) return;
       for (var i = 0; i < picked.length; i += 1) {
@@ -394,6 +459,8 @@
       }
       picked.push(el);
     });
+    // 上面的优先级仅用于挑出每条消息的完整正文，时间线必须恢复为 DOM 原序。
+    picked.sort(function (a, b) { return a === b ? 0 : (a.compareDocumentPosition(b) & 4 ? -1 : 1); });
     return picked;
   }
   function removeBox(record) {
@@ -437,6 +504,7 @@
       'background:rgba(8,20,38,.96)!important;border:1px solid rgba(64,170,255,.55)!important;',
       'box-shadow:0 8px 24px rgba(0,0,0,.45)!important;color:#e8f4ff!important;pointer-events:none!important;',
       'font-family:system-ui,"Microsoft YaHei",sans-serif!important;font-size:12.5px!important;line-height:1.5!important;}',
+      '.ct-signal-chip[data-error="1"]{pointer-events:auto!important;border-color:rgba(255,112,112,.65)!important;} .ct-signal-chip[data-error="1"] b{color:#ffadad!important;} .ct-signal-notice-close{align-self:flex-end!important;border:0!important;background:transparent!important;color:#ffbaba!important;padding:0 2px!important;font:inherit!important;font-size:11px!important;cursor:pointer!important;} .ct-signal-notice-close:hover{text-decoration:underline!important;}',
       '.ct-signal-chip b{color:#7cc7ff!important;font-weight:700!important;font-size:13px!important;}',
       '.ct-signal-chip .ct-signal-row{display:block!important;white-space:pre-wrap!important;word-break:break-word!important;}',
       '.ct-signal-chip .ct-signal-label{color:#9fb4cc!important;font-size:11.5px!important;margin-right:4px!important;}',
@@ -462,7 +530,7 @@
       var errorText = document.createElement('span'); errorText.className = 'ct-signal-translation'; errorText.textContent = '翻译失败：' + record.error; box.appendChild(errorText);
     } else {
       box.removeAttribute('data-error');
-      if (String(state.config.boxStyle || '').toLowerCase() === 'detail') {
+      if (String(state.config.boxStyle || '').toLowerCase() === 'detail' && !record.outbound) {
         var source = document.createElement('span'); source.className = 'ct-signal-source'; source.textContent = '原文：' + record.sourceText; box.appendChild(source);
       }
       var translated = document.createElement('span'); translated.className = 'ct-signal-translation'; translated.textContent = record.translated || ''; box.appendChild(translated);
@@ -480,6 +548,7 @@
   function requestMessage(id, force) {
     var record = state.records[id];
     if (!record || !record.sourceText || (state.requested[id] && !force)) return false;
+    if (force && record.evidenceBound && record.translated) return renderTranslation(record);
     if (force) { state.requested[id] = null; record.error = ''; record.translated = ''; delete state.translated[id]; removeBox(record); }
     state.requested[id] = record.sourceText;
     clearTimeout(record.requestTimer);
@@ -503,6 +572,8 @@
       if (record.languageGeneration !== (Number(state.translationGeneration) || 0)) return;
       var sourceText = item.sourceText == null ? record.sourceText : text(item.sourceText);
       if (sourceText && normalize(sourceText) !== normalize(record.sourceText)) return;
+      // 同一新出站气泡已经由本次发送的回翻/原稿绑定时，迟到的接收翻译不得覆盖它。
+      if (record.evidenceBound) return;
       if (item.error) {
         clearTimeout(record.requestTimer);
         delete state.requested[record.id];
@@ -534,7 +605,7 @@
     }
     if (state.nodeToId) state.nodeToId.set(el, id);
     var record = state.records[id];
-    if (!record) record = state.records[id] = { id: id, node: el, sourceText: source, outbound: direction === 'out', translated: '', error: '', box: null, kind: '', sessionKey: '', languageGeneration: Number(state.translationGeneration) || 0 };
+    if (!record) record = state.records[id] = { id: id, node: el, sourceText: source, outbound: direction === 'out', translated: '', error: '', box: null, kind: '', sessionKey: '', languageGeneration: Number(state.translationGeneration) || 0, evidenceBound: false };
     if (record.sourceText !== source || record.node !== el) {
       if (record.sourceText !== source) { removeBox(record); delete state.translated[id]; delete state.requested[id]; record.translated = ''; record.error = ''; }
       record.node = el; record.sourceText = source; record.outbound = direction === 'out';
@@ -623,6 +694,8 @@
 
   /* ---------------------------- 页内确认卡片 ---------------------------- */
   function removeChip() {
+    if (state.notice && state.notice.timer) clearTimeout(state.notice.timer);
+    state.notice = null;
     if (state.chip && state.chip.parentNode) state.chip.parentNode.removeChild(state.chip);
     state.chip = null;
   }
@@ -642,7 +715,7 @@
     row.appendChild(labelNode); row.appendChild(valueNode); parent.appendChild(row);
   }
   function showChip() {
-    var pending = state.pending;
+    var pending = state.pending || state.notice;
     if (!pending) { removeChip(); return; }
     if (!state.chip) {
       state.chip = document.createElement('div');
@@ -651,14 +724,25 @@
       document.body.appendChild(state.chip);
     }
     state.chip.setAttribute('data-request-id', pending.requestId);
+    state.chip.setAttribute('data-error', pending.error ? '1' : '0');
     while (state.chip.firstChild) state.chip.removeChild(state.chip.firstChild);
     var title = document.createElement('b');
     title.textContent = pending.error || (pending.phase === 'composing' ? '正在翻译…' : pending.phase === 'commit-requested' || pending.phase === 'prepared' || pending.phase === 'armed' || pending.phase === 'await-evidence' ? '正在准备发送译文…' : '译文已准备 · 回车再次确认发送');
     state.chip.appendChild(title);
-    addChipRow(state.chip, '原文：', pending.original, 'ct-signal-original');
-    if (pending.translated) addChipRow(state.chip, '译文：', pending.translated, 'ct-signal-target');
-    if (pending.back || (state.config.boxStyle !== 'compact' && state.config.boxStyle !== 'minimal')) addChipRow(state.chip, '回翻：', pending.back || '（未提供回翻）', 'ct-signal-back');
-    var hint = document.createElement('i'); hint.className = pending.error ? 'ct-signal-error' : ''; hint.textContent = pending.error || 'Esc 取消；确认前可以继续编辑'; state.chip.appendChild(hint);
+    if (!pending.notice) {
+      addChipRow(state.chip, '原文：', pending.original, 'ct-signal-original');
+      if (pending.translated) addChipRow(state.chip, '译文：', pending.translated, 'ct-signal-target');
+      if (pending.back || (state.config.boxStyle !== 'compact' && state.config.boxStyle !== 'minimal')) addChipRow(state.chip, '回翻：', pending.back || '（未提供回翻）', 'ct-signal-back');
+      var hint = document.createElement('i'); hint.className = pending.error ? 'ct-signal-error' : ''; hint.textContent = pending.error || 'Esc 取消；确认前可以继续编辑'; state.chip.appendChild(hint);
+    } else {
+      var close = document.createElement('button');
+      close.type = 'button'; close.className = 'ct-signal-notice-close'; close.setAttribute('data-ct-action', 'dismiss'); close.textContent = '关闭';
+      close.addEventListener('click', function (event) {
+        event.preventDefault(); event.stopPropagation();
+        if (state.notice === pending) { if (pending.timer) clearTimeout(pending.timer); state.notice = null; removeChip(); }
+      });
+      state.chip.appendChild(close);
+    }
     positionChip();
   }
 
@@ -689,7 +773,7 @@
     }
     var pending = {
       requestId: nextRequestId(), original: original, composer: composer,
-      sessionKey: sessionKeyForElement(composer), translated: '', back: '', phase: 'composing',
+      sessionKey: sessionKeyForElement(composer), translated: '', back: '', readTarget: '', phase: 'composing',
       commitSent: false, cancelSent: false, baseline: null, evidence: false, error: '', wroteTranslated: false
     };
     state.pending = pending;
@@ -715,6 +799,7 @@
     var requestId = text(payload.requestId || '');
     var original = text(payload.original || '');
     var translated = text(payload.translated || '').trim();
+    var readTarget = text(payload.readTarget || payload.readingTarget || '').trim();
     if (!translated) return false;
     var pending = state.pending;
     if (!pending) return false;
@@ -725,6 +810,7 @@
     if (normalize(current) !== normalize(pending.original)) return false;
     pending.translated = translated;
     pending.back = text(payload.back || '');
+    pending.readTarget = readTarget;
     pending.error = '';
     pending.phase = 'ready';
     showChip();
@@ -741,24 +827,12 @@
     pending.baselineCount = 0;
     pending.baselineTailKey = '';
     if (!scopeKey || scopeKey !== pending.sessionKey) return;
-    function metadata(el) {
-      var holder = messageHolder(el);
-      var outer = messageOuter(el);
-      var nodes = [el, holder, outer];
-      var timestamp = '';
-      var order = '';
-      for (var i = 0; i < nodes.length && (!timestamp || !order); i += 1) {
-        timestamp = timestamp || attr(nodes[i], ['data-timestamp', 'data-timestamp-ms', 'data-message-timestamp', 'data-sent-at', 'data-created-at', 'datetime']);
-        order = order || attr(nodes[i], ['data-sequence', 'data-order', 'data-index']);
-      }
-      return { timestamp: timestamp, order: order };
-    }
     var current = messageNodes();
     var position = 0;
     current.forEach(function (el) {
       if (semanticDirectionOf(el) !== 'out') return;
       if (sessionKeyForElement(el) !== scopeKey) return;
-      var meta = metadata(el);
+      var meta = messageMetadata(el);
       pending.baseline.push({ key: messageStablePart(el), text: normalize(readText(el)), node: el, position: position, timestamp: meta.timestamp, order: meta.order });
       position += 1;
     });
@@ -790,25 +864,63 @@
     var result = [];
     var scopeKey = pending && text(pending.sessionKey);
     if (!scopeKey) return result;
-    function metadata(el) {
-      var holder = messageHolder(el);
-      var outer = messageOuter(el);
-      var nodes = [el, holder, outer];
-      var timestamp = '';
-      var order = '';
-      for (var i = 0; i < nodes.length && (!timestamp || !order); i += 1) {
-        timestamp = timestamp || attr(nodes[i], ['data-timestamp', 'data-timestamp-ms', 'data-message-timestamp', 'data-sent-at', 'data-created-at', 'datetime']);
-        order = order || attr(nodes[i], ['data-sequence', 'data-order', 'data-index']);
-      }
-      return { timestamp: timestamp, order: order };
-    }
     messageNodes().forEach(function (el) {
       if (semanticDirectionOf(el) !== 'out' || sessionKeyForElement(el) !== scopeKey) return;
-      var meta = metadata(el);
+      var meta = messageMetadata(el);
       result.push({ key: messageStablePart(el), text: normalize(readText(el)), node: el, position: result.length, timestamp: meta.timestamp, order: meta.order });
     });
     result.forEach(function (item, index) { item.isTail = index === result.length - 1; });
     return result;
+  }
+  function languageKey(value) {
+    var key = normalize(value).toLowerCase().replace(/_/g, '-');
+    if (/^zh(?:-|$)/.test(key)) {
+      if (/zh-(?:tw|hk|mo|hant)/.test(key)) return 'zh-hant';
+      return 'zh-hans';
+    }
+    return key;
+  }
+  function sameLanguage(a, b) {
+    var left = languageKey(a);
+    var right = languageKey(b);
+    return Boolean(left && right && left === right);
+  }
+  function isSimplifiedChineseText(value) {
+    var source = text(value).replace(/[\s\p{P}\p{S}]/gu, '');
+    var chinese = (source.match(/[\u3400-\u9fff\uf900-\ufaff]/g) || []).length;
+    if (chinese < 2 || chinese / Math.max(1, source.length) < 0.45) return false;
+    // 不把日文假名或主要外文误判为中文草稿；常规中文→外文→中文路径足够覆盖。
+    return !/[\u3040-\u30ff\u31f0-\u31ff]/.test(source);
+  }
+  function evidenceTranslation(pending) {
+    if (!pending || state.config.ownMessage === false || state.config.autoTranslate === false) return '';
+    var readTarget = pending.readTarget || state.config.receiveTarget || state.config.target || '';
+    var configuredTarget = state.config.receiveTarget || state.config.target || '';
+    if (!sameLanguage(readTarget, configuredTarget)) return '';
+    if (isSimplifiedChineseText(pending.original) && languageKey(readTarget) === 'zh-hans') return pending.original;
+    if (pending.back && pending.readTarget && sameLanguage(pending.readTarget, configuredTarget)) return pending.back;
+    return '';
+  }
+  function bindEvidenceTranslation(pending, candidate) {
+    var translated = evidenceTranslation(pending);
+    if (!translated || !candidate || !candidate.node || !candidate.node.isConnected) return false;
+    var record = syncMessageRecord(candidate.node, 'out', candidate.text);
+    if (!record) return false;
+    clearTimeout(record.requestTimer);
+    delete state.requested[record.id];
+    record.error = '';
+    record.translated = text(translated).trim();
+    record.evidenceBound = true;
+    state.translated[record.id] = record.translated;
+    renderTranslation(record);
+    return true;
+  }
+  function acceptEvidence(pending, candidate) {
+    var alreadyBound = pending.evidence && pending.evidenceItem && pending.evidenceItem.key === candidate.key && pending.evidenceItem.node === candidate.node;
+    pending.evidence = true;
+    pending.evidenceItem = candidate;
+    if (!alreadyBound) bindEvidenceTranslation(pending, candidate);
+    return true;
   }
   function detectEvidence() {
     var pending = state.pending;
@@ -818,34 +930,29 @@
     var current = collectOutgoing(pending);
     var baselineCount = Number(pending.baselineCount);
     if (!isFinite(baselineCount) || baselineCount < 0) baselineCount = pending.baseline.length;
-    function newerTimestamp(currentItem, oldItem) {
-      if (!currentItem || !oldItem || !currentItem.timestamp || !oldItem.timestamp) return false;
-      var currentNumber = Number(currentItem.timestamp);
-      var oldNumber = Number(oldItem.timestamp);
-      if (isFinite(currentNumber) && isFinite(oldNumber)) return currentNumber > oldNumber;
-      var currentDate = Date.parse(currentItem.timestamp);
-      var oldDate = Date.parse(oldItem.timestamp);
-      return isFinite(currentDate) && isFinite(oldDate) && currentDate > oldDate;
+    function serial(value) {
+      if (value == null || value === '') return null;
+      var n = Number(value); return isFinite(n) ? n : null;
     }
+    var last = pending.baseline[pending.baseline.length - 1];
     for (var i = 0; i < current.length; i += 1) {
       var candidate = current[i];
-      if (candidate.text !== expected) continue;
-      var old = pending.baseline.filter(function (item) { return item.key === candidate.key; });
-      var sameNode = pending.baseline.filter(function (item) { return item.node === candidate.node; });
-      if (!old.length && !sameNode.length) {
-        // A new stable id is evidence only when it appeared in the new tail;
-        // prepended history must not settle the send.
-        if (candidate.position >= baselineCount && candidate.isTail) {
-          pending.evidence = true; pending.evidenceItem = candidate; return true;
-        }
-        continue;
-      }
-      // Reused DOM / stable id is not a send. Only an explicit newer timestamp
-      // can prove that the same id represents a newly delivered message.
-      var previous = old[0] || sameNode[0];
-      if (newerTimestamp(candidate, previous)) {
-        pending.evidence = true; pending.evidenceItem = candidate; return true;
-      }
+      if (candidate.text !== expected || !candidate.isTail) continue;
+      var envelope = candidate.node.closest('[aria-labelledby^="message-accessibility-contents:"], [role="listitem"]') || messageOuter(candidate.node);
+      if (envelope && envelope.querySelector('.module-message__error--outgoing, .module-message__error--paused, [data-send-status="failed"], [data-send-status="pending"]')) continue;
+      // 稳定消息 ID 没变就不是新消息，送达时间/状态变化也不算新发一条。
+      if (pending.baseline.some(function (item) { return item.key === candidate.key; })) continue;
+      var reused = pending.baseline.some(function (item) { return item.node === candidate.node; });
+      var stamp = serial(candidate.timestamp), previousStamp = last && serial(last.timestamp);
+      var order = serial(candidate.order), previousOrder = last && serial(last.order);
+      var newer = (stamp != null && previousStamp != null && stamp > previousStamp) ||
+        (order != null && previousOrder != null && order > previousOrder);
+      if (last && ((stamp != null && previousStamp != null && stamp < previousStamp) ||
+                   (order != null && previousOrder != null && order < previousOrder))) continue;
+      // 虚拟时间线可能在插入新行时移除最旧一行，数组长度不增长。
+      // 要有明确靠后的时间/序号，或仍可见的旧尾在该条之前；否则只信正常追加。
+      var afterOldTail = last && current.slice(0, i).some(function (item) { return item.key === last.key; });
+      if (newer || afterOldTail || (!reused && candidate.position >= baselineCount)) return acceptEvidence(pending, candidate);
     }
     return Boolean(pending.evidence);
   }
@@ -858,18 +965,15 @@
   function clearDraft(requestId, errorString) {
     var pending = state.pending;
     if (!pending || !requestId || text(requestId) !== pending.requestId) return false;
-    if (errorString) {
-      var current = readComposerElement(pending.composer);
-      // 只有输入框仍是本次译文时才恢复原文；用户已输入新内容时绝不覆盖。
-      if (pending.wroteTranslated && normalize(current) === normalize(pending.translated)) writeComposer(pending.composer, pending.original);
-    }
     state.pending = null;
     removeChip();
     if (errorString) {
-      var notice = { requestId: text(requestId), original: pending.original, translated: '', back: '', phase: 'error', error: text(errorString).slice(0, 240) };
-      state.pending = notice;
+      var notice = { notice: true, requestId: text(requestId), original: '', translated: '', back: '', phase: 'error', error: text(errorString).slice(0, 240), timer: null };
+      state.notice = notice;
       showChip();
-      state.pending = null;
+      notice.timer = setTimeout(function () {
+        if (state.notice === notice) { state.notice = null; if (state.chip && state.chip.getAttribute('data-request-id') === notice.requestId) removeChip(); }
+      }, 4800);
     }
     return 'ok';
   }
