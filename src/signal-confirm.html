@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+<title>云端翻译 · Signal 翻译确认</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    background: rgba(8, 20, 38, 0.97);
+    color: #e8f4ff;
+    border: 1px solid rgba(64, 170, 255, 0.6);
+    border-radius: 12px;
+    padding: 10px 12px;
+    font-size: 13px;
+    line-height: 1.5;
+    overflow: hidden;
+  }
+  .head { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #40aaff; box-shadow: 0 0 10px #40aaff; flex: none; }
+  .title { font-weight: 700; color: #7cc7ff; font-size: 13.5px; flex: 1; }
+  .status { font-size: 11.5px; color: #8fa7c2; }
+  .row { display: flex; gap: 8px; margin-top: 4px; }
+  .label { flex: none; width: 40px; color: #8fa7c2; font-size: 11.5px; padding-top: 2px; }
+  .value { flex: 1; min-width: 0; max-height: 46px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 13px; }
+  .value.tr { color: #a9e7ff; font-weight: 600; }
+  .value.back { color: #b9c7d8; }
+  .actions { display: flex; gap: 8px; margin-top: 9px; }
+  button {
+    all: unset; cursor: pointer; padding: 5px 13px; border-radius: 8px; font-size: 12.5px; font-weight: 600;
+    border: 1px solid rgba(127, 127, 127, 0.35); background: rgba(127, 127, 127, 0.12); color: inherit;
+  }
+  button:hover { border-color: rgba(64, 170, 255, 0.6); background: rgba(64, 170, 255, 0.18); }
+  button.primary { background: linear-gradient(135deg, #2f7dff, #40d0ff); border-color: transparent; color: #04121f; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .spacer { flex: 1; }
+</style>
+</head>
+<body>
+  <div class="head"><span class="dot"></span><span class="title">Signal 翻译确认</span><span class="status" id="status">准备发送</span></div>
+  <div class="row"><span class="label">原文</span><div class="value" id="source"></div></div>
+  <div class="row"><span class="label">译文</span><div class="value tr" id="translated"></div></div>
+  <div class="row"><span class="label">回翻</span><div class="value back" id="back">回翻校对中…</div></div>
+  <div class="actions">
+    <button class="primary" id="send" type="button">确认发送</button>
+    <button id="retry" type="button">重新翻译</button>
+    <button id="cancel" type="button">取消</button>
+    <span class="spacer"></span>
+    <button id="close" type="button">收起</button>
+  </div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const state = { busy: false };
+  function render(payload) {
+    const data = payload || {};
+    $('source').textContent = data.source || '';
+    $('translated').textContent = data.translated || '';
+    $('back').textContent = data.back || (data.translated ? '已完成翻译' : '');
+    $('status').textContent = data.error || data.status || '准备发送';
+    $('send').disabled = state.busy || Boolean(data.error) || !data.translated;
+    $('retry').disabled = state.busy;
+    $('cancel').disabled = state.busy;
+  }
+  async function act(action) {
+    if (state.busy) return;
+    state.busy = true;
+    $('status').textContent = action === 'send' ? '正在发送…' : action === 'retry' ? '正在重新翻译…' : '正在处理…';
+    render({ source: $('source').textContent, translated: $('translated').textContent, back: $('back').textContent, status: $('status').textContent });
+    const result = await window.signalConfirm.act(action).catch((error) => ({ ok: false, error: error && error.message }));
+    state.busy = false;
+    if (result && result.payload) render(result.payload);
+    else render({ source: $('source').textContent, translated: $('translated').textContent, back: $('back').textContent, error: result && result.error });
+  }
+  $('send').addEventListener('click', () => act('send'));
+  $('retry').addEventListener('click', () => act('retry'));
+  $('cancel').addEventListener('click', () => act('cancel'));
+  $('close').addEventListener('click', () => act('hide'));
+  window.signalConfirm.onRender(render);
+  window.signalConfirm.ready().catch(() => null);
+</script>
+</body>
+</html>

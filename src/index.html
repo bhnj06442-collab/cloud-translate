@@ -420,6 +420,7 @@
       </div>
       <div class="embedded-actions">
         <button class="btn btn-secondary btn-sm" id="embeddedTranslateToggle" aria-expanded="false">翻译设置</button>
+        <button class="btn btn-primary btn-sm" id="embeddedSignalTranslate" type="button" hidden title="读取 Signal 输入框并翻译（Ctrl+Alt+T）">翻译输入框</button>
         <button class="btn btn-ghost btn-sm" id="embeddedReload">刷新</button>
       </div>
     </div>
@@ -453,24 +454,6 @@
           <button class="cts-link" id="embeddedAdvancedSettings" type="button">打开 AI 翻译设置</button>
         </div>
         <div class="cts-note" id="translationNativeNote" hidden>Signal 使用当前标签统一翻译设置：语言、字体、字号、颜色、标点规则和翻译通道与 WhatsApp、Telegram 完全一致，并在云端翻译内部生效。</div>
-        <section class="cts-card signal-inline-translation" id="signalInlineTranslation" hidden>
-          <h3>Signal 当前消息翻译</h3>
-          <p class="cts-hint">Signal 官方桌面端使用原生窗口。请把输入框中的文字读取到这里，翻译后可直接填回 Signal；发送前仍需确认。</p>
-          <textarea id="signalInlineSource" rows="3" placeholder="输入或粘贴要翻译的 Signal 文本"></textarea>
-          <div class="cts-fields">
-            <label>源语言<select id="signalInlineSourceLang" data-lang-list="source"></select></label>
-            <label>目标语言<select id="signalInlineTargetLang" data-lang-list="target"></select></label>
-          </div>
-          <div class="signal-inline-actions">
-            <button class="btn btn-primary btn-sm" id="signalInlineTranslate" type="button">翻译</button>
-            <button class="btn btn-ghost btn-sm" id="signalInlineRead" type="button">读取 Signal 输入框</button>
-            <button class="btn btn-ghost btn-sm" id="signalInlineFill" type="button" disabled>填回 Signal</button>
-            <button class="btn btn-secondary btn-sm" id="signalInlineSend" type="button" disabled>确认并发送</button>
-          </div>
-          <textarea id="signalInlineResult" rows="3" placeholder="译文将在这里显示" readonly></textarea>
-          <div id="signalInlineBack" class="cts-hint">回翻校对将在翻译后显示。</div>
-          <div id="signalInlineStatus" class="signal-assistant-status" aria-live="polite">等待操作</div>
-        </section>
         <div class="cts-grid">
           <section class="cts-card">
             <h3>发送消息</h3>
@@ -530,32 +513,6 @@
     </div>
   </section>
 
-  <div class="signal-translation-overlay" id="signalTranslationOverlay" hidden>
-    <section class="signal-translation-dialog" id="signalTranslationDialog" role="dialog" aria-modal="true" aria-labelledby="signalTranslationTitle" tabindex="-1">
-      <header class="signal-dialog-head"><div><span class="mono-label">SIGNAL DESKTOP · ON DEMAND</span><h2 id="signalTranslationTitle">Signal翻译助手</h2></div><button class="cts-close" id="signalTranslationClose" type="button" title="关闭">×</button></header>
-      <p class="signal-dialog-intro">Signal 是独立原生窗口，不能像 WebView 一样注入。所有读取、填入和发送都由你按需触发；不捕获全局回车，不自动翻译全部历史。</p>
-      <div class="signal-assistant-status-row"><span id="signalAssistantBridge" class="signal-bridge-state">尚未检查桥接状态</span><span id="signalAssistantModeLabel" class="cts-tag">发送翻译</span></div>
-      <div class="signal-assistant-toolbar">
-        <label>翻译类型<select id="signalAssistantKind"><option value="send">发送翻译</option><option value="send-back">回翻校对</option><option value="receive">接收翻译</option><option value="manual">手动翻译</option></select></label>
-        <label>源语言<select id="signalAssistantSourceLang"></select></label>
-        <label>目标语言<select id="signalAssistantTargetLang"></select></label>
-        <button class="btn btn-ghost btn-sm" id="signalAssistantReadComposer" type="button">读取输入框</button>
-        <button class="btn btn-ghost btn-sm" id="signalAssistantReadVisible" type="button">读取可见消息</button>
-      </div>
-      <div id="signalAssistantMessages" class="signal-assistant-messages" hidden></div>
-      <label class="signal-assistant-field"><span>源文本（可手动编辑）</span><textarea id="signalAssistantSourceText" rows="4" placeholder="输入要翻译的 Signal 文本，或使用上方读取按钮"></textarea></label>
-      <div class="signal-dialog-actions"><button class="btn btn-primary" id="signalAssistantTranslate" type="button">翻译当前文本</button><span id="signalAssistantStatus" class="signal-assistant-status" aria-live="polite">等待操作</span></div>
-      <div id="signalAssistantResult" class="signal-assistant-result" hidden>
-        <div class="signal-result-block"><span>原文</span><div id="signalAssistantOriginal" class="signal-result-text"></div></div>
-        <label class="signal-result-block"><span>译文（可编辑）</span><textarea id="signalAssistantTranslation" rows="4" placeholder="译文将在这里显示"></textarea></label>
-        <div class="signal-result-block"><span>回翻校对</span><div id="signalAssistantBackTranslation" class="signal-result-text signal-back-text">翻译后会在这里显示回翻校对</div></div>
-        <div class="signal-result-actions"><button class="btn btn-ghost btn-sm" id="signalAssistantCopy" type="button">复制译文</button><button class="btn btn-ghost btn-sm" id="signalAssistantUse" type="button" hidden>填入 Signal</button><button class="btn btn-primary btn-sm" id="signalAssistantSend" type="button" hidden>尝试发送</button><button class="btn btn-secondary btn-sm" id="signalAssistantCommit" type="button" hidden>确认译文并结算</button></div>
-      </div>
-      <p id="signalAssistantFallback" class="signal-assistant-fallback" hidden></p>
-      <div class="signal-dialog-foot"><span>字体、字号、颜色、标点规则和翻译通道跟随当前 Signal 标签的翻译设置。</span><button class="btn btn-ghost btn-sm" id="signalTranslationCancel" type="button">关闭助手</button></div>
-    </section>
-  </div>
-
   <div class="update-overlay" id="updateOverlay" hidden>
     <section class="update-dialog" role="dialog" aria-modal="true" aria-labelledby="updateTitle">
       <div class="update-mark">↻</div>
@@ -597,6 +554,5 @@
   <script src="renderer.js"></script>
   <script src="chat-translation-ui.js"></script>
   <script src="security-protection-ui.js"></script>
-  <script src="signal-translation-ui.js"></script>
 </body>
 </html>

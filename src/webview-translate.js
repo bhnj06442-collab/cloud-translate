@@ -183,9 +183,12 @@ const BASE_CSS = `
 .ct-tr{display:block;margin-top:6px;padding-top:5px;border-top:1px solid var(--ct-line,rgba(127,127,127,.55));font-family:var(--ct-font,inherit);font-size:var(--ct-size,inherit);line-height:1.45;color:var(--ct-color,inherit);font-weight:var(--ct-weight,inherit);font-style:var(--ct-style,normal);white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;user-select:text;cursor:text;text-align:start}
 .ct-tr.ct-no-line{border-top:0;padding-top:0}
 .ct-tr .ct-tr-text{display:inline}
-.ct-tr .ct-tr-actions{display:inline-flex;gap:8px;margin-inline-start:8px;vertical-align:baseline;font-family:system-ui,"Microsoft YaHei",sans-serif;font-size:11px;font-weight:400;font-style:normal;opacity:.62}
-.ct-tr .ct-tr-actions button{all:unset;cursor:pointer;color:inherit;text-decoration:none;padding:0 1px}
-.ct-tr .ct-tr-actions button:hover{opacity:1;text-decoration:underline}
+.ct-tr .ct-tr-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px;font-family:system-ui,"Microsoft YaHei",sans-serif;font-size:13px;font-weight:500;font-style:normal;opacity:.92}
+.ct-tr .ct-tr-actions button{all:unset;display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:inherit;padding:6px 11px;border-radius:9px;border:1px solid rgba(127,127,127,.32);background:rgba(127,127,127,.10);line-height:1;transition:background .15s ease,border-color .15s ease,transform .12s ease}
+.ct-tr .ct-tr-actions button:hover{background:rgba(64,170,255,.18);border-color:rgba(64,170,255,.55)}
+.ct-tr .ct-tr-actions button:active{transform:scale(.97)}
+.ct-tr .ct-tr-actions button:disabled{opacity:.55;cursor:default}
+.ct-tr .ct-tr-actions svg{width:16px;height:16px;flex:none}
 .ct-tr.ct-pending{opacity:.6;font-style:italic}
 .ct-tr.ct-error{color:#e5484d;font-style:normal}
 .ct-tr.ct-hide-actions .ct-tr-actions{display:none}
@@ -313,24 +316,48 @@ function buildNode(record) {
   node.setAttribute('dir', 'auto');
   const text = document.createElement('span'); text.className = 'ct-tr-text';
   const actions = document.createElement('span'); actions.className = 'ct-tr-actions';
-  const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = '刷新'; refresh.title = '重新翻译这条消息';
-  const copy = document.createElement('button'); copy.type = 'button'; copy.textContent = '复制'; copy.title = '复制译文';
+  const ICON_REFRESH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const ICON_AI = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 13.9 9l5.6 1.9-5.6 1.9L12 18.4l-1.9-5.6L4.5 10.9 10.1 9Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>';
+  const ICON_COPY = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15 5.6A2.6 2.6 0 0 0 12.4 3H6.6A2.6 2.6 0 0 0 4 5.6v5.8A2.6 2.6 0 0 0 6.6 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
+  const refresh = document.createElement('button'); refresh.type = 'button'; refresh.innerHTML = `${ICON_REFRESH}<span>刷新</span>`; refresh.title = '重新翻译这条消息';
+  const aiReply = document.createElement('button'); aiReply.type = 'button'; aiReply.innerHTML = `${ICON_AI}<span>AI 回复</span>`; aiReply.title = '根据这条消息生成回复并填入输入框';
+  const copy = document.createElement('button'); copy.type = 'button'; copy.innerHTML = `${ICON_COPY}<span>复制</span>`; copy.title = '复制译文';
   const stop = (event) => { event.preventDefault(); event.stopPropagation(); };
-  refresh.addEventListener('mousedown', stop); copy.addEventListener('mousedown', stop);
+  refresh.addEventListener('mousedown', stop); copy.addEventListener('mousedown', stop); aiReply.addEventListener('mousedown', stop);
   refresh.addEventListener('click', (event) => { stop(event); translateRecord(record, true); });
+  aiReply.addEventListener('click', async (event) => { stop(event); await requestAiReply(record, aiReply); });
   copy.addEventListener('click', async (event) => {
     stop(event);
     const value = record.translation || '';
     if (!value) return;
     await ipcRenderer.invoke('ct-translate:copy', value).catch(() => null);
-    copy.textContent = '已复制'; setTimeout(() => { copy.textContent = '复制'; }, 1200);
+    copy.textContent = '已复制'; setTimeout(() => { copy.innerHTML = `${ICON_COPY}<span>复制</span>`; }, 1200);
   });
   node.addEventListener('click', (event) => event.stopPropagation());
-  actions.append(refresh, copy);
+  actions.append(refresh, aiReply, copy);
   node.append(text, actions);
   record.node = node; record.textNode = text;
   decorateNode(node);
   return node;
+}
+
+/** AI 回复：根据对方消息生成一条回复，直接填入当前聊天输入框，由用户确认后发送。 */
+async function requestAiReply(record, button) {
+  const source = String(record.source || '').trim();
+  if (!source) { toast('这条消息没有可回复的文字', true); return; }
+  const label = button?.querySelector('span');
+  const original = label?.textContent || 'AI 回复';
+  if (button) button.disabled = true;
+  if (label) label.textContent = '生成中…';
+  const send = state.config?.send || {};
+  const result = await ipcRenderer.invoke('ct-translate:ai-reply', { text: source, target: send.target || 'en-US' }).catch((error) => ({ ok: false, error: error?.message }));
+  if (button) button.disabled = false;
+  if (label) label.textContent = original;
+  if (!result?.ok || !result.text) { toast(result?.error || 'AI 回复生成失败', true); return; }
+  const composer = adapter()?.composer?.();
+  if (!composer) { toast('找不到聊天输入框，已复制回复内容', true); await ipcRenderer.invoke('ct-translate:copy', result.text).catch(() => null); return; }
+  setComposerText(composer, result.text);
+  toast('AI 回复已填入输入框，确认后按回车发送');
 }
 function mountNode(record) {
   if (!record.node) buildNode(record);
@@ -347,6 +374,7 @@ function showTranslation(record, text, status = '') {
 async function translateRecord(record, force = false) {
   if (!state.config?.enabled) return;
   if (!force && Date.now() < state.quotaBlockedUntil) { showTranslation(record, '字符额度不足，已暂停自动翻译', 'error'); return; }
+  if (record.media) return translateMediaRecord(record, force);
   const source = record.source;
   const local = state.sentMap.get(normalize(source));
   if (local && !force) { record.translation = local; record.done = true; showTranslation(record, local); return; }
@@ -370,6 +398,59 @@ function enqueue(record) {
   record.queued = true;
   state.queue.push(record);
   pump();
+}
+
+/** GIF / 动图消息：先识别关键帧文字，再按普通接收消息翻译并显示。 */
+async function translateMediaRecord(record, force = false) {
+  record.pending = true;
+  if (!record.translation) showTranslation(record, '正在识别图片文字…', 'pending');
+  const media = record.media || {};
+  const payload = { frames: media.frames || [], urls: media.urls || [], hint: media.hint || '', kind: 'receive', source: state.config?.receive?.source || 'auto', target: state.config?.receive?.target || 'zh-CN', force };
+  const result = await ipcRenderer.invoke('ct-translate:media-ocr', payload).catch((error) => ({ ok: false, error: error?.message || '图片识别失败' }));
+  record.pending = false;
+  if (!record.el?.isConnected) return;
+  if (result?.ok && result.empty) {
+    // 图片里没有文字：不显示译文，也不再重复识别同一张图。
+    record.done = true; record.skipped = true; record.node?.remove(); media.checked = true;
+    return;
+  }
+  if (result?.ok) {
+    record.source = String(result.ocrText || '');
+    record.translation = String(result.text || '');
+    record.done = true; record.error = '';
+    showTranslation(record, result.text);
+    return;
+  }
+  record.error = result?.error || '图片识别失败';
+  record.done = true;
+  showTranslation(record, `图片识别失败：${record.error}（点“刷新”重试）`, 'error');
+}
+
+/** 收集消息里的动图资源：同源帧直接绘制成 PNG，远程 GIF 交给主进程解码关键帧。 */
+function collectMedia(el) {
+  if (!el) return null;
+  const frames = []; const urls = [];
+  for (const node of Array.from(el.querySelectorAll('img, video'))) {
+    const src = String(node.getAttribute?.('src') || node.getAttribute?.('poster') || '');
+    const animated = /\.gif(\?|#|$)/i.test(src) || /gif/i.test(`${node.getAttribute?.('data-testid') || ''} ${node.getAttribute?.('alt') || ''}`) || node.tagName === 'VIDEO';
+    if (!animated) continue;
+    if (/^(blob:|data:)/i.test(src)) {
+      try {
+        const width = node.naturalWidth || node.videoWidth || 0;
+        const height = node.naturalHeight || node.videoHeight || 0;
+        if (!width || !height) continue;
+        const scale = Math.min(1, 900 / Math.max(width, height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
+        canvas.getContext('2d').drawImage(node, 0, 0, canvas.width, canvas.height);
+        frames.push(canvas.toDataURL('image/png'));
+      } catch { /* 跨域图片无法读取像素时退回远程地址 */ }
+    } else if (/^https:\/\//i.test(src)) {
+      urls.push(src);
+    }
+  }
+  return frames.length || urls.length ? { frames: frames.slice(0, 3), urls: urls.slice(0, 3) } : null;
 }
 function pump() {
   while (state.running < MAX_PARALLEL && state.queue.length) {
@@ -669,7 +750,9 @@ function scan() {
   list.forEach((el, index) => {
     let record = state.registry.get(el);
     const text = current.text(el);
-    if (record && record.source !== text) {
+    const media = text ? null : collectMedia(el);
+    const signature = media ? `media:${(media.urls || []).join('|')}:${(media.frames || []).length}` : text;
+    if (record && record.signature !== signature) {
       record.node?.remove();
       state.registry.delete(el); state.tracked.delete(el); state.io?.unobserve(el);
       record = null;
@@ -681,13 +764,21 @@ function scan() {
     const own = current.own(el);
     const pending = state.confirm;
     if (own && pending && pending.waiting && pending.chatKey === key && !pending.baseline.has(el) && normalize(text) === normalize(pending.translated)) {
-      record = { el, anchor: current.anchor(el), source: text, own: true, kind: 'send', done: true, skipped: true, pendingOutbound: true };
+      record = { el, anchor: current.anchor(el), source: text, signature, own: true, kind: 'send', done: true, skipped: true, pendingOutbound: true };
       state.registry.set(el, record); state.tracked.add(el);
       return;
     }
     const tail = index >= list.length - 3;
     const kind = now < state.historyUntil || !tail ? 'history' : own ? 'send' : 'receive';
-    record = { el, anchor: current.anchor(el), source: text, own, kind, done: false };
+    // 动图消息没有文字，改为识别关键帧里的文字后再翻译。
+    if (media && !own) {
+      record = { el, anchor: current.anchor(el), source: '', signature, own, kind, done: false, media };
+      state.registry.set(el, record); state.tracked.add(el);
+      if (!allowKind(kind, own) || state.config?.receive?.autoTranslate === false) { record.done = true; record.skipped = true; return; }
+      state.io.observe(el);
+      return;
+    }
+    record = { el, anchor: current.anchor(el), source: text, signature, own, kind, done: false };
     state.registry.set(el, record); state.tracked.add(el);
     if (!needsTranslation(text) || !allowKind(kind, own)) { record.done = true; record.skipped = true; return; }
     state.io.observe(el);

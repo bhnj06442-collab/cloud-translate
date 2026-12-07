@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, shell, nativeTheme, Menu, Tray, session, net, safeStorage, clipboard, Notification, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, nativeTheme, Menu, Tray, session, net, safeStorage, clipboard, Notification, nativeImage, globalShortcut } = require('electron');
 const path = require('path');
 const https = require('https');
 const fs = require('fs');
@@ -12,6 +12,7 @@ const { TranslatorEngine } = require(path.join(__dirname, 'translator-engine.js'
 const { QuotaLedger } = require(path.join(__dirname, 'quota-ledger.js'));
 const { CloudAccountService } = require(path.join(__dirname, 'cloud-account-service.js'));
 const { createWindowsProtection, SCRIPTS: DEFENDER_SCRIPTS, POWERSHELL_BASE_ARGS: DEFENDER_PS_ARGS } = require(path.join(__dirname, 'windows-protection.js'));
+const { isGif, gifToFrameDataUrls, staticImageDataUrl } = require(path.join(__dirname, 'media-ocr.js'));
 let translatorEngine = null;
 let quotaLedger = null;
 
@@ -552,6 +553,81 @@ ipcMain.handle('ct-translate:copy', (event, text) => {
   if (!isTrustedChatWebview(event.sender) && !isMainRenderer(event.sender)) return { ok: false };
   clipboard.writeText(String(text || '').slice(0, 20000)); return { ok: true };
 });
+
+/* ---------------------------- 媒体关键帧识别与 AI 回复 ---------------------------- */
+const MEDIA_FETCH_MAX_BYTES = 8 * 1024 * 1024;
+const MEDIA_OCR_MAX_FRAMES = 4;
+function isPublicMediaUrl(value) {
+  try {
+    const url = new URL(String(value || ''));
+    if (url.protocol !== 'https:') return false;
+    const host = url.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.local')) return false;
+    if (/^(\d{1,3}\.){3}\d{1,3}$/.test(host)) {
+      const parts = host.split('.').map(Number);
+      if (parts[0] === 10 || parts[0] === 127 || parts[0] === 0) return false;
+      if (parts[0] === 192 && parts[1] === 168) return false;
+      if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return false;
+      if (parts[0] === 169 && parts[1] === 254) return false;
+    }
+    return true;
+  } catch { return false; }
+}
+async function fetchMediaBytes(sessionRef, url) {
+  if (!isPublicMediaUrl(url)) return { ok: false, error: '图片地址不受信任' };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await sessionRef.fetch(url, { method: 'GET', signal: controller.signal, headers: { Accept: 'image/*' } });
+    if (!response.ok) return { ok: false, error: `图片下载失败 ${response.status}` };
+    const declared = Number(response.headers.get('content-length') || 0);
+    if (declared > MEDIA_FETCH_MAX_BYTES) return { ok: false, error: '图片体积过大' };
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (buffer.length > MEDIA_FETCH_MAX_BYTES) return { ok: false, error: '图片体积过大' };
+    const mime = String(response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    return { ok: true, buffer, mime };
+  } catch (error) {
+    return { ok: false, error: error?.name === 'AbortError' ? '图片下载超时' : (error?.message || '图片下载失败') };
+  } finally { clearTimeout(timer); }
+}
+ipcMain.handle('ct-translate:media-ocr', async (event, payload = {}) => {
+  if (!isTrustedChatWebview(event.sender)) return { ok: false, error: '未授权的图片识别请求' };
+  initTranslationServices();
+  const urls = Array.from(new Set((Array.isArray(payload.urls) ? payload.urls : []).map((item) => String(item || '')).filter(Boolean))).slice(0, MEDIA_OCR_MAX_FRAMES);
+  // 页面内同源图片（blob:/data:）无法由主进程读取，由页面自己绘制成 PNG 帧后传上来。
+  const frames = (Array.isArray(payload.frames) ? payload.frames : [])
+    .map((item) => String(item || ''))
+    .filter((item) => /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(item) && item.length < 3.5 * 1024 * 1024)
+    .slice(0, MEDIA_OCR_MAX_FRAMES);
+  if (!urls.length && !frames.length) return { ok: false, error: '没有可识别的图片地址' };
+  let lastError = '';
+  for (const url of urls) {
+    const fetched = await fetchMediaBytes(event.sender.session, url);
+    if (!fetched.ok) { lastError = fetched.error; continue; }
+    if (isGif(fetched.buffer) || /gif/i.test(fetched.mime)) {
+      frames.push(...gifToFrameDataUrls(fetched.buffer, { maxFrames: 3 }));
+    } else {
+      const data = staticImageDataUrl(fetched.buffer, fetched.mime);
+      if (data) frames.push(data);
+    }
+    if (frames.length >= MEDIA_OCR_MAX_FRAMES) break;
+  }
+  if (!frames.length) return { ok: false, error: lastError || '未能读取图片内容' };
+  const ocr = await translatorEngine.extractTextFromImages(frames.slice(0, MEDIA_OCR_MAX_FRAMES), { hint: String(payload.hint || '').slice(0, 80) });
+  if (!ocr.ok) return { ok: false, error: ocr.error, code: ocr.code || '', frames: frames.length };
+  const recognized = String(ocr.text || '').trim();
+  if (!recognized) return { ok: true, empty: true, text: '', ocrText: '', frames: frames.length };
+  const translated = await runChatTranslation({ ...payload, text: recognized, kind: 'receive' }, 'receive', { ownerId: event.sender.id });
+  return { ...translated, ocrText: recognized, frames: frames.length };
+});
+ipcMain.handle('ct-translate:ai-reply', async (event, payload = {}) => {
+  if (!isTrustedChatWebview(event.sender)) return { ok: false, error: '未授权的 AI 回复请求' };
+  initTranslationServices();
+  const text = String(payload.text || '').slice(0, 4000);
+  const targetId = String(payload.target || 'en-US');
+  const targetName = translatorEngine.publicConfig().languages.find((item) => item.id === targetId)?.name || 'English';
+  return translatorEngine.suggestReply({ text, targetName, instruction: String(payload.instruction || '').slice(0, 200) });
+});
 ipcMain.handle('translator:config', () => { initTranslationServices(); return translatorEngine.publicConfig(); });
 ipcMain.handle('translator:update', (event, patch = {}) => { if (!isMainRenderer(event.sender)) return { ok: false, error: '未授权' }; initTranslationServices(); return translatorEngine.updateConfig(patch); });
 ipcMain.handle('translator:translate', (event, payload = {}) => { if (!isMainRenderer(event.sender)) return { ok: false, error: '未授权' }; return runChatTranslation({ ...payload, kind: 'manual' }, 'manual'); });
@@ -574,7 +650,7 @@ ipcMain.handle('quota:adjustments', async (_event, query = {}) => {
 });
 ipcMain.handle('quota:requests', () => { initTranslationServices(); return quotaLedger.requests(); });
 ipcMain.handle('quota:submit-request', (event, payload = {}) => { if (!isMainRenderer(event.sender)) return { ok: false, error: '未授权' }; initTranslationServices(); return quotaLedger.submitRequest(payload); });
-app.on('will-quit', () => { try { persistCloudChargesSync(); translatorEngine?.flushCache(); quotaLedger?.saveNow(); } catch { /* 退出时尽力保存 */ } });
+app.on('will-quit', () => { try { globalShortcut.unregisterAll(); } catch { /* 快捷键注销失败不影响退出 */ } try { persistCloudChargesSync(); translatorEngine?.flushCache(); quotaLedger?.saveNow(); } catch { /* 退出时尽力保存 */ } });
 
 function notifySecurityMonitor(reason = '应用数据发生变化') {
   clearTimeout(securityWatchTimer);
@@ -627,6 +703,21 @@ app.whenReady().then(() => {
   createWindow();
   startSecurityMonitor();
   startDefenderMonitor();
+  // Signal 是原生窗口，无法注入脚本；用系统级快捷键把输入框送入统一翻译确认条。
+  try {
+    globalShortcut.register(SIGNAL_TRANSLATE_ACCELERATOR, () => {
+      const tabId = signalActiveTabId();
+      translateSignalComposer(tabId).then((result) => {
+        if (result?.ok) return;
+        if (!tabId) return; // 没有已嵌入的 Signal 窗口时不弹任何东西，避免打扰其它应用。
+        // 失败原因直接显示在置顶确认条上，不依赖渲染进程是否存在。
+        signalConfirmSession = signalConfirmSession || { tabId, draftId: '', tokens: [], source: '', translated: '', back: '' };
+        ensureSignalConfirmWindow();
+        positionSignalConfirmWindow();
+        if (signalConfirmWin && !signalConfirmWin.isDestroyed()) { signalConfirmWin.showInactive(); renderSignalConfirm({ error: result?.error || 'Signal 翻译失败' }); }
+      }).catch(() => null);
+    });
+  } catch { /* 快捷键被系统占用时不影响其它功能 */ }
   // 云端账号与额度在后台同步，不阻塞窗口显示；旧本机账号会自动迁移到云端账号。
   setTimeout(() => startCloudSync(), 1200).unref?.();
   // 窗口显示后再预热翻译线路连接，不占用启动时间。
@@ -1322,6 +1413,45 @@ ipcMain.handle('native:signal-place', (_event, payload = {}) => {
   if (instance.state === 'embedded') placeSignalWindow(instance);
   return { ok: true, state: instance.state };
 });
+// 刷新：窗口还在就重新接管、重新贴回标签区域并强制重绘；窗口丢失则重新搜索或重启实例。
+ipcMain.handle('native:signal-reload', async (_event, payload = {}) => {
+  const tabId = sanitizeNativeTabId(payload.tabId);
+  if (!tabId) return { ok: false, error: '无效的 Signal 标签' };
+  const bounds = normalizeNativeBounds(payload.bounds);
+  const visible = Boolean(payload.visible);
+  const instance = signalInstances.get(tabId);
+  if (instance && !instance.closing) {
+    instance.bounds = bounds;
+    instance.visible = visible;
+    const alive = instance.pid ? await isSignalProcess(instance.pid) : false;
+    if (alive) {
+      if (!instance.hwnd) {
+        sendNativeState(tabId, 'starting', { pid: instance.pid, message: '正在重新定位 Signal 窗口…' });
+        startSignalWindowSearch(instance);
+        return { ok: true, tabId, state: 'searching', pid: instance.pid };
+      }
+      // 重新显示并重新嵌入标签区域：窗口被最小化、被其它窗口盖住或位置漂移时，
+      // show + ensure 即可恢复，不重启进程也不影响 Signal 登录状态。
+      await nativeHostCommand(`show ${instance.hwnd} 1`, 2500);
+      const parent = nativeParentHandle();
+      const box = instance.bounds || bounds;
+      const visibleFlag = instance.visible && mainWindowShowsContent() ? 1 : 0;
+      const ensured = parent
+        ? await nativeHostCommand(`ensure ${instance.hwnd} ${parent} ${Math.round(box.x)} ${Math.round(box.y)} ${Math.round(box.width)} ${Math.round(box.height)} ${visibleFlag}`, 4000)
+        : { ok: false, parts: [] };
+      if (!ensured.ok && ensured.parts?.[0] === 'gone') {
+        handleSignalWindowGone(instance);
+        return { ok: true, tabId, state: 'searching', pid: instance.pid, reloaded: true };
+      }
+      instance.state = 'embedded';
+      sendNativeState(tabId, 'embedded', { pid: instance.pid, message: 'Signal 窗口已重新对齐' });
+      return { ok: true, tabId, state: 'embedded', pid: instance.pid, reloaded: Boolean(ensured.ok) };
+    }
+    await closeSignalInstance(tabId, { purge: false, graceful: 1500 }).catch(() => null);
+  }
+  const reopened = await openSignalInstance(tabId, bounds, visible);
+  return { ...reopened, restarted: true };
+});
 ipcMain.handle('native:signal-close', (_event, payload = {}) => {
   const tabId = sanitizeNativeTabId(payload.tabId);
   if (!tabId) return { ok: false, error: '无效的 Signal 标签' };
@@ -1491,6 +1621,144 @@ ipcMain.handle('signal-bridge:send', async (event, payload = {}) => {
     charged = draft.tokens.length > 0;
   }
   return { ...result, charged };
+});
+
+/* ---------------------------- Signal 统一翻译（无专属面板） ----------------------------
+ * Signal 是原生窗口，无法注入网页脚本，也不能全局拦截回车（会与防键盘记录策略冲突）。
+ * 这里使用系统级快捷键把当前 Signal 输入框送入与 WhatsApp / Telegram 完全相同的
+ * 翻译、回翻与确认发送流程：快捷键 -> 读取输入框 -> 翻译 -> 回翻 -> 确认条 -> 发送。
+ * 确认条是独立的置顶小窗，只在需要确认时出现，不属于 Signal 专属设置面板。
+ */
+const signalTabConfigs = new Map();
+let signalConfirmWin = null;
+let signalConfirmSession = null;
+const SIGNAL_TRANSLATE_ACCELERATOR = 'Control+Alt+T';
+
+function signalActiveTabId() {
+  const list = Array.from(signalInstances.values()).filter((item) => !item.closing && item.state === 'embedded' && item.hwnd);
+  if (!list.length) return '';
+  list.sort((a, b) => (Number(b.visible) - Number(a.visible)) || ((b.startedAt || 0) - (a.startedAt || 0)));
+  return list[0].tabId;
+}
+
+function ensureSignalConfirmWindow() {
+  if (signalConfirmWin && !signalConfirmWin.isDestroyed()) return signalConfirmWin;
+  signalConfirmWin = new BrowserWindow({
+    width: 520, height: 196, frame: false, resizable: false, movable: false, minimizable: false, maximizable: false,
+    skipTaskbar: true, alwaysOnTop: true, show: false, backgroundColor: '#081426',
+    webPreferences: {
+      preload: path.join(__dirname, 'signal-confirm-preload.js'),
+      contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false, devTools: false
+    }
+  });
+  signalConfirmWin.setAlwaysOnTop(true, 'screen-saver');
+  signalConfirmWin.loadFile(path.join(__dirname, 'src', 'signal-confirm.html'));
+  signalConfirmWin.on('closed', () => { signalConfirmWin = null; });
+  return signalConfirmWin;
+}
+
+function positionSignalConfirmWindow() {
+  if (!signalConfirmWin || signalConfirmWin.isDestroyed()) return;
+  const instance = signalInstances.get(signalActiveTabId());
+  const box = instance?.bounds;
+  if (!box) return;
+  const width = Math.max(380, Math.min(680, Math.round(box.width - 28)));
+  const height = 196;
+  const x = Math.round(box.x + 14);
+  const y = Math.round(Math.max(box.y + 14, box.y + box.height - height - 16));
+  signalConfirmWin.setBounds({ x, y, width, height });
+}
+
+function signalConfirmPayload(extra = {}) {
+  const session = signalConfirmSession || {};
+  return { source: session.source || '', translated: session.translated || '', back: session.back || '', error: session.error || '', ...extra };
+}
+
+function renderSignalConfirm(extra = {}) {
+  const payload = signalConfirmPayload(extra);
+  if (signalConfirmWin && !signalConfirmWin.isDestroyed()) signalConfirmWin.webContents.send('signal-confirm:render', payload);
+  return payload;
+}
+
+async function cancelSignalTokens() {
+  const session = signalConfirmSession;
+  if (!session) return;
+  for (const token of session.tokens || []) await settleCharge(token, 'cancel', `signal:${session.tabId}`, session.draftId).catch(() => null);
+  session.tokens = [];
+}
+
+async function translateSignalComposer(tabId = signalActiveTabId()) {
+  const target = sanitizeNativeTabId(tabId);
+  if (!target) return { ok: false, error: '没有已嵌入的 Signal 窗口' };
+  const instance = signalInstances.get(target);
+  if (!instance || instance.state !== 'embedded') return { ok: false, error: 'Signal 窗口尚未嵌入当前标签' };
+  const read = await callSignalBridge(target, 'readCurrentComposer');
+  if (!read?.ok) return { ok: false, error: read?.error || '无法读取 Signal 输入框，请先让 Signal 窗口获得焦点' };
+  const text = decodeBridgeText(read.textBase64).trim();
+  if (!text) return { ok: false, error: 'Signal 输入框为空，请先输入要翻译的内容' };
+  await cancelSignalTokens();
+  const config = signalTabConfigs.get(target) || {};
+  const sendTarget = String(config.send?.target || 'en-US');
+  const readTarget = String(config.receive?.target || 'zh-CN');
+  const draftId = `signal-ui-${Date.now().toString(36)}`;
+  const ownerId = `signal:${target}`;
+  const translated = await runChatTranslation({ text, kind: 'send', source: 'auto', target: sendTarget, draftId, tabLabel: 'Signal', appName: 'Signal', options: { noPunctuation: Boolean(config.send?.noPunctuation), stripPeriod: Boolean(config.send?.stripPeriod) } }, 'send', { ownerId });
+  if (!translated?.ok) {
+    signalConfirmSession = { tabId: target, draftId, tokens: [], source: text, translated: '', back: '', error: translated?.error || '翻译失败' };
+    return { ok: false, error: signalConfirmSession.error, payload: renderSignalConfirm() };
+  }
+  const tokens = translated.chargeToken ? [translated.chargeToken] : [];
+  const back = await runChatTranslation({ text: translated.text, kind: 'send-back', source: sendTarget, target: readTarget, draftId }, 'send-back', { ownerId }).catch(() => null);
+  if (back?.ok && back.chargeToken) tokens.push(back.chargeToken);
+  signalConfirmSession = { tabId: target, draftId, tokens, source: text, translated: String(translated.text || ''), back: back?.ok ? String(back.text || '') : '', error: '' };
+  ensureSignalConfirmWindow();
+  positionSignalConfirmWindow();
+  if (signalConfirmWin && !signalConfirmWin.isDestroyed()) signalConfirmWin.showInactive();
+  return { ok: true, payload: renderSignalConfirm({ status: '确认后发送' }) };
+}
+
+async function sendSignalConfirm() {
+  const session = signalConfirmSession;
+  if (!session?.translated) return { ok: false, error: '没有待发送的译文' };
+  const pasted = await callSignalBridge(session.tabId, 'pasteDraft', { textBase64: encodeBridgeText(session.translated) });
+  if (!pasted?.ok) { await cancelSignalTokens(); return { ok: false, error: pasted?.error || '无法填入 Signal 输入框', payload: renderSignalConfirm({ error: '填回失败，本次不扣字符' }) }; }
+  const prepared = await callSignalBridge(session.tabId, 'prepareSend', { expectedTextBase64: encodeBridgeText(session.translated) });
+  if (!prepared?.ok || !prepared.confirmationToken) {
+    await cancelSignalTokens();
+    return { ok: false, error: prepared?.error || 'Signal 未准备好发送', payload: renderSignalConfirm({ error: '发送准备失败，本次不扣字符' }) };
+  }
+  const sent = await callSignalBridge(session.tabId, 'sendDraft', { expectedTextBase64: encodeBridgeText(session.translated), confirmationToken: prepared.confirmationToken, userConfirmed: true });
+  if (sent?.ok && sent.verifiedComposerCleared === true) {
+    for (const token of session.tokens || []) await settleCharge(token, 'commit', `signal:${session.tabId}`, session.draftId).catch(() => null);
+    signalConfirmSession = null;
+    if (signalConfirmWin && !signalConfirmWin.isDestroyed()) signalConfirmWin.hide();
+    return { ok: true, payload: { source: '', translated: '', back: '', status: '已发送' } };
+  }
+  await cancelSignalTokens();
+  return { ok: false, error: sent?.error || '未确认消息已发出，本次不扣字符', payload: renderSignalConfirm({ error: '未确认消息已发出，本次不扣字符' }) };
+}
+
+ipcMain.handle('signal:set-config', (event, payload = {}) => {
+  if (!isMainRenderer(event.sender)) return { ok: false };
+  const tabId = sanitizeNativeTabId(payload.tabId);
+  if (!tabId) return { ok: false };
+  signalTabConfigs.set(tabId, payload.config && typeof payload.config === 'object' ? payload.config : {});
+  return { ok: true };
+});
+ipcMain.handle('signal:translate-composer', (event, payload = {}) => {
+  if (!isMainRenderer(event.sender)) return { ok: false, error: '未授权的翻译请求' };
+  return translateSignalComposer(payload.tabId || signalActiveTabId());
+});
+ipcMain.handle('signal-confirm:ready', () => renderSignalConfirm({ status: '确认后发送' }));
+ipcMain.handle('signal-confirm:action', async (_event, payload = {}) => {
+  const action = String(payload.action || '');
+  if (action === 'send') return sendSignalConfirm();
+  if (action === 'retry') return translateSignalComposer(signalConfirmSession?.tabId || signalActiveTabId());
+  if (action === 'hide') { if (signalConfirmWin && !signalConfirmWin.isDestroyed()) signalConfirmWin.hide(); return { ok: true }; }
+  await cancelSignalTokens();
+  signalConfirmSession = null;
+  if (signalConfirmWin && !signalConfirmWin.isDestroyed()) signalConfirmWin.hide();
+  return { ok: true, payload: { source: '', translated: '', back: '', status: '已取消' } };
 });
 
 /* ---------------------------- Windows 安全防护（Microsoft Defender） ---------------------------- */

@@ -312,6 +312,62 @@ class TranslatorEngine {
     return { text: translated, detected: sourceInfo.code, via: 'ai' };
   }
 
+  /** 通用 AI 对话：仅使用用户自己配置的 OpenAI 兼容接口，密钥不出主进程。 */
+  async aiChat(messages, { temperature = 0.3, maxTokens = 1200, timeoutMs = 30000 } = {}) {
+    const ai = this.config.ai || {}; const apiKey = this.aiApiKey();
+    if (!ai.endpoint || !ai.model || !apiKey) {
+      const error = new Error('尚未配置 AI 大模型接口，请到“设置 · AI 翻译设置”填写服务地址、模型和密钥');
+      error.code = 'AI_NOT_CONFIGURED';
+      throw error;
+    }
+    const endpoint = /\/chat\/completions\/?$/.test(ai.endpoint) ? ai.endpoint : `${ai.endpoint.replace(/\/$/, '')}/chat/completions`;
+    const response = await this.fetchWithTimeout(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({ model: ai.model, temperature, max_tokens: maxTokens, messages })
+    }, Math.max(8000, Number(timeoutMs) || 30000));
+    const data = await response.json().catch(() => ({}));
+    const content = String(data?.choices?.[0]?.message?.content || '').trim();
+    if (!response.ok || !content) throw new Error(data?.error?.message || `AI 服务返回 ${response.status}`);
+    return content;
+  }
+
+  /**
+   * 从图片或动图关键帧中识别文字。
+   * 只把降采样后的关键帧交给视觉模型，帧数和体积由调用方限制。
+   */
+  async extractTextFromImages(images, { hint = '' } = {}) {
+    const list = (Array.isArray(images) ? images : []).filter((item) => /^data:image\/(png|jpeg|webp);base64,/i.test(String(item || ''))).slice(0, 4);
+    if (!list.length) return { ok: false, error: '没有可识别的图片帧' };
+    const parts = [{ type: 'text', text: `请识别这些图片帧中出现的全部文字，按阅读顺序输出纯文本。${hint ? `背景提示：${hint}。` : ''}只输出识别到的文字，不要翻译、不要解释、不要补充图片描述；如果没有文字就输出 EMPTY。` }];
+    for (const image of list) parts.push({ type: 'image_url', image_url: { url: image } });
+    try {
+      const text = await this.aiChat([
+        { role: 'system', content: '你是一个精准的图片文字识别引擎。只输出图片中的文字内容。' },
+        { role: 'user', content: parts }
+      ], { temperature: 0, maxTokens: 1200 });
+      const cleaned = text.replace(/^EMPTY$/i, '').trim();
+      return { ok: true, text: cleaned, frames: list.length };
+    } catch (error) {
+      return { ok: false, error: error?.message || '图片文字识别失败', code: error?.code || '' };
+    }
+  }
+
+  /** 生成一条可直接发送的聊天回复，语言与目标发送语言一致。 */
+  async suggestReply({ text, targetName = 'English', instruction = '' } = {}) {
+    const source = String(text || '').trim().slice(0, 4000);
+    if (!source) return { ok: false, error: '没有可回复的内容' };
+    try {
+      const reply = await this.aiChat([
+        { role: 'system', content: `你是聊天回复助手。根据对方消息写一条自然、简洁、礼貌的回复，语言必须是 ${targetName}。只输出回复正文，不要引号、不要解释、不要加前缀。${instruction ? `额外要求：${instruction}` : ''}` },
+        { role: 'user', content: source }
+      ], { temperature: 0.6, maxTokens: 400, timeoutMs: 25000 });
+      return { ok: true, text: reply.replace(/^["“]|["”]$/g, '').trim() };
+    } catch (error) {
+      return { ok: false, error: error?.message || 'AI 回复生成失败', code: error?.code || '' };
+    }
+  }
+
   /**
    * 翻译入口。返回 { ok, text, detected, cached, chars, channel, ticket? }。
    * reserve(chars) 可以是同步或异步函数，在真正发起网络请求前调用，返回 { ok, commit, release }。

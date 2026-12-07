@@ -55,7 +55,7 @@ function download(url, dest) {
 
 function copyApp() {
   fs.mkdirSync(APP_DIR, { recursive: true });
-  for (const item of ['main.js', 'preload.js', 'translator-engine.js', 'quota-ledger.js', 'cloud-account-service.js', 'windows-protection.js']) {
+  for (const item of ['main.js', 'preload.js', 'translator-engine.js', 'quota-ledger.js', 'cloud-account-service.js', 'windows-protection.js', 'media-ocr.js', 'signal-confirm-preload.js']) {
     fs.copyFileSync(path.join(ROOT, item), path.join(APP_DIR, item));
   }
   // Signal 翻译桥只打包运行脚本，不包含源码说明与测试文件。

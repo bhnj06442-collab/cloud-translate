@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('hello', {
   openSignalAccount: (payload) => ipcRenderer.invoke('native:signal-open', payload),
   placeSignalAccount: (payload) => ipcRenderer.invoke('native:signal-place', payload),
   closeSignalAccount: (payload) => ipcRenderer.invoke('native:signal-close', payload),
+  reloadSignalAccount: (payload) => ipcRenderer.invoke('native:signal-reload', payload),
   signalStatus: () => ipcRenderer.invoke('native:signal-status'),
   onNativeState: (cb) => {
     if (typeof cb !== 'function') return () => {};
@@ -120,6 +121,9 @@ contextBridge.exposeInMainWorld('hello', {
   ,signalFillDraft: (payload) => ipcRenderer.invoke('signal-bridge:fill', payload)
   ,signalPrepareSend: (payload) => ipcRenderer.invoke('signal-bridge:prepare-send', payload)
   ,signalSendDraft: (payload) => ipcRenderer.invoke('signal-bridge:send', payload)
+  // v1.0.67：Signal 与其它应用共用同一套翻译设置（无专属面板）
+  ,setSignalTranslationConfig: (payload) => ipcRenderer.invoke('signal:set-config', payload)
+  ,translateSignalComposer: (payload) => ipcRenderer.invoke('signal:translate-composer', payload)
   // v1.0.51：云端账号状态（停用、密码重置后会收到 auth:changed）
   ,cloudAccountStatus: (payload) => ipcRenderer.invoke('cloud:status', payload && typeof payload === 'object' ? { force: Boolean(payload.force) } : {})
   ,onAuthChanged: (cb) => {

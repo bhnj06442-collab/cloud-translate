@@ -15,6 +15,7 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { v: 2, separate: false, enterTranslate: true, confirm: true, blockChinese: true, noPunctuation: false, stripPeriod: false, sendTarget: 'en-US', boxStyle: 'compact-back', autoTranslate: true, history: true, ownMessage: true, receiveSource: 'auto', readTarget: 'zh-CN', showActions: true, divider: true, fontFamily: '', fontSize: 15, color: '', bold: false, italic: false };
 
 const RELEASE_NOTES = {
+  '1.0.67': { summary: 'Signal 统一翻译、Signal 刷新修复、消息大图标操作条、应用中心放大、GIF 关键帧识别。', items: ['Signal 不再有任何专属翻译面板，改用统一翻译设置；按 Ctrl+Alt+T 或标签顶部“翻译输入框”读取输入框并翻译。', 'Signal 翻译结果在置顶确认条中显示原文、译文和回翻校对，确认发送后才结算字符，取消或发送失败不扣字符。', '修复 Signal 刷新按钮点击无反应：现在会重新嵌入窗口，进程丢失时自动重启并挂回当前标签。', '所有网页应用聊天消息下方新增“刷新 / AI 回复 / 复制”大图标操作条，AI 回复只填入输入框不自动发送。', '应用中心卡片图标与文字整体放大，后续新增应用自动沿用同一套样式。', '发送 GIF 图时自动抽取最多 4 个关键帧做视觉文字识别并翻译；无文字时不产生译文也不扣字符。'] },
   '1.0.66': { summary: '优化应用内更新下载速度和进度处理。', items: ['下载使用更大的网络和磁盘缓冲区，减少大安装包的小块写入开销。', '启用 HTTPS 连接复用，并将进度 IPC 节流到约每 200 毫秒一次，避免渲染进程拖慢下载。', '保留断流超时、自动重试和 SHA-256 完整性校验。'] },
   '1.0.65': { summary: '应用中心所有 HTTPS 网页应用统一接入翻译。', items: ['WhatsApp、Telegram 继续使用专用适配器，后续新增 HTTPS 网页应用自动获得统一翻译设置。', '新增通用网页聊天适配器，支持常见消息识别、接收翻译、发送翻译、回翻校对和字符额度结算。', '网页应用继续运行在隔离沙箱 WebView 中；Signal 保持官方原生窗口和 UI Automation 翻译桥接。'] },
   '1.0.64': { summary: '修复 Signal 翻译无法使用的问题，将翻译、填回和发送直接整合到统一翻译设置。', items: ['Signal 标签的“翻译设置”内新增读取当前输入框、翻译、回翻校对、填回 Signal 和确认发送操作。', 'Signal 使用与 WhatsApp、Telegram 相同的翻译通道、语言、字体、标点和字符结算逻辑；发送失败或取消不会扣除字符。', '不再打开独立 Signal 翻译助手窗口，所有操作都在当前 Signal 标签的云端翻译内部面板完成。'] },
@@ -1104,7 +1105,7 @@ function setEmbeddedBackgroundPolicy(view, throttled) {
     // guest WebContents 还未就绪时，等 dom-ready 再应用策略。
   }
 }
-const NATIVE_OVERLAY_SELECTOR = '#authGate:not([hidden]), #updateOverlay:not([hidden]), #releaseOverlay:not([hidden]), #renameOverlay:not([hidden]), #confirmOverlay:not([hidden]), #signalTranslationOverlay:not([hidden]), #embeddedTabMenu:not([hidden]), #embeddedPicker:not([hidden]), #embeddedSwitcher:not([hidden])';
+const NATIVE_OVERLAY_SELECTOR = '#authGate:not([hidden]), #updateOverlay:not([hidden]), #releaseOverlay:not([hidden]), #renameOverlay:not([hidden]), #confirmOverlay:not([hidden]), #embeddedTabMenu:not([hidden]), #embeddedPicker:not([hidden]), #embeddedSwitcher:not([hidden])';
 let nativeSyncFrame = 0;
 function escapeText(value) { return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]); }
 const nativeLastBounds = new Map();
@@ -1229,7 +1230,7 @@ function observeNativeHost(tab, host) {
 }
 function bindNativeHostSync() {
   const observer = new MutationObserver(() => syncAllNativeTabsNow());
-  ['authGate', 'updateOverlay', 'releaseOverlay', 'renameOverlay', 'confirmOverlay', 'signalTranslationOverlay', 'embeddedTabMenu', 'embeddedPicker', 'embeddedSwitcher', 'embeddedAppPanel', 'embeddedNetworkBanner'].forEach((id) => {
+  ['authGate', 'updateOverlay', 'releaseOverlay', 'renameOverlay', 'confirmOverlay', 'embeddedTabMenu', 'embeddedPicker', 'embeddedSwitcher', 'embeddedAppPanel', 'embeddedNetworkBanner'].forEach((id) => {
     const element = document.getElementById(id);
     if (element) observer.observe(element, { attributes: true, attributeFilter: ['hidden', 'class'] });
   });
@@ -1310,11 +1311,13 @@ function applyEmbeddedTheme(tab) {
 function activateEmbeddedTab(id) {
   const panel = $('#embeddedAppPanel'); const tab = embeddedTabs.get(id); if (!tab) return;
   activeEmbeddedTab = id; ctState.appFilter = tabAppId(tab); tab.lastUsedAt = ++embeddedUsageClock; panel.hidden = false; panel.classList.remove('app-center-mode'); applyEmbeddedTheme(tab); $('#signalLinkingNotice').hidden = true; const view = embeddedViews.get(id) || createEmbeddedView(tab);
+  // 只有原生 Signal 标签需要“翻译输入框”按钮；其它应用在页面内已自带操作条。
+  const signalButton = $('#embeddedSignalTranslate');
+  if (signalButton) signalButton.hidden = !(tab.native && tabAppId(tab) === 'signal');
   try { localStorage.setItem(APP_ACTIVE_TAB_KEY, id); } catch { /* ignore */ }
   updateEmbeddedToolbarReservation();
   embeddedViews.forEach((item, viewId) => { item.hidden = viewId !== id; setEmbeddedBackgroundPolicy(item, viewId !== id); });
   setEmbeddedBackgroundPolicy(view, false); scheduleNativeSync(); renderEmbeddedTabs(); updateEmbeddedNetworkBanner(); renderEmbeddedTranslationSettings();
-  if (typeof window.signalTranslationTabChanged === 'function') window.signalTranslationTabChanged(tab);
 }
 function nextEmbeddedTabName(name) {
   const used = new Set(Array.from(embeddedTabs.values()).filter((tab) => tab.name === name).map((tab) => tab.customName || tab.name));
@@ -1433,10 +1436,32 @@ function bindAppCenter() {
     catch { toast(`${app.name} 启动失败`, 'warn'); }
     openingApps.delete(app.id); btn.disabled = false;
   });
-  $('#embeddedReload').addEventListener('click', () => {
+  $('#embeddedReload').addEventListener('click', async () => {
     const tab = activeEmbeddedTab ? embeddedTabs.get(activeEmbeddedTab) : null; if (!tab) return;
-    if (tab.native) { if (['exited', 'error', 'not-installed'].includes(tab.nativeState)) startSignalTab(tab); else { scheduleNativeSync(); toast('Signal 窗口已重新对齐', 'success'); } return; }
+    if (tab.native) {
+      // Signal 是原生窗口，网页 reload 无效；这里重新显示、重新嵌入并恢复标签位置。
+      if (tab.nativeState === 'not-installed') { await installSignalForTab(tab); return; }
+      const host = embeddedViews.get(tab.id);
+      if (!host) { activateEmbeddedTab(tab.id); }
+      const button = $('#embeddedReload');
+      if (button) button.disabled = true;
+      toast('正在刷新 Signal 窗口…', 'info');
+      const result = await Promise.resolve(api.reloadSignalAccount?.(nativeHostPlacement(tab, host || embeddedViews.get(tab.id)))).catch((error) => ({ ok: false, error: error?.message }));
+      if (button) button.disabled = false;
+      if (result?.ok) { applyNativeState(tab, result.state === 'embedded' ? 'embedded' : 'starting'); scheduleNativeSync(); toast(result.restarted ? 'Signal 已重新启动并嵌入当前标签' : 'Signal 窗口已刷新', 'success'); }
+      else toast(`Signal 刷新失败：${result?.error || '请稍后重试'}`, 'warn');
+      return;
+    }
     if (!embeddedViews.has(tab.id)) { activateEmbeddedTab(tab.id); reconnectEmbeddedTab(tab.id, true); } else { tab.whatsappReloads = 0; getActiveEmbeddedView()?.reload?.(); }
+  });
+  $('#embeddedSignalTranslate')?.addEventListener('click', async () => {
+    const tab = activeEmbeddedTab ? embeddedTabs.get(activeEmbeddedTab) : null; if (!tab) return;
+    if (tab.nativeState === 'not-installed') { await installSignalForTab(tab); return; }
+    const button = $('#embeddedSignalTranslate'); if (button) button.disabled = true;
+    toast('正在读取 Signal 输入框…', 'info');
+    const result = await Promise.resolve(api.translateSignalComposer?.({ tabId: tab.id })).catch((error) => ({ ok: false, error: error?.message }));
+    if (button) button.disabled = false;
+    if (!result?.ok) toast(result?.error || 'Signal 翻译失败', 'warn');
   });
   $('#embeddedTranslateToggle').addEventListener('click', () => {
     const panel = $('#embeddedAppPanel');
