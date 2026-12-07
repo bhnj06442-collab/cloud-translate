@@ -8,6 +8,7 @@
  *   <id> embed <hwnd> <parent> <x> <y> <w> <h> <visible>
  *   <id> ensure <hwnd> <parent> <x> <y> <w> <h> <visible>
  *   <id> move <hwnd> <x> <y> <w> <h>
+ *   <id> focus <hwnd> <parent>
  *   <id> show <hwnd> <0|1>
  *   <id> release <hwnd>
  *   <id> close <hwnd>
@@ -246,6 +247,46 @@ static void cmd_ensure(const char *id, HWND hwnd, HWND parent, int x, int y, int
   printf("%s OK %d\n", id, fixed);
 }
 
+/* 跨进程 SetParent 后子窗口不会收到 WM_ACTIVATE，Chromium 认为窗口未激活，
+ * 于是忽略键盘输入与输入法。这里临时共享输入队列，把父窗口置前并给子窗口
+ * 补发激活/焦点消息，最后把焦点真正放到子窗口上。 */
+static DWORD window_thread(HWND hwnd) { return hwnd ? GetWindowThreadProcessId(hwnd, NULL) : 0; }
+
+static void cmd_focus(const char *id, HWND hwnd, HWND parent) {
+  DWORD self, pThread, cThread;
+  int attachedP = 0, attachedC = 0, focused = 0;
+  if (!IsWindow(hwnd)) { printf("%s ERR gone\n", id); return; }
+  if (!IsWindow(parent)) parent = GetParent(hwnd);
+  self = GetCurrentThreadId();
+  pThread = window_thread(parent);
+  cThread = window_thread(hwnd);
+  if (pThread && pThread != self) attachedP = AttachThreadInput(self, pThread, TRUE);
+  if (cThread && cThread != self && cThread != pThread) attachedC = AttachThreadInput(self, cThread, TRUE);
+  /* 已经处于激活状态时直接返回，避免周期校正反复抢焦点。 */
+  if (GetFocus() == hwnd) {
+    if (attachedC) AttachThreadInput(self, cThread, FALSE);
+    if (attachedP) AttachThreadInput(self, pThread, FALSE);
+    printf("%s OK 1\n", id);
+    return;
+  }
+  if (IsWindow(parent)) {
+    ShowWindow(parent, SW_SHOW);
+    SetForegroundWindow(parent);
+    SetActiveWindow(parent);
+    SendMessageW(parent, WM_ACTIVATEAPP, TRUE, 0);
+    SendMessageW(parent, WM_ACTIVATE, MAKEWPARAM(WA_ACTIVE, 0), 0);
+  }
+  ShowWindow(hwnd, SW_SHOW);
+  SendMessageW(hwnd, WM_ACTIVATEAPP, TRUE, 0);
+  SendMessageW(hwnd, WM_ACTIVATE, MAKEWPARAM(WA_ACTIVE, 0), (LPARAM)parent);
+  SendMessageW(hwnd, WM_SETFOCUS, (WPARAM)parent, 0);
+  SetFocus(hwnd);
+  focused = (GetFocus() == hwnd) ? 1 : 0;
+  if (attachedC) AttachThreadInput(self, cThread, FALSE);
+  if (attachedP) AttachThreadInput(self, pThread, FALSE);
+  printf("%s OK %d\n", id, focused);
+}
+
 static void cmd_release(const char *id, HWND hwnd) {
   SavedStyle *saved;
   if (!IsWindow(hwnd)) {
@@ -301,6 +342,8 @@ int main(void) {
       HWND hwnd = parse_hwnd(a);
       if (IsWindow(hwnd)) { ShowWindow(hwnd, atoi(b) ? SW_SHOWNA : SW_HIDE); printf("%s OK shown\n", id); }
       else printf("%s ERR gone\n", id);
+    } else if (strcmp(cmd, "focus") == 0 && n >= 4) {
+      cmd_focus(id, parse_hwnd(a), parse_hwnd(b));
     } else if (strcmp(cmd, "release") == 0 && n >= 3) {
       cmd_release(id, parse_hwnd(a));
     } else if (strcmp(cmd, "close") == 0 && n >= 3) {

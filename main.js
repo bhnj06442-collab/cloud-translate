@@ -281,7 +281,10 @@ function createWindow() {
     }
   };
   mainWindow.on('maximize', sendMaxState);
-  mainWindow.on('focus', () => { try { mainWindow.flashFrame(false); } catch { /* 部分平台不支持 */ } });
+  mainWindow.on('focus', () => {
+    try { mainWindow.flashFrame(false); } catch { /* 部分平台不支持 */ }
+    setTimeout(() => { focusVisibleSignalInstances(); }, 120);
+  });
   mainWindow.on('unmaximize', sendMaxState);
 
   mainWindow.on('closed', () => {
@@ -1225,6 +1228,23 @@ async function findSignalPidByProfile(dir) {
   return Number(output.split(/\r?\n/).pop()) || 0;
 }
 
+/* 跨进程 SetParent 之后 Signal 子窗口收不到 WM_ACTIVATE，Chromium 会认为窗口
+ * 未激活而忽略键盘与输入法输入。这里通过原生宿主的 focus 命令补发激活消息，
+ * 在挂载完成、切回 Signal 标签、主窗口重新获得焦点时调用。 */
+async function focusSignalInput(instance) {
+  if (!instance?.hwnd || instance.closing || instance.state !== 'embedded') return { ok: false };
+  if (!instance.visible || !mainWindowShowsContent()) return { ok: false };
+  const parent = nativeParentHandle();
+  if (!parent) return { ok: false };
+  return nativeHostCommand(`focus ${instance.hwnd} ${parent}`, 4000);
+}
+function focusVisibleSignalInstances() {
+  for (const instance of Array.from(signalInstances.values())) {
+    if (!instance.visible || instance.state !== 'embedded' || instance.closing) continue;
+    focusSignalInput(instance).catch(() => null);
+  }
+}
+
 async function placeSignalWindow(instance) {
   if (!instance?.hwnd || instance.closing || instance.state !== 'embedded') return { ok: false };
   const parent = nativeParentHandle();
@@ -1236,6 +1256,7 @@ async function placeSignalWindow(instance) {
   return result;
 }
 
+let nativeEnsureTicks = 0;
 function startNativeEnsureLoop() {
   if (nativeEnsureTimer) return;
   // 官方客户端可能自行最大化、恢复样式或重新显示窗口；定时把它校正回标签区域。
@@ -1243,8 +1264,11 @@ function startNativeEnsureLoop() {
     if (nativeEnsureRunning) return;
     if (!signalInstances.size) { clearInterval(nativeEnsureTimer); nativeEnsureTimer = null; return; }
     nativeEnsureRunning = true;
-    try { for (const instance of Array.from(signalInstances.values())) await placeSignalWindow(instance); }
-    finally { nativeEnsureRunning = false; }
+    try {
+      for (const instance of Array.from(signalInstances.values())) await placeSignalWindow(instance);
+      nativeEnsureTicks += 1;
+      if (nativeEnsureTicks % 4 === 0 && mainWindow?.isFocused()) focusVisibleSignalInstances();
+    } finally { nativeEnsureRunning = false; }
   }, 800);
 }
 
@@ -1263,6 +1287,7 @@ async function embedSignalWindow(instance) {
     sendNativeState(instance.tabId, 'embedded', { pid: instance.pid });
     startNativeEnsureLoop();
     scheduleSignalCdpAttach(instance, 1200, 0);
+    setTimeout(() => { focusSignalInput(instance).catch(() => null); }, 700);
   } else {
     instance.state = 'error';
     sendNativeState(instance.tabId, 'error', { message: `Signal 窗口挂载失败（${result.raw || '未知错误'}）` });
@@ -1504,9 +1529,13 @@ ipcMain.handle('native:signal-open', (_event, payload = {}) => {
 ipcMain.handle('native:signal-place', (_event, payload = {}) => {
   const instance = signalInstances.get(sanitizeNativeTabId(payload.tabId));
   if (!instance || instance.closing) return { ok: false, missing: true };
+  const wasVisible = instance.visible;
   instance.bounds = normalizeNativeBounds(payload.bounds);
   instance.visible = Boolean(payload.visible);
-  if (instance.state === 'embedded') placeSignalWindow(instance);
+  if (instance.state === 'embedded') {
+    placeSignalWindow(instance);
+    if (!wasVisible && instance.visible) setTimeout(() => { focusSignalInput(instance).catch(() => null); }, 160);
+  }
   return { ok: true, state: instance.state };
 });
 // 刷新：窗口还在就重新接管、重新贴回标签区域并强制重绘；窗口丢失则重新搜索或重启实例。

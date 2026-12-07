@@ -50,6 +50,18 @@ async function pressEnterOn(selector) {
   })()`);
 }
 
+async function cardVisible() {
+  return run("(function(){const host=document.querySelector('#cloudtranslate-ui');const wrap=host&&host.shadowRoot&&host.shadowRoot.querySelector('.wrap');return Boolean(wrap&&!wrap.hidden);})()");
+}
+
+async function cardText() {
+  return run("(function(){const host=document.querySelector('#cloudtranslate-ui');const wrap=host&&host.shadowRoot&&host.shadowRoot.querySelector('.wrap');if(!wrap)return '';const editor=wrap.querySelector('[data-role=\"editor\"]');return editor?editor.value:'';})()");
+}
+
+async function clickCardSend() {
+  return run("(function(){const host=document.querySelector('#cloudtranslate-ui');const wrap=host&&host.shadowRoot&&host.shadowRoot.querySelector('.wrap');if(!wrap)return false;const button=wrap.querySelector('[data-role=\"send\"]');if(!button)return false;button.click();return true;})()");
+}
+
 async function loadPage() {
   await win.loadFile(path.join(__dirname, 'page.html'));
   return waitForReady();
@@ -61,37 +73,52 @@ async function scenarioEnter() {
   await wait(600);
 
   const captionText = await run("document.getElementById('caption') ? document.getElementById('caption').innerText.trim() : ''");
-  const translateCount = await run('window.__ctTest.calls.translate.length');
+  const kinds = JSON.parse(await run("JSON.stringify(window.__ctTest.calls.translate.map(function(item){return item.kind;}))") || '[]');
   const dialogOpen = await run("Boolean(document.getElementById('media-dialog'))");
   check('GIF 文案按回车后先翻译', captionText === 'Translated: 神鼎飞丹砂发顺丰', captionText);
-  check('触发了一次发送翻译请求', translateCount === 1, String(translateCount));
+  check('只发起一次发送翻译', kinds.filter((kind) => kind === 'send').length === 1, JSON.stringify(kinds));
+  check('自动回翻校对一次', kinds.filter((kind) => kind === 'send-back').length === 1, JSON.stringify(kinds));
   check('翻译后预览层保持打开，等待二次确认', dialogOpen === true);
   const kind = await run('window.__ctTest.calls.translate[0] && window.__ctTest.calls.translate[0].kind');
   check('翻译类型为发送翻译', kind === 'send', String(kind));
+  check('弹出二次确认卡片', await cardVisible());
+  const editorValue = await cardText();
+  check('确认卡片里显示待发送译文', editorValue === 'Translated: 神鼎飞丹砂发顺丰', editorValue);
+  const sentBefore = await run("document.querySelectorAll('#bubbles .message-out').length");
+  check('未确认前不会发出 GIF', sentBefore === 0, String(sentBefore));
 
   await pressEnterOn('#caption');
-  await wait(1800);
+  await wait(2200);
 
   const bubble = await run("(document.querySelector('#bubbles .message-out span.selectable-text') || {}).textContent || ''");
   const dialogAfter = await run("Boolean(document.getElementById('media-dialog'))");
   const settle = await run('JSON.stringify(window.__ctTest.calls.settle)');
   const parsed = JSON.parse(settle || '[]');
-  check('再次回车后带着译文发出 GIF', bubble === 'Translated: 神鼎飞丹砂发顺丰', bubble);
+  check('确认后带着译文发出 GIF', bubble === 'Translated: 神鼎飞丹砂发顺丰', bubble);
   check('发送后预览层关闭', dialogAfter === false);
   check('确认发出后才结算字符', parsed.some((item) => item.action === 'commit' && item.tokens.includes('tk-1')), settle);
+  check('发送完成后确认卡片自动关闭', (await cardVisible()) === false);
 }
 
 async function scenarioClick() {
   await typeCaption('这个表情包太好笑了');
   await run("document.getElementById('media-send').click()");
-  await wait(1500);
+  await wait(900);
 
+  const bubbleBefore = await run("document.querySelectorAll('#bubbles .message-out').length");
+  const dialogOpen = await run("Boolean(document.getElementById('media-dialog'))");
+  const card = await cardVisible();
+  check('直接点发送按钮也会先翻译并拦截发送', bubbleBefore === 0 && dialogOpen === true, `${bubbleBefore}/${dialogOpen}`);
+  check('点发送按钮同样弹出确认卡片', card === true);
+
+  await clickCardSend();
+  await wait(2200);
   const bubble = await run("(document.querySelector('#bubbles .message-out span.selectable-text') || {}).textContent || ''");
   const dialogAfter = await run("Boolean(document.getElementById('media-dialog'))");
   const settle = JSON.parse(await run('JSON.stringify(window.__ctTest.calls.settle)') || '[]');
-  check('直接点发送按钮也会先翻译文案', bubble === 'Translated: 这个表情包太好笑了', bubble);
-  check('点发送后预览层关闭', dialogAfter === false);
+  check('卡片发送后预览层关闭', dialogAfter === false);
   check('点发送路径同样只在发出后结算', settle.some((item) => item.action === 'commit'), JSON.stringify(settle));
+  check('卡片发送后译文正确发出', bubble === 'Translated: 这个表情包太好笑了', bubble);
 }
 
 async function scenarioChatComposerUnaffected() {

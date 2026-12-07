@@ -960,7 +960,8 @@ async function startBackTranslation(draft, text, force = false) {
   if (!draft || draft.closed || state.confirm !== draft || !text) return;
   if (!needsBack()) { draft.backLoading = false; draft.backDone = true; draft.backError = ''; draft.back = ''; renderConfirm(); return; }
   clearTimeout(draft.editTimer);
-  const generation = ++draft.backGeneration;
+  draft.backGeneration = (Number(draft.backGeneration) || 0) + 1;
+  const generation = draft.backGeneration;
   await cancelOpenTokens(draft, 'send-back');
   if (state.confirm !== draft || draft.closed || generation !== draft.backGeneration) return;
   draft.translated = String(text); draft.backLoading = true; draft.backDone = false; draft.backError = ''; draft.back = '';
@@ -1041,9 +1042,9 @@ function findNewOwnMessage(draft) {
   };
   const matched = fresh.find(matches);
   if (matched) return { changed: false, sent: true, element: matched, evidence: 'text' };
-  const composer = current.composer?.();
+  const composer = draft.media ? null : current.composer?.();
   const leftover = composer ? composerText(composer) : '';
-  const empty = !leftover;
+  const empty = !leftover && !draft.media;
   const grew = bubbles.length > (draft.baselineCount || 0);
   if (grew) {
     const last = bubbles[bubbles.length - 1];
@@ -1106,10 +1107,39 @@ function clearSentComposer(draft) {
     document.execCommand('delete');
   } catch { /* 清理失败时不影响已发送的消息 */ }
 }
+/** 媒体文案发送：点媒体预览层自己的发送按钮，再确认聊天里真的出现了这条消息。 */
+async function dispatchMediaDraft(draft, current) {
+  const media = mediaComposer();
+  if (!media?.box) { draft.error = '媒体预览已关闭，未发送'; renderConfirm(); return false; }
+  const backBlocked = needsBack() && (draft.backLoading || !draft.backDone || draft.backError);
+  if (!draft.translated || backBlocked || draft.rearming) { toast('翻译或回翻尚未完成，暂不能发送', true); return false; }
+  const prepared = await rearmDraft(draft);
+  if (!prepared && (draft.sendTokenNeeded || draft.backTokenNeeded)) return false;
+  draft.baseline = new Set(current.messages());
+  draft.baselineIds = new Set(current.messages().map((el) => bubbleId(el)).filter(Boolean));
+  draft.baselineCount = ownBubbles().length;
+  draft.waitStart = Date.now(); draft.timedOut = false; draft.lateUntil = 0;
+  draft.sending = true; draft.error = ''; renderConfirm();
+  try {
+    if (normalize(composerText(media.box)) !== normalize(draft.translated)) setComposerText(media.box, draft.translated);
+    state.dispatchPass = { until: Date.now() + 2500 };
+    if (!sendMediaNow(media)) {
+      draft.sending = false; draft.error = '找不到媒体发送按钮，请手动点击发送'; await cancelOpenTokens(draft); renderConfirm(); return false;
+    }
+    draft.sending = false; draft.waiting = true; draft.waitDeadline = Date.now() + OUTBOUND_TIMEOUT;
+    renderConfirm(); waitForOutgoing(draft);
+    return true;
+  } catch (error) {
+    draft.sending = false; draft.error = `发送失败：${error?.message || '未知错误'}`;
+    await cancelOpenTokens(draft); renderConfirm(); return false;
+  }
+}
+
 async function dispatchDraft(draft) {
   if (!draft || draft.closed || draft.sending || draft.waiting) return false;
   const current = adapter();
   if (!current || current.chatKey() !== draft.chatKey) { draft.error = '聊天已切换，草稿未发送'; renderConfirm(); return false; }
+  if (draft.media) return dispatchMediaDraft(draft, current);
   const backBlocked = needsBack() && (draft.backLoading || !draft.backDone || draft.backError);
   if (!draft.translated || (!draft.hidden && (backBlocked || draft.rearming))) { toast('翻译或回翻尚未完成，暂不能发送', true); return false; }
   const prepared = await rearmDraft(draft);
@@ -1315,53 +1345,24 @@ function sendMediaNow(media) {
   try { button.click(); return true; } catch { return false; }
 }
 
-/** 媒体文案发出后才结算额度；取消或超时都按取消处理，不扣字符。 */
-function watchMediaDraft(draft, media) {
-  if (!draft || draft.watching) return;
-  draft.watching = true;
-  const startedAt = Date.now();
-  const tick = async () => {
-    if (state.mediaDraft !== draft) return;
-    const target = looseText(draft.translated);
-    const head = target.slice(0, Math.min(48, target.length));
-    const sent = ownBubbles().some((el) => {
-      if (draft.baseline?.has(el)) return false;
-      const value = looseText(bubbleText(el));
-      if (!value || !target) return false;
-      return value === target || value.includes(target) || (head.length >= 6 && value.includes(head));
-    });
-    if (sent) {
-      state.mediaDraft = null;
-      await settleTokens(draft.draftId, 'commit', draft.tokens);
-      rememberSent(draft.original, draft.translated);
-      toast('GIF/图片已发出，字符额度已结算');
-      return;
-    }
-    if (Date.now() - startedAt > 12000) {
-      state.mediaDraft = null;
-      await settleTokens(draft.draftId, 'cancel', draft.tokens);
-      toast('未确认 GIF/图片是否发出，本次不扣字符', true);
-      return;
-    }
-    setTimeout(tick, 500);
-  };
-  setTimeout(tick, 700);
-}
-
 async function translateMediaCaption(media, { autoSend = false } = {}) {
   if (!media?.box || state.mediaBusy) return false;
   const send = state.config?.send || {};
   const text = composerText(media.box);
   if (!text) return false;
-  if (mediaDraftMatches(state.mediaDraft, media.box)) { if (autoSend) sendMediaNow(media); return true; }
+  if (mediaDraftMatches(state.mediaDraft, media.box)) {
+    if (state.confirm !== state.mediaDraft) openConfirm(state.mediaDraft);
+    return true;
+  }
   state.mediaBusy = true;
   const draft = {
     draftId: draftId(),
     original: text,
     translated: '',
-    tokens: [],
     chatKey: adapter()?.chatKey?.() || '',
     baseline: new Set(adapter()?.messages?.() || []),
+    tokens: new Map(),
+    backGeneration: 0,
     createdAt: Date.now()
   };
   try {
@@ -1374,16 +1375,18 @@ async function translateMediaCaption(media, { autoSend = false } = {}) {
       return false;
     }
     draft.translated = String(result.text).trim();
-    draft.tokens = resultTokens(result);
+    registerTokens(draft, result, 'send');
     if (!setComposerText(media.box, draft.translated)) {
-      await settleTokens(draft.draftId, 'cancel', draft.tokens);
+      await settleTokenList(draft, 'cancel', openTokens(draft, 'send'));
       toast('无法写入媒体文案输入框，本次不扣字符', true);
       return false;
     }
+    draft.media = true;
+    draft.mediaDraft = true;
     state.mediaDraft = draft;
-    toast('GIF/图片文案已翻译，再按回车或点发送即可发出');
-    watchMediaDraft(draft, media);
-    if (autoSend) setTimeout(() => sendMediaNow(media), 160);
+    openConfirm(draft);
+    if (needsBack()) await startBackTranslation(draft, draft.translated, false);
+    else { draft.backDone = true; renderConfirm(); }
     return true;
   } catch (error) {
     toast(`GIF/图片文案翻译失败：${error?.message || '未知错误'}`, true);
@@ -1395,12 +1398,13 @@ async function translateMediaCaption(media, { autoSend = false } = {}) {
 
 function handleMediaKeyDown(event, media) {
   const send = state.config?.send || {};
-  const draft = state.mediaDraft;
   const text = composerText(media.box);
-  if (mediaDraftMatches(draft, media.box)) {
-    // 已经是译文：放行这次回车，由页面自己发送，再观察是否真正发出。
-    state.dispatchPass = { until: Date.now() + 1500 };
-    watchMediaDraft(draft, media);
+  const draft = state.confirm;
+  if (draft?.media && !draft.hidden) {
+    // 卡片已打开：这一次回车就是“二次确认”，由卡片负责发送。
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!draft.sending && !draft.waiting) confirmSend();
     return;
   }
   if (!text) return;
@@ -1413,14 +1417,19 @@ function handleMediaKeyDown(event, media) {
 
 function handleMediaClick(event, media) {
   const send = state.config?.send || {};
-  const draft = state.mediaDraft;
   const text = composerText(media.box);
-  if (mediaDraftMatches(draft, media.box)) { watchMediaDraft(draft, media); return; }
+  const draft = state.confirm;
+  if (draft?.media && !draft.hidden) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!draft.sending && !draft.waiting) confirmSend();
+    return;
+  }
   if (!text || !isChinese(text) || !send.enterTranslate) return;
-  // 直接点发送：先翻译文案，写入成功后再自动点一次发送，避免 GIF 带中文文案直接发出。
+  // 直接点发送：先翻译文案并弹出确认卡片，避免 GIF 带中文文案直接发出。
   event.preventDefault();
   event.stopImmediatePropagation();
-  translateMediaCaption(media, { autoSend: true }).catch(() => null);
+  translateMediaCaption(media).catch(() => null);
 }
 
 function onKeyDown(event) {
@@ -1462,7 +1471,7 @@ function onClick(event) {
 }
 function onInput() {
   const draft = state.confirm;
-  if (!draft || draft.hidden || draft.sending || draft.waiting) return;
+  if (!draft || draft.media || draft.hidden || draft.sending || draft.waiting) return;
   const composer = adapter()?.composer();
   if (!composer) return;
   const text = composerText(composer);
