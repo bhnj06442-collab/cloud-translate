@@ -8,14 +8,24 @@
    ============================================================ */
 (function () {
   'use strict';
-  var VERSION = '1.0.68';
+  var VERSION = '1.0.71';
   var existing = window.__ctSignal;
   if (existing && existing.version === VERSION) { return 'already'; }
 
   var bridge = function (payload) {
-    try { if (typeof window.__ctBridge === 'function') window.__ctBridge(JSON.stringify(payload)); }
-    catch (error) { /* 绑定尚未就绪时忽略 */ }
+    try {
+      if (typeof window.__ctBridge !== 'function') return false;
+      window.__ctBridge(JSON.stringify(payload));
+      return true;
+    } catch (error) { return false; }
   };
+  // 页面重载或 Signal 升级后 CDP 绑定可能失效。绑定不可用时绝不拦截回车，
+  // 否则用户会感觉「输入框发不出去」，这里改为完全放行，由主进程健康检查重新挂接。
+  var bridgeReady = function () { return typeof window.__ctBridge === 'function'; };
+
+  // 中文输入法提交候选词时也会发 Enter，必须避开，否则会吞掉用户正在输入的内容。
+  var lastCompositionAt = 0;
+  document.addEventListener('compositionend', function () { lastCompositionAt = Date.now(); }, true);
 
   var state = {
     version: VERSION,
@@ -51,7 +61,7 @@
       '.ct-signal-chip{position:fixed!important;z-index:2147483000!important;display:flex!important;flex-direction:column!important;gap:3px!important;',
       'max-width:min(560px,72vw)!important;padding:7px 10px!important;border-radius:10px!important;',
       'background:rgba(8,20,38,.96)!important;border:1px solid rgba(64,170,255,.55)!important;',
-      'box-shadow:0 8px 24px rgba(0,0,0,.45)!important;color:#e8f4ff!important;',
+      'box-shadow:0 8px 24px rgba(0,0,0,.45)!important;color:#e8f4ff!important;pointer-events:none!important;',
       'font-family:system-ui,"Microsoft YaHei",sans-serif!important;font-size:12.5px!important;line-height:1.5!important;}',
       '.ct-signal-chip b{color:#7cc7ff!important;font-weight:700!important;font-size:13px!important;}',
       '.ct-signal-chip i{font-style:normal!important;color:#9fb4cc!important;font-size:11.5px!important;}',
@@ -66,7 +76,30 @@
     return rect.width > 20 && rect.height > 8 && rect.bottom > 0 && rect.top < window.innerHeight + 200;
   }
 
+  /** 发送图片 / GIF 时 Signal 会打开附件预览，文案框是另一个编辑框，优先识别它。 */
+  function mediaCaptionComposer() {
+    var scopes = Array.prototype.slice.call(document.querySelectorAll(
+      '[class*="attachment" i], [class*="media-editor" i], [class*="MediaEditor" i], [class*="media-preview" i], [role="dialog"]'
+    ));
+    for (var i = 0; i < scopes.length; i += 1) {
+      var scope = scopes[i];
+      if (!scope || scope.closest('.ct-signal-tr, .ct-signal-chip')) continue;
+      var rect = scope.getBoundingClientRect();
+      if (rect.width < 160 || rect.height < 80) continue;
+      var boxes = Array.prototype.slice.call(scope.querySelectorAll('[contenteditable="true"], textarea'));
+      for (var j = boxes.length - 1; j >= 0; j -= 1) {
+        var box = boxes[j];
+        if (!visible(box)) continue;
+        if (box.disabled || box.readOnly) continue;
+        return box;
+      }
+    }
+    return null;
+  }
+
   function findComposer() {
+    var caption = mediaCaptionComposer();
+    if (caption) return caption;
     var nodes = Array.prototype.slice.call(document.querySelectorAll('[contenteditable="true"], textarea'));
     var candidates = nodes.filter(function (el) {
       if (!visible(el)) return false;
@@ -151,7 +184,11 @@
     var selector = [
       '[class*="module-message__text"]',
       '[class*="module-message__container"] [dir="auto"]',
-      '[data-testid="message-content"]'
+      '[data-testid="message-content"]',
+      '[class*="message-body"]',
+      '[class*="MessageBody"]',
+      '[class*="message"] [dir="auto"]',
+      '[class*="Message"] [dir="auto"]'
     ].join(',');
     var all = Array.prototype.slice.call(document.querySelectorAll(selector));
     var picked = [];
@@ -160,6 +197,9 @@
       var text = String(el.innerText || '').trim();
       if (!text || text.length > 4000) return;
       if (el.closest('.ct-signal-tr')) return;
+      // 左侧会话列表、搜索框、输入框里的文字不是消息。
+      if (el.closest('[class*="left-pane"], [class*="conversation-list"], [class*="search"], footer, form')) return;
+      if (el.isContentEditable || el.closest('[contenteditable="true"]')) return;
       // 过滤嵌套：父级已被选中的节点跳过，避免同一条消息重复翻译。
       for (var i = 0; i < picked.length; i += 1) { if (picked[i].contains(el)) return; }
       picked.push(el);
@@ -236,13 +276,19 @@
   }
 
   function onKeyDown(event) {
+    try { handleKeyDown(event); } catch (error) { /* 注入脚本异常绝不能影响页面输入 */ }
+  }
+
+  function handleKeyDown(event) {
+    if (!bridgeReady()) return;
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Enter' && Date.now() - lastCompositionAt < 260) return;
     if (event.key === 'Escape' && state.draft) {
       event.preventDefault(); event.stopPropagation();
       bridge({ type: 'cancel' });
       return;
     }
     if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (event.isComposing || event.keyCode === 229) return;
     if (!isComposerEvent(event)) return;
     if (state.draft && state.draft.filled) {
       // 主进程收到 commit 后会再发一次真实回车；这一次必须放行给 Signal 自己发送。
@@ -266,6 +312,11 @@
   }
 
   function onClick(event) {
+    try { handleClick(event); } catch (error) { /* 忽略注入脚本异常 */ }
+  }
+
+  function handleClick(event) {
+    if (!bridgeReady()) return;
     if (!state.draft || !state.draft.filled) return;
     var target = event.target && event.target.closest ? event.target.closest('button, [class*="module-composer__send"], [class*="send"]') : null;
     if (!target) return;
@@ -313,6 +364,17 @@
       return 'ok';
     },
     applyTranslations: applyTranslations,
+    diagnose: function () {
+      var composer = findComposer();
+      return JSON.stringify({
+        version: VERSION,
+        bridge: bridgeReady(),
+        composer: composer ? { tag: composer.tagName, cls: String(composer.className || '').slice(0, 120), editable: Boolean(composer.isContentEditable) } : null,
+        messages: messageNodes().length,
+        translated: Object.keys(state.translated).length,
+        draft: Boolean(state.draft)
+      });
+    },
     restore: function (text) {
       var composer = findComposer();
       if (!composer) return 'no-composer';

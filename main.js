@@ -1927,7 +1927,22 @@ async function pushSignalPageConfig(tabId) {
   } catch { return false; }
 }
 
-/** 注入健康检查：Signal 升级或页面重载后脚本会丢失，这里检测并自动重新注入。 */
+/** 确保 CDP 绑定可用：页面重载后绑定会丢失，必须重新 addBinding，否则回车会被页面脚本吞掉。 */
+async function ensureSignalBridge(entry) {
+  const probe = 'typeof window.__ctBridge === "function"';
+  const alive = await entry.session.evaluate(probe, { timeoutMs: 3000 }).catch(() => false);
+  if (alive) return true;
+  await entry.session.send('Runtime.addBinding', { name: '__ctBridge' }, 6000).catch(() => null);
+  return Boolean(await entry.session.evaluate(probe, { timeoutMs: 3000 }).catch(() => false));
+}
+
+async function resetSignalSession(instance, entry) {
+  try { entry.session.close(); } catch { /* ignore */ }
+  if (signalCdpSessions.get(instance.tabId) === entry) signalCdpSessions.delete(instance.tabId);
+  scheduleSignalCdpAttach(instance, 800, 0);
+}
+
+/** 注入健康检查：Signal 升级或页面重载后脚本或绑定会丢失，这里检测并自动恢复。 */
 async function ensureSignalInjectionHealth(instance) {
   const tabId = instance.tabId;
   const entry = signalCdpSessions.get(tabId);
@@ -1935,18 +1950,26 @@ async function ensureSignalInjectionHealth(instance) {
   const now = Date.now();
   if (now - (instance.lastInjectPing || 0) < 20000) return;
   instance.lastInjectPing = now;
-  let version = '';
-  try { version = await entry.session.evaluate('window.__ctSignal ? window.__ctSignal.version : ""', { timeoutMs: 4000 }); }
-  catch { version = ''; }
-  if (version) return;
+  let diag = null;
+  try {
+    const raw = await entry.session.evaluate('window.__ctSignal ? window.__ctSignal.diagnose() : ""', { timeoutMs: 4000 });
+    diag = raw ? JSON.parse(raw) : null;
+  } catch { diag = null; }
+  if (diag) instance.lastDiagnostics = diag;
+  if (diag && diag.bridge) return;
+  if (diag && !diag.bridge) {
+    // 脚本还在但绑定断了：重新绑定即可恢复翻译与回车流程，不必重启 Signal。
+    if (await ensureSignalBridge(entry)) return;
+    await resetSignalSession(instance, entry);
+    return;
+  }
   try {
     await entry.session.evaluate(signalPageSource(), { timeoutMs: 12000 });
+    if (!await ensureSignalBridge(entry)) { await resetSignalSession(instance, entry); return; }
     await pushSignalPageConfig(tabId);
   } catch {
     // 页面重新加载后旧的执行上下文会失效，需要重建 CDP 会话。
-    try { entry.session.close(); } catch { /* ignore */ }
-    if (signalCdpSessions.get(tabId) === entry) signalCdpSessions.delete(tabId);
-    scheduleSignalCdpAttach(instance, 800, 0);
+    await resetSignalSession(instance, entry);
   }
 }
 
@@ -2075,6 +2098,7 @@ async function attachSignalCdp(instance) {
       if (!instance.closing) scheduleSignalCdpAttach(instance, 2500, 0);
     });
     await session.evaluate(signalPageSource(), { timeoutMs: 15000 });
+    if (!await ensureSignalBridge(entry)) throw new Error('Signal 页面绑定不可用');
     await pushSignalPageConfig(tabId);
     return entry;
   } catch {
