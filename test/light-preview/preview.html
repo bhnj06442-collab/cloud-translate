@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light" data-accent="cyber">
+<head>
+<meta charset="UTF-8" />
+<link rel="stylesheet" href="../../src/styles.css" />
+<style>
+  body { padding: 26px; background: #eef4fb; }
+  .stage { position: relative; width: 430px; }
+  .toolbar { display: flex; justify-content: flex-end; gap: 8px; align-items: center; }
+  .embedded-switcher { position: static; margin-top: 10px; }
+</style>
+</head>
+<body>
+  <div class="stage">
+    <div class="toolbar">
+      <button class="embedded-all" type="button"><span>全部账号</span><b>2</b></button>
+      <button class="btn btn-secondary btn-sm" type="button">翻译设置</button>
+      <button class="btn btn-ghost btn-sm" type="button">刷新</button>
+    </div>
+    <div class="embedded-switcher">
+      <div class="sw-head"><input type="search" placeholder="搜索账号或应用名称" /><span class="sw-hint">↑↓ 选择 · 回车打开 · Esc 关闭</span></div>
+      <div class="sw-list">
+        <div class="sw-group">
+          <div class="sw-group-head"><b>WhatsApp</b><span>1 个账号</span></div>
+          <div class="sw-row"><i class="sw-dot online"></i><span class="sw-name">主账号</span><span class="sw-state online">在线</span><span class="sw-close">×</span></div>
+        </div>
+        <div class="sw-group">
+          <div class="sw-group-head"><b>Signal</b><span>1 个账号</span></div>
+          <div class="sw-row is-current"><i class="sw-dot online"></i><span class="sw-name">工作账号</span><span class="sw-current">当前</span><span class="sw-state online">在线</span><span class="sw-close">×</span></div>
+        </div>
+      </div>
+      <div class="sw-foot"><button type="button">+ 添加新账号</button><span>共 2 个账号</span></div>
+    </div>
+  </div>
+</body>
+</html>
