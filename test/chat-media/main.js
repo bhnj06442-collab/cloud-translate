@@ -35,6 +35,7 @@ async function typeCaption(text) {
     const caption = document.getElementById('caption');
     caption.focus();
     caption.textContent = ${JSON.stringify(text)};
+    caption.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ${JSON.stringify(text)} }));
     const range = document.createRange(); range.selectNodeContents(caption);
     const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
     return true;
@@ -72,7 +73,7 @@ async function scenarioEnter() {
   await pressEnterOn('#caption');
   await wait(600);
 
-  const captionText = await run("document.getElementById('caption') ? document.getElementById('caption').innerText.trim() : ''");
+  const captionText = await run("document.getElementById('caption') ? window.__readRich(document.getElementById('caption')) : ''");
   const kinds = JSON.parse(await run("JSON.stringify(window.__ctTest.calls.translate.map(function(item){return item.kind;}))") || '[]');
   const dialogOpen = await run("Boolean(document.getElementById('media-dialog'))");
   check('GIF 文案按回车后先翻译', captionText === 'Translated: 神鼎飞丹砂发顺丰', captionText);
@@ -90,7 +91,7 @@ async function scenarioEnter() {
   await pressEnterOn('#caption');
   await wait(2200);
 
-  const bubble = await run("(document.querySelector('#bubbles .message-out span.selectable-text') || {}).textContent || ''");
+  const bubble = await run("window.__bubbleText()");
   const dialogAfter = await run("Boolean(document.getElementById('media-dialog'))");
   const settle = await run('JSON.stringify(window.__ctTest.calls.settle)');
   const parsed = JSON.parse(settle || '[]');
@@ -113,12 +114,39 @@ async function scenarioClick() {
 
   await clickCardSend();
   await wait(2200);
-  const bubble = await run("(document.querySelector('#bubbles .message-out span.selectable-text') || {}).textContent || ''");
+  const bubble = await run("window.__bubbleText()");
   const dialogAfter = await run("Boolean(document.getElementById('media-dialog'))");
   const settle = JSON.parse(await run('JSON.stringify(window.__ctTest.calls.settle)') || '[]');
   check('卡片发送后预览层关闭', dialogAfter === false);
   check('点发送路径同样只在发出后结算', settle.some((item) => item.action === 'commit'), JSON.stringify(settle));
   check('卡片发送后译文正确发出', bubble === 'Translated: 这个表情包太好笑了', bubble);
+}
+
+async function scenarioEmoji() {
+  const original = '今晚吃火锅 😂🎉 太好笑了';
+  await typeCaption(original);
+  const rendered = await run("window.__readRich(document.getElementById('caption'))");
+  check('输入框里的表情符号被页面渲染成图片节点', rendered === original, rendered);
+
+  await pressEnterOn('#caption');
+  await wait(800);
+
+  const kinds = JSON.parse(await run("JSON.stringify(window.__ctTest.calls.translate.map(function(item){return item.kind;}))") || '[]');
+  const sentText = await run("(window.__ctTest.calls.translate[0] || {}).text || ''");
+  const captionText = await run("window.__readRich(document.getElementById('caption'))");
+  check('带表情的文案原文完整送去翻译', sentText === original, sentText);
+  check('带表情的文案翻译成功并写回', captionText === `Translated: ${original}`, captionText);
+  check('带表情时同样只发一次发送翻译', kinds.filter((kind) => kind === 'send').length === 1, JSON.stringify(kinds));
+  check('带表情时同样弹出二次确认卡片', await cardVisible());
+  const editorValue = await cardText();
+  check('确认卡片保留表情符号', editorValue === `Translated: ${original}`, editorValue);
+
+  await pressEnterOn('#caption');
+  await wait(2200);
+  const bubble = await run("window.__bubbleText()");
+  const settle = JSON.parse(await run('JSON.stringify(window.__ctTest.calls.settle)') || '[]');
+  check('确认后表情符号随译文一起发出', bubble === `Translated: ${original}`, bubble);
+  check('带表情发送后正常结算字符', settle.some((item) => item.action === 'commit'), JSON.stringify(settle));
 }
 
 async function scenarioChatComposerUnaffected() {
@@ -158,6 +186,9 @@ async function main() {
 
   const reloaded = await loadPage();
   if (reloaded) await scenarioClick();
+
+  const emojiPage = await loadPage();
+  if (emojiPage) await scenarioEmoji();
 
   const again = await loadPage();
   if (again) await scenarioChatComposerUnaffected();

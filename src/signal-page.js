@@ -8,7 +8,7 @@
    ============================================================ */
 (function () {
   'use strict';
-  var VERSION = '1.0.71';
+  var VERSION = '1.0.73';
   var existing = window.__ctSignal;
   if (existing && existing.version === VERSION) { return 'already'; }
 
@@ -112,11 +112,31 @@
     return candidates[0];
   }
 
+  // Signal 若把表情渲染成带 alt 的图片，innerText 会漏字，这里统一按文本节点 + 图片 alt 读取。
+  function readText(el) {
+    if (!el) return '';
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return String(el.value || '');
+    var output = '';
+    var walk = function (node) {
+      for (var i = 0; i < node.childNodes.length; i += 1) {
+        var child = node.childNodes[i];
+        if (child.nodeType === 3) output += child.nodeValue;
+        else if (child.nodeType === 1) {
+          if (child.tagName === 'IMG') output += child.getAttribute('alt') || child.getAttribute('data-plain-text') || '';
+          else if (child.tagName === 'BR') output += '\n';
+          else walk(child);
+        }
+      }
+    };
+    walk(el);
+    return String(output || el.innerText || el.textContent || '');
+  }
+
   function readComposer() {
     var composer = findComposer();
     if (!composer) return '';
     if (composer.tagName === 'TEXTAREA') return String(composer.value || '').trim();
-    return String(composer.innerText || composer.textContent || '').replace(/\u200b/g, '').trim();
+    return String(readText(composer) || '').replace(/\u200b/g, '').trim();
   }
 
   function focusComposer() {
@@ -194,7 +214,7 @@
     var picked = [];
     all.forEach(function (el) {
       if (!visible(el)) return;
-      var text = String(el.innerText || '').trim();
+      var text = String(readText(el) || '').trim();
       if (!text || text.length > 4000) return;
       if (el.closest('.ct-signal-tr')) return;
       // 左侧会话列表、搜索框、输入框里的文字不是消息。
@@ -229,7 +249,7 @@
     var nodes = messageNodes();
     state.nodes = Object.create(null);
     nodes.forEach(function (el) {
-      var text = String(el.innerText || '').trim();
+      var text = String(readText(el) || '').trim();
       var direction = directionOf(el);
       if (direction === 'out' && !state.config.ownMessage) return;
       var id = direction + '-' + hash(text);

@@ -97,6 +97,26 @@ function applyPunctuationRules(text, options = {}) {
 
 /* ---------------------------- 工具函数 ---------------------------- */
 function countChars(text) { return Array.from(String(text || '').replace(/\s+/g, ' ').trim()).length; }
+const EMOJI_ONLY_RE = /[\p{Extended_Pictographic}\uFE0F\u200D\u{1F3FB}-\u{1F3FF}]/gu;
+function emojiOf(text) {
+  const value = String(text || '');
+  // 组合表情（肤色、ZWJ 家庭表情）按字素簇整体处理，避免补回时被拆散。
+  if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+    const out = [];
+    for (const { segment } of new Intl.Segmenter('zh', { granularity: 'grapheme' }).segment(value)) {
+      if (/[\p{Extended_Pictographic}]/u.test(segment)) out.push(segment);
+    }
+    return out;
+  }
+  return value.match(EMOJI_ONLY_RE) || [];
+}
+/* 部分翻译线路会把表情符号直接丢掉：译文里一个表情都没有、原文有时，把原文表情补回末尾。 */
+function keepEmoji(source, output) {
+  const wanted = emojiOf(source);
+  if (!wanted.length || !String(output || '').trim()) return output;
+  if (emojiOf(output).length) return output;
+  return `${String(output).trimEnd()} ${wanted.join('')}`.trim();
+}
 function baseCode(code) { return String(code || '').toLowerCase().split('-')[0].replace('iw', 'he'); }
 function splitForTranslation(text, limit = 1800) {
   const source = String(text);
@@ -424,6 +444,7 @@ class TranslatorEngine {
       let output = result.text.replace(/\s+$/u, '');
       if (targetInfo.variant) output = applyEnglishVariant(output, targetInfo.variant);
       output = applyPunctuationRules(output, options);
+      output = keepEmoji(clean, output);
       const detected = baseCode(result.detected || sourceInfo.code);
       const usedChannel = channel === 'ai' && result.via !== 'ai' ? 'smart' : channel;
       this.stats.requests += 1; this.stats.lastLatencyMs = Date.now() - startedAt;
@@ -439,4 +460,4 @@ class TranslatorEngine {
   }
 }
 
-module.exports = { TranslatorEngine, LANGUAGES, CHANNELS, applyEnglishVariant, applyPunctuationRules, countChars };
+module.exports = { TranslatorEngine, LANGUAGES, CHANNELS, applyEnglishVariant, applyPunctuationRules, countChars, keepEmoji, emojiOf };

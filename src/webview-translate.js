@@ -51,7 +51,7 @@ function textOf(node, skipSelector) {
       if (child.nodeType === 3) output += child.nodeValue;
       else if (child.nodeType === 1) {
         if (child.classList?.contains('ct-tr') || child.classList?.contains('ct-chat-divider') || (skipSelector && child.matches?.(skipSelector))) continue;
-        if (child.tagName === 'IMG') output += child.getAttribute('alt') || '';
+        if (child.tagName === 'IMG') output += child.getAttribute('alt') || child.getAttribute('data-plain-text') || (/emoji/i.test(child.className || '') ? (child.getAttribute('title') || '') : '');
         else if (child.tagName === 'BR') output += '\n';
         else { walk(child); if (/^(DIV|P)$/.test(child.tagName) && child.nextSibling) output += '\n'; }
       }
@@ -67,6 +67,16 @@ function firstMatch(root, selectors) {
 function buttonFrom(element) { return element ? (element.closest('button,[role="button"]') || element) : null; }
 function clamp(value, min, max) { return Math.min(Math.max(value, min), Math.max(min, max)); }
 function normalize(text) { return String(text || '').replace(/\s+/g, ' ').trim(); }
+/* WhatsApp / Telegram 会把输入框里的表情符号渲染成 <img alt="😀">，innerText 读不到，
+ * 直接比对就会误判“写入失败”或“原文已修改”。这里统一去掉表情再比一次作为兜底。 */
+const EMOJI_RE = /[\p{Extended_Pictographic}\uFE0F\u200D\u{1F3FB}-\u{1F3FF}]/gu;
+function stripEmoji(text) { return String(text || '').replace(EMOJI_RE, '').replace(/\s+/g, ' ').trim(); }
+function sameComposerText(left, right) {
+  if (normalize(left) === normalize(right)) return true;
+  const a = stripEmoji(left); const b = stripEmoji(right);
+  if (!a && !b) return true;
+  return Boolean(a) && a === b;
+}
 
 const ADAPTERS = {
   whatsapp: {
@@ -929,7 +939,8 @@ function toast(message, warn = false) {
 function newDraft(original, translated, hidden = false) {
   return { draftId: draftId(), original, translated, back: '', backDone: false, backLoading: false, backError: '', error: '', hidden, chatKey: adapter()?.chatKey?.() || '', baseline: new Set(), baselineIds: new Set(), baselineCount: 0, waitStart: 0, lateUntil: 0, timedOut: false, lateObserving: false, observed: false, tokens: new Map(), sendTokenEver: false, sendTokenNeeded: false, backTokenNeeded: false, edited: false, sending: false, waiting: false, closed: false, cancelled: false, completed: false, rearming: false, editTimer: null, waitTimer: null, pollTimer: null, backGeneration: 0 };
 }
-function composerText(composer) { return String(composer?.innerText || '').replace(/\u200b/g, '').replace(/\n+$/, '').trim(); }
+/* 用 textOf 读取而不是 innerText：表情符号在 WhatsApp / Telegram 里是带 alt 的图片节点。 */
+function composerText(composer) { return textOf(composer); }
 function setComposerText(composer, text) {
   if (!composer) return false;
   composer.focus();
@@ -938,16 +949,16 @@ function setComposerText(composer, text) {
   selection.removeAllRanges(); selection.addRange(range);
   let ok = false;
   try { ok = document.execCommand('insertText', false, text); } catch { ok = false; }
-  if (!ok || normalize(composerText(composer)) !== normalize(text)) {
+  if (!ok || !sameComposerText(composerText(composer), text)) {
     try {
       selection.removeAllRanges(); const again = document.createRange(); again.selectNodeContents(composer); selection.addRange(again);
       const data = new DataTransfer(); data.setData('text/plain', text);
       composer.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
     } catch { /* 忽略 */ }
   }
-  if (normalize(composerText(composer)) !== normalize(text)) { composer.textContent = text; composer.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text })); }
+  if (!sameComposerText(composerText(composer), text)) { composer.textContent = text; composer.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text })); }
   const end = document.createRange(); end.selectNodeContents(composer); end.collapse(false); selection.removeAllRanges(); selection.addRange(end);
-  return normalize(composerText(composer)) === normalize(text);
+  return sameComposerText(composerText(composer), text);
 }
 function rememberSent(original, translated) {
   if (!original || !translated) return;
@@ -1236,7 +1247,7 @@ async function handleEnter(event, composer) {
   const block = () => { event.preventDefault(); event.stopImmediatePropagation(); };
   if (state.confirm && !state.confirm.hidden && state.confirm.chatKey === adapter()?.chatKey?.()) {
     block();
-    if (normalize(text) !== normalize(state.confirm.original) && !state.confirm.sending && !state.confirm.waiting) { closeConfirm('输入框原文已修改'); return; }
+    if (!sameComposerText(text, state.confirm.original) && !state.confirm.sending && !state.confirm.waiting) { closeConfirm('输入框原文已修改'); return; }
     await confirmSend(); return;
   }
   if (!text) { if (state.confirm) closeConfirm(); return; }
@@ -1335,7 +1346,7 @@ function mediaComposer() {
 }
 
 function mediaDraftMatches(draft, box) {
-  return Boolean(draft && box && normalize(composerText(box)) === normalize(draft.translated));
+  return Boolean(draft && box && sameComposerText(composerText(box), draft.translated));
 }
 
 function sendMediaNow(media) {

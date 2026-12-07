@@ -29,18 +29,63 @@
   </div>
 
   <script>
+    // WhatsApp / Telegram 会把表情符号渲染成 <img class="emoji" alt="😀">，这里同样模拟，
+    // 用来验证注入脚本能正确读出、写回带表情的文案。
+    const EMOJI_PATTERN = /[\p{Extended_Pictographic}\uFE0F\u200D\u{1F3FB}-\u{1F3FF}]+/gu;
+    function emojiNodes(text) {
+      const fragment = document.createDocumentFragment();
+      const parts = String(text).split(new RegExp('(' + EMOJI_PATTERN.source + ')', 'gu'));
+      for (const part of parts) {
+        if (!part) continue;
+        if (new RegExp('^' + EMOJI_PATTERN.source + '$', 'u').test(part)) {
+          const img = document.createElement('img');
+          img.className = 'emoji'; img.alt = part; img.setAttribute('data-plain-text', part);
+          img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+          fragment.appendChild(img);
+        } else fragment.appendChild(document.createTextNode(part));
+      }
+      return fragment;
+    }
+    function renderEmoji(el) {
+      if (!el) return;
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const targets = [];
+      while (walker.nextNode()) if (/[\p{Extended_Pictographic}]/u.test(walker.currentNode.nodeValue || '')) targets.push(walker.currentNode);
+      for (const node of targets) node.replaceWith(emojiNodes(node.nodeValue));
+    }
+    function readRich(el) {
+      let output = '';
+      const walk = (node) => {
+        for (const child of node.childNodes) {
+          if (child.nodeType === 3) output += child.nodeValue;
+          else if (child.nodeType === 1) {
+            if (child.tagName === 'IMG') output += child.getAttribute('alt') || '';
+            else if (child.tagName === 'BR') output += '\n';
+            else walk(child);
+          }
+        }
+      };
+      if (el) walk(el);
+      return output.replace(/\u200b/g, '').trim();
+    }
+    window.__readRich = readRich;
+    window.__bubbleText = (index) => {
+      const list = document.querySelectorAll('#bubbles .message-out span.selectable-text');
+      const node = index === undefined ? list[list.length - 1] : list[index];
+      return node ? readRich(node) : '';
+    };
     // 模拟 WhatsApp 媒体预览层：回车或点绿色按钮 = 带着文案发送 GIF。
     function sendMedia() {
       const caption = document.getElementById('caption');
       const dialog = document.getElementById('media-dialog');
-      const text = String(caption.innerText || '').trim();
+      const text = readRich(caption);
       const bubble = document.createElement('div');
       bubble.className = 'message-out';
       bubble.dataset.id = 'true_' + Date.now();
       const span = document.createElement('span');
       span.className = 'selectable-text';
       span.setAttribute('data-pre-plain-text', '[10:00, 2026/12/7] 我: ');
-      span.textContent = text;
+      span.appendChild(emojiNodes(text));
       bubble.appendChild(span);
       document.getElementById('bubbles').appendChild(bubble);
       window.__lastSentCaption = text;
@@ -48,6 +93,10 @@
       if (dialog) dialog.remove();
     }
     window.__sendMedia = sendMedia;
+    for (const id of ['caption', 'chat-composer']) {
+      const box = document.getElementById(id);
+      box.addEventListener('input', () => renderEmoji(box));
+    }
     document.getElementById('caption').addEventListener('keydown', (event) => {
       if (event.key === 'Enter' && !event.defaultPrevented && !event.shiftKey) { event.preventDefault(); sendMedia(); }
     });
