@@ -56,16 +56,16 @@ html[data-theme="light"] {
   --line-strong: rgba(0, 145, 213, 0.55);
   --text: #071a33;
   --text-soft: #4a5f7d;
-  --text-mute: #7d90ab;
+  --text-mute: #5b6f8c;
   --hover: rgba(0, 145, 213, 0.08);
   --input-bg: rgba(255, 255, 255, 0.9);
   --shadow: 0 16px 40px rgba(10, 40, 80, 0.12);
   --code-bg: rgba(10, 40, 80, 0.06);
   --grid-line: rgba(20, 90, 160, 0.1);
   --scan: rgba(20, 90, 160, 0.02);
-  --ok: #00a878;
-  --warn: #d08700;
-  --danger: #e0435f;
+  --ok: #007a57;
+  --warn: #9a6400;
+  --danger: #c02644;
   --accent: #0091d5;
   --accent-2: #1f5fe0;
   --accent-soft: rgba(0, 145, 213, 0.12);
@@ -82,7 +82,12 @@ html[data-accent="mint"]     { --accent: #00ffa3; --accent-2: #00c2ff; --accent-
 html[data-accent="magenta"]  { --accent: #ff2e88; --accent-2: #7b5cff; --accent-soft: rgba(255, 46, 136, 0.14); --accent-line: rgba(255, 46, 136, 0.42); --glow: rgba(255, 46, 136, 0.32); }
 
 html[data-accent="mint"] { --accent-ink: #03231a; }
-html[data-theme="light"][data-accent="mint"] { --accent: #00b57a; --accent-ink: #ffffff; }
+html[data-theme="light"][data-accent="mint"] { --accent: #00795c; --accent-2: #0077b6; --accent-soft: rgba(0, 121, 92, 0.10); --accent-line: rgba(0, 121, 92, 0.42); --glow: rgba(0, 121, 92, 0.16); --accent-ink: #ffffff; }
+/* 白天模式：霓虹强调色在白底上对比度不足，换成同色系的深色版本。 */
+html[data-theme="light"][data-accent="cyber"]    { --accent: #0077b6; --accent-2: #1f5fe0; --accent-soft: rgba(0, 119, 182, 0.10); --accent-line: rgba(0, 119, 182, 0.42); --glow: rgba(0, 119, 182, 0.16); --accent-ink: #ffffff; }
+html[data-theme="light"][data-accent="electric"] { --accent: #2456d8; --accent-2: #6a45e0; --accent-soft: rgba(36, 86, 216, 0.10); --accent-line: rgba(36, 86, 216, 0.42); --glow: rgba(36, 86, 216, 0.16); --accent-ink: #ffffff; }
+html[data-theme="light"][data-accent="violet"]   { --accent: #6b3fd0; --accent-2: #3f5fd8; --accent-soft: rgba(107, 63, 208, 0.10); --accent-line: rgba(107, 63, 208, 0.42); --glow: rgba(107, 63, 208, 0.16); --accent-ink: #ffffff; }
+html[data-theme="light"][data-accent="magenta"]  { --accent: #c11a63; --accent-2: #6a45e0; --accent-soft: rgba(193, 26, 99, 0.10); --accent-line: rgba(193, 26, 99, 0.42); --glow: rgba(193, 26, 99, 0.16); --accent-ink: #ffffff; }
 
 html[data-motion="off"] * { transition: none !important; animation: none !important; }
 
@@ -1324,6 +1329,10 @@ input[type="range"]::-webkit-slider-thumb {
 .update-copy strong { color: var(--accent); font-family: var(--mono); font-size: 10px; }
 .update-note { margin-top: 2px; color: var(--text-mute) !important; }
 .update-progress { grid-column: 1 / -1; margin-top: 2px; }
+@keyframes ctIndeterminate { 0%, 100% { opacity: .35; } 50% { opacity: .85; } }
+.update-progress .bar i.is-indeterminate { animation: ctIndeterminate 1.4s ease-in-out infinite; }
+.update-progress-detail { margin: 6px 0 0; font-size: 12px; color: var(--text-mute); letter-spacing: .2px; }
+.update-progress .bar i.is-stalled { background: var(--warn); }
 .update-progress-head { display: flex; justify-content: space-between; gap: 10px; color: var(--text-soft); font-size: 10px; }
 .update-progress-head strong { color: var(--accent); font-family: var(--mono); font-size: 10px; }
 .update-progress .bar { margin: 5px 0 0; height: 5px; }

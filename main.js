@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const APP_VERSION = require(path.join(__dirname, 'package.json')).version;
 const RELEASE_REPO = 'bhnj06442-collab/cloud-translate';
+const { downloadUpdateFile, isAllowedUpdateUrl, buildUpdateUrls } = require('./update-download');
 const { TranslatorEngine } = require(path.join(__dirname, 'translator-engine.js'));
 const { QuotaLedger } = require(path.join(__dirname, 'quota-ledger.js'));
 const { CloudAccountService } = require(path.join(__dirname, 'cloud-account-service.js'));
@@ -1309,17 +1310,19 @@ function startSignalWatchdog() {
 async function signalWatchdogTick() {
   for (const instance of Array.from(signalInstances.values())) {
     if (instance.closing || instance.watchdogBusy) continue;
-    if (instance.state === 'embedded') { instance.stuckSince = 0; instance.recoverAttempts = 0; continue; }
+    if (instance.state === 'embedded') { instance.stuckSince = 0; instance.recoverAttempts = 0; ensureSignalInjectionHealth(instance).catch(() => null); continue; }
     if (instance.state === 'not-installed' || instance.state === 'unsupported') continue;
     const now = Date.now();
     if (!instance.stuckSince) instance.stuckSince = now;
-    if (now - instance.stuckSince < 12000) continue;
-    if ((instance.recoverAttempts || 0) >= 10) { instance.stuckSince = now; instance.recoverAttempts = 0; continue; }
+    const stuckForMs = now - instance.stuckSince;
+    const alive = instance.pid ? await isSignalProcess(instance.pid) : false;
+    const action = decideSignalRecovery({ state: instance.state, alive, recoverAttempts: instance.recoverAttempts || 0, stuckForMs, hasExecutable: Boolean(instance.executable) });
+    if (action === 'wait' || action === 'none') continue;
+    if (action === 'giveup') { instance.stuckSince = now; instance.recoverAttempts = 0; continue; }
     instance.watchdogBusy = true;
     try {
       instance.recoverAttempts = (instance.recoverAttempts || 0) + 1;
-      const alive = instance.pid ? await isSignalProcess(instance.pid) : false;
-      if (alive && instance.recoverAttempts <= 2) {
+      if (action === 'research') {
         sendNativeState(instance.tabId, 'starting', { pid: instance.pid, message: '正在重新接管 Signal 窗口…' });
         startSignalWindowSearch(instance);
       } else {
@@ -1451,22 +1454,18 @@ async function closeSignalInstance(tabId, { purge = false, graceful = 4000, keep
   const instance = signalInstances.get(tabId);
   stopSignalBridge(tabId);
   let pid = instance?.pid || readSignalPid(tabId);
+  const plan = signalClosePlan({ keepAlive, hwnd: instance?.hwnd, pid, purge });
   if (instance) {
     instance.closing = true;
     clearInterval(instance.searchTimer);
-    if (instance.hwnd) {
-      if (keepAlive) {
-        // 退出翻译器只把 Signal 窗口从主窗口脱离并隐藏，进程继续在后台运行；
-        // 下次启动直接挂回同一个窗口，避免重新启动造成的“已嵌入”占位页。
-        await nativeHostCommand(`release ${instance.hwnd}`, 2500);
-        await nativeHostCommand(`show ${instance.hwnd} 0`, 2000);
-      } else {
-        await nativeHostCommand(`show ${instance.hwnd} 0`, 2000);
-        await nativeHostCommand(`close ${instance.hwnd}`, 2000);
-      }
+    for (const step of plan.commands) {
+      if (step === 'release') await nativeHostCommand(`release ${instance.hwnd}`, 2500);
+      else if (step === 'hide') await nativeHostCommand(`show ${instance.hwnd} 0`, 2000);
+      else if (step === 'close') await nativeHostCommand(`close ${instance.hwnd}`, 2000);
     }
   }
-  if (keepAlive) {
+  if (plan.keepPidFile) {
+    // 退出翻译器：进程和账号目录都保留，下次启动直接挂回同一个窗口。
     signalInstances.delete(tabId);
     if (pid) writeSignalPid(tabId, pid);
     return { ok: true, tabId, keptAlive: true };
@@ -1877,6 +1876,7 @@ ipcMain.handle('signal-confirm:action', async (_event, payload = {}) => {
  * 读输入框、写译文、拦回车二次确认、在消息下方插译文、样式跟随统一翻译设置。
  */
 const signalCdp = require('./signal-cdp');
+const { decideSignalRecovery, signalClosePlan } = require('./signal-lifecycle');
 const SIGNAL_PAGE_SCRIPT = path.join(__dirname, 'src', 'signal-page.js');
 const SIGNAL_DEBUG_PORT_BASE = 9411;
 const signalCdpSessions = new Map();
@@ -1925,6 +1925,29 @@ async function pushSignalPageConfig(tabId) {
     await entry.session.evaluate(`window.__ctSignal && window.__ctSignal.applyConfig(${JSON.stringify(signalPageConfig(tabId))})`, { timeoutMs: 6000 });
     return true;
   } catch { return false; }
+}
+
+/** 注入健康检查：Signal 升级或页面重载后脚本会丢失，这里检测并自动重新注入。 */
+async function ensureSignalInjectionHealth(instance) {
+  const tabId = instance.tabId;
+  const entry = signalCdpSessions.get(tabId);
+  if (!entry?.session) { scheduleSignalCdpAttach(instance, 500, 0); return; }
+  const now = Date.now();
+  if (now - (instance.lastInjectPing || 0) < 20000) return;
+  instance.lastInjectPing = now;
+  let version = '';
+  try { version = await entry.session.evaluate('window.__ctSignal ? window.__ctSignal.version : ""', { timeoutMs: 4000 }); }
+  catch { version = ''; }
+  if (version) return;
+  try {
+    await entry.session.evaluate(signalPageSource(), { timeoutMs: 12000 });
+    await pushSignalPageConfig(tabId);
+  } catch {
+    // 页面重新加载后旧的执行上下文会失效，需要重建 CDP 会话。
+    try { entry.session.close(); } catch { /* ignore */ }
+    if (signalCdpSessions.get(tabId) === entry) signalCdpSessions.delete(tabId);
+    scheduleSignalCdpAttach(instance, 800, 0);
+  }
 }
 
 async function fillSignalComposer(session, text) {
@@ -2048,6 +2071,7 @@ async function attachSignalCdp(instance) {
     session.on('__close', () => {
       const current = signalCdpSessions.get(tabId);
       if (current === entry) signalCdpSessions.delete(tabId);
+      instance.lastInjectPing = 0;
       if (!instance.closing) scheduleSignalCdpAttach(instance, 2500, 0);
     });
     await session.evaluate(signalPageSource(), { timeoutMs: 15000 });
@@ -2243,19 +2267,6 @@ ipcMain.handle('app:launch-native-communication', async (_event, appId) => {
   return executable ? { ok: true, appId, native: true, executable } : { ok: false, appId, notInstalled: true, error: '找不到已安装的 Signal Desktop，请先点击安装。', officialPage: 'https://signal.org/download/' };
 });
 
-const UPDATE_HOSTS = new Set(['github.com', 'api.github.com']);
-// 安装包下载使用较大的流缓冲区并复用 HTTPS 连接，避免默认 16 KiB 小块造成大量
-// 磁盘写入调度。进度 IPC 另行节流，不再让渲染进程参与每个网络分块的处理。
-const UPDATE_DOWNLOAD_AGENT = new https.Agent({ keepAlive: true, maxSockets: 4, maxFreeSockets: 2 });
-const UPDATE_DOWNLOAD_HIGH_WATER_MARK = 1024 * 1024;
-const UPDATE_PROGRESS_INTERVAL_MS = 200;
-function isAllowedUpdateUrl(value) {
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === 'https:' && (UPDATE_HOSTS.has(parsed.hostname) || parsed.hostname.endsWith('.githubusercontent.com'));
-  } catch { return false; }
-}
-
 function fetchJson(url, redirects = 0) {
   return new Promise((resolve, reject) => {
     if (!isAllowedUpdateUrl(url) || redirects > 5) return reject(new Error('更新地址或重定向不受信任'));
@@ -2278,64 +2289,6 @@ function fetchJson(url, redirects = 0) {
   });
 }
 
-function downloadFile(url, destination, onProgress, redirects = 0) {
-  return new Promise((resolve, reject) => {
-    if (!isAllowedUpdateUrl(url) || redirects > 5) return reject(new Error('更新下载地址或重定向不受信任'));
-    let settled = false;
-    let response = null;
-    let file = null;
-    let idleTimer = null;
-    let totalTimer = null;
-    const finish = (error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(idleTimer); clearTimeout(totalTimer);
-      response?.removeAllListeners('data'); response?.removeAllListeners('end'); response?.removeAllListeners('error'); response?.removeAllListeners('aborted');
-      if (error) { response?.destroy(); file?.destroy(); try { fs.rmSync(destination, { force: true }); } catch { /* ignore */ } reject(error); }
-      else resolve(destination);
-    };
-    const armIdleTimeout = () => {
-      clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => finish(new Error('更新下载连接长时间无数据，请重试')), 45000);
-    };
-    const request = https.get(url, { agent: UPDATE_DOWNLOAD_AGENT, highWaterMark: UPDATE_DOWNLOAD_HIGH_WATER_MARK, headers: { 'User-Agent': 'CloudTranslate-Updater', Accept: 'application/octet-stream', 'Accept-Encoding': 'identity', Connection: 'keep-alive' } }, (res) => {
-      response = res;
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        res.resume();
-        const next = new URL(res.headers.location, url).toString();
-        settled = true; clearTimeout(idleTimer); clearTimeout(totalTimer);
-        return downloadFile(next, destination, onProgress, redirects + 1).then(resolve, reject);
-      }
-      if (res.statusCode !== 200) { res.resume(); return finish(new Error(`更新包下载失败 ${res.statusCode}`)); }
-      file = fs.createWriteStream(destination, { highWaterMark: UPDATE_DOWNLOAD_HIGH_WATER_MARK });
-      const total = Number(res.headers['content-length']) || 0;
-      let received = 0;
-      let lastProgressAt = 0;
-      let lastProgressReceived = 0;
-      const reportProgress = (force = false) => {
-        if (typeof onProgress !== 'function' || (!total && !force)) return;
-        const now = Date.now();
-        if (!force && now - lastProgressAt < UPDATE_PROGRESS_INTERVAL_MS) return;
-        lastProgressAt = now; lastProgressReceived = received;
-        onProgress(total ? Math.min(100, Math.round(received / total * 100)) : 0, received, total);
-      };
-      armIdleTimeout();
-      res.on('data', (chunk) => {
-        armIdleTimeout(); received += chunk.length;
-        reportProgress();
-      });
-      res.on('aborted', () => finish(new Error('更新下载连接被中止，请重试')));
-      res.on('error', (error) => finish(error));
-      file.on('error', (error) => finish(error));
-      file.on('finish', () => file.close(() => { reportProgress(true); if (typeof onProgress === 'function') onProgress(100, received, total); finish(); }));
-      res.pipe(file);
-    });
-    totalTimer = setTimeout(() => { request.destroy(new Error('更新下载超过 20 分钟，请重试')); }, 20 * 60 * 1000);
-    request.setTimeout(45000, () => { request.destroy(new Error('更新下载连接超时，请重试')); });
-    request.on('error', (error) => finish(error));
-  });
-}
-
 function sha256File(filePath) {
   return new Promise((resolve, reject) => {
     const hash = crypto.createHash('sha256');
@@ -2346,31 +2299,130 @@ function sha256File(filePath) {
   });
 }
 
+let updateCheckCache = { at: 0, payload: null };
+
+function fetchText(url, redirects = 0) {
+  return new Promise((resolve, reject) => {
+    if (!isAllowedUpdateUrl(url) || redirects > 5) return reject(new Error('更新地址或重定向不受信任'));
+    const request = https.get(url, { headers: { 'User-Agent': 'CloudTranslate-Updater', Accept: 'application/atom+xml,text/html' } }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        return fetchText(new URL(res.headers.location, url).toString(), redirects + 1).then(resolve, reject);
+      }
+      if (res.statusCode !== 200) { res.resume(); return reject(new Error(`更新信息返回 ${res.statusCode}`)); }
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { if (body.length < 2 * 1024 * 1024) body += chunk; });
+      res.on('error', reject);
+      res.on('end', () => resolve(body));
+    });
+    request.setTimeout(15000, () => request.destroy(new Error('更新检查超时')));
+    request.on('error', reject);
+  });
+}
+
+// GitHub API 对匿名请求限流（每小时 60 次），多台设备共用出口 IP 时很容易被挡。
+// 被限流时改用 Releases Atom 订阅源获取最新版本号，安装包地址按固定命名规则拼接。
+async function readReleaseFromAtom() {
+  const xml = await fetchText(`https://github.com/${RELEASE_REPO}/releases.atom`);
+  const entry = /<entry>([\s\S]*?)<\/entry>/.exec(xml);
+  if (!entry) throw new Error('未获取到版本信息');
+  const tag = /<id>tag:github\.com,2008:Repository\/\d+\/(v?[\d.]+)<\/id>/.exec(entry[1])
+    || /<title>([^<]*)<\/title>/.exec(entry[1]);
+  const version = String(tag ? tag[1] : '').replace(/^v/i, '').trim();
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('版本号解析失败');
+  const assetName = `CloudTranslate-Setup-${version}.exe`;
+  return {
+    version,
+    name: `云端翻译 v${version}`,
+    notes: '',
+    publishedAt: '',
+    downloadUrl: `https://github.com/${RELEASE_REPO}/releases/download/v${version}/${assetName}`,
+    assetName,
+    size: 0,
+    digest: ''
+  };
+}
+
+async function readReleaseFromApi() {
+  const release = await fetchJson(`https://api.github.com/repos/${RELEASE_REPO}/releases/latest?ts=${Date.now()}`);
+  const version = String(release.tag_name || '').replace(/^v/i, '');
+  const asset = (release.assets || []).find((item) => /^CloudTranslate-Setup-\d+\.\d+\.\d+\.exe$/i.test(item.name));
+  if (!version || !asset) throw new Error('最新版本缺少安装包');
+  return {
+    version,
+    name: release.name || `Cloud Translate v${version}`,
+    notes: release.body || '',
+    publishedAt: release.published_at || '',
+    downloadUrl: asset.browser_download_url || '',
+    assetName: asset.name || '',
+    size: Number(asset.size) || 0,
+    digest: String(asset.digest || '').replace(/^sha256:/i, '').toLowerCase()
+  };
+}
+
 ipcMain.handle('app:check-update', async () => {
   try {
-    const release = await fetchJson(`https://api.github.com/repos/${RELEASE_REPO}/releases/latest?ts=${Date.now()}`);
-    const version = String(release.tag_name || '').replace(/^v/i, '');
-    const asset = (release.assets || []).find((item) => /^CloudTranslate-Setup-\d+\.\d+\.\d+\.exe$/i.test(item.name));
-    if (version && asset) {
-      trustedUpdateAssets.set(version, {
-        url: asset.browser_download_url || '',
-        digest: String(asset.digest || '').replace(/^sha256:/i, '').toLowerCase()
-      });
+    if (updateCheckCache.payload && Date.now() - updateCheckCache.at < 45000) return updateCheckCache.payload;
+    let release = null;
+    let degraded = false;
+    try {
+      release = await readReleaseFromApi();
+    } catch (error) {
+      if (updateCheckCache.payload) return { ...updateCheckCache.payload, cached: true };
+      try {
+        release = await readReleaseFromAtom();
+        degraded = true;
+      } catch (fallbackError) {
+        return { ok: false, offline: true, error: fallbackError.message || error.message };
+      }
     }
-    return {
-      ok: Boolean(version && asset),
-      version,
-      name: release.name || `Cloud Translate v${version}`,
-      notes: release.body || '',
-      publishedAt: release.published_at || '',
-      downloadUrl: asset?.browser_download_url || '',
-      assetName: asset?.name || '',
-      digest: asset?.digest || ''
+    if (release.downloadUrl && isAllowedUpdateUrl(release.downloadUrl)) {
+      trustedUpdateAssets.set(release.version, { url: release.downloadUrl, size: release.size || 0, digest: release.digest || '' });
+    }
+    const payload = {
+      ok: true,
+      version: release.version,
+      name: release.name,
+      notes: release.notes,
+      publishedAt: release.publishedAt,
+      downloadUrl: release.downloadUrl,
+      assetName: release.assetName,
+      digest: release.digest,
+      size: release.size,
+      degraded,
+      releasePage: `https://github.com/${RELEASE_REPO}/releases/latest`
     };
+    updateCheckCache = { at: Date.now(), payload };
+    return payload;
   } catch (error) {
     return { ok: false, offline: true, error: error.message };
   }
 });
+
+const updateAbortControllers = new Map();
+const updateSpeedSamples = new Map();
+
+function sendUpdateProgress(version, progress) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const now = Date.now();
+  const previous = updateSpeedSamples.get(version) || { at: now, received: 0 };
+  const elapsed = Math.max(1, now - previous.at);
+  const delta = Math.max(0, progress.received - previous.received);
+  if (now - previous.at > 600 || progress.percent === 0) {
+    updateSpeedSamples.set(version, { at: now, received: progress.received });
+  }
+  const speed = delta > 0 ? Math.round((delta / elapsed) * 1000) : 0;
+  mainWindow.webContents.send('app:update-progress', {
+    version,
+    percent: progress.percent,
+    received: progress.received,
+    total: progress.total,
+    indeterminate: Boolean(progress.indeterminate),
+    attempt: progress.attempt,
+    speed
+  });
+}
 
 ipcMain.handle('app:download-update', async (_event, payload = {}) => {
   try {
@@ -2381,37 +2433,78 @@ ipcMain.handle('app:download-update', async (_event, payload = {}) => {
     const trusted = trustedUpdateAssets.get(version);
     if (!trusted || trusted.url !== url) return { ok: false, error: '更新资产未通过版本校验，请重新检查更新' };
     if (updateDownloads.has(version)) return updateDownloads.get(version);
+    const controller = new AbortController();
+    updateAbortControllers.set(version, controller);
+    updateSpeedSamples.set(version, { at: Date.now(), received: 0 });
     const task = (async () => {
       const destination = path.join(app.getPath('temp'), `CloudTranslate-Setup-${version}.exe`);
       const partial = `${destination}.part`;
-      try { fs.rmSync(partial, { force: true }); } catch { /* ignore */ }
       let lastError = null;
-      for (let attempt = 1; attempt <= 3; attempt += 1) {
+      // 第一轮：官方地址 + 加速镜像自动回退；第二轮：清空残片后从头再来一次。
+      for (let round = 1; round <= 2; round += 1) {
         try {
-          await downloadFile(url, partial, (percent, received, total) => {
-            if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('app:update-progress', { version, percent, received, total, attempt });
+          const result = await downloadUpdateFile({
+            urls: buildUpdateUrls(url),
+            destination,
+            totalBytes: trusted.size || 0,
+            signal: controller.signal,
+            maxAttempts: 12,
+            onProgress: (progress) => sendUpdateProgress(version, progress)
           });
-          lastError = null; break;
+          if (trusted.digest) {
+            const actual = await sha256File(destination);
+            if (actual !== trusted.digest) {
+              try { fs.rmSync(destination, { force: true }); } catch { /* ignore */ }
+              try { fs.rmSync(partial, { force: true }); } catch { /* ignore */ }
+              throw new Error('更新包完整性校验失败，已重新下载');
+            }
+          }
+          downloadedUpdates.set(version, destination);
+          return {
+            ok: true,
+            version,
+            path: destination,
+            readyToInstall: true,
+            viaMirror: result.url !== url,
+            resumed: result.resumed
+          };
         } catch (error) {
           lastError = error;
+          if (controller.signal.aborted) break;
           try { fs.rmSync(partial, { force: true }); } catch { /* ignore */ }
-          if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, attempt * 1500));
         }
       }
-      if (lastError) throw lastError;
-      if (trusted.digest) {
-        const actual = await sha256File(partial);
-        if (actual !== trusted.digest) throw new Error('更新包完整性校验失败');
-      }
-      fs.renameSync(partial, destination);
-      downloadedUpdates.set(version, destination);
-      return { ok: true, version, path: destination, readyToInstall: true };
+      throw lastError || new Error('更新下载失败');
     })();
     updateDownloads.set(version, task);
-    try { return await task; } finally { updateDownloads.delete(version); }
+    try {
+      return await task;
+    } finally {
+      updateDownloads.delete(version);
+      updateAbortControllers.delete(version);
+      updateSpeedSamples.delete(version);
+    }
   } catch (error) {
     updateDownloads.delete(String(payload?.version || ''));
-    return { ok: false, error: error.message };
+    updateAbortControllers.delete(String(payload?.version || ''));
+    return { ok: false, error: error.message, cancelled: /取消/.test(String(error.message || '')) };
+  }
+});
+
+ipcMain.handle('app:cancel-update', (_event, { version } = {}) => {
+  const controller = updateAbortControllers.get(String(version || ''));
+  if (!controller) return { ok: false, error: '没有正在进行的下载' };
+  controller.abort();
+  return { ok: true };
+});
+
+ipcMain.handle('app:open-update-page', async () => {
+  const url = `https://github.com/${RELEASE_REPO}/releases/latest`;
+  try {
+    await shell.openExternal(url);
+    return { ok: true, url };
+  } catch (error) {
+    return { ok: false, error: error.message, url };
   }
 });
 

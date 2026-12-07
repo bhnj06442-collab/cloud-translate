@@ -109,6 +109,17 @@ test('Signal 页面注入链路', async (t) => {
       const last = await session.evaluate('Array.from(document.querySelectorAll(".module-message__container--outgoing .module-message__text")).pop().textContent');
       assert.strictEqual(last, '你好世界');
     });
+
+    await t.test('页面重载后可以重新注入', async () => {
+      await session.evaluate('location.reload()').catch(() => null);
+      await wait(1600);
+      const before = await session.evaluate('window.__ctSignal ? window.__ctSignal.version : ""').catch(() => '');
+      assert.strictEqual(String(before || ''), '');
+      await session.evaluate(PAGE_SOURCE);
+      const after = await session.evaluate('window.__ctSignal ? window.__ctSignal.version : ""');
+      assert.match(String(after), /^1\./);
+    });
+
   } finally {
     try { session?.close(); } catch { /* ignore */ }
     try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* ignore */ } }

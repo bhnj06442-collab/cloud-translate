@@ -52,6 +52,8 @@ contextBridge.exposeInMainWorld('hello', {
   checkUpdate: () => ipcRenderer.invoke('app:check-update'),
   downloadUpdate: (payload) => ipcRenderer.invoke('app:download-update', payload),
   installUpdate: (payload) => ipcRenderer.invoke('app:install-update', payload),
+  cancelUpdate: (payload) => ipcRenderer.invoke('app:cancel-update', payload),
+  openUpdatePage: () => ipcRenderer.invoke('app:open-update-page'),
   onUpdateProgress: (cb) => {
     if (typeof cb !== 'function') return () => {};
     const handler = (_event, progress) => cb(progress);

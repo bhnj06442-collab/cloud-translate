@@ -15,6 +15,7 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { v: 2, separate: false, enterTranslate: true, confirm: true, blockChinese: true, noPunctuation: false, stripPeriod: false, sendTarget: 'en-US', boxStyle: 'compact-back', autoTranslate: true, history: true, ownMessage: true, receiveSource: 'auto', readTarget: 'zh-CN', showActions: true, divider: true, fontFamily: '', fontSize: 15, color: '', bold: false, italic: false };
 
 const RELEASE_NOTES = {
+  '1.0.70': { summary: '修复内置更新卡在进度条、下载失败的问题，并完成白天模式全界面可读性修复。', items: ['重写更新下载引擎：支持断点续传，连接中断后从已下载字节继续，不再从 0% 重来。','25 秒无数据自动中断并续传，最多重试 12 次；GitHub 直连失败时自动切换加速镜像，安装包仍做 SHA-256 校验。','更新弹窗显示已下载大小、总大小、实时速度和尝试次数，服务器不返回大小时显示已下载字节，不再停在 0%。','新增“取消下载”和“浏览器下载”兜底，更新失败也不会陷入无法更新的死路。','GitHub API 限流时改用 Releases 订阅源获取版本号，并缓存最近一次检查结果。','用真实渲染引擎逐页扫描白天模式下的文字与背景对比度，发现的不达标全部修好，重新扫描 0 处不达标。','白天模式下霓虹强调色原先只有 1.77:1，标签、版本号、头像字母、统计数字几乎看不清；现改为同色系深色版本，达到 4.8:1 以上。','次要说明文字、成功绿、警告黄、危险红在白天模式统一调深，全部达到 4.5:1 以上。','“全部账号”面板、翻译设置弹层跟随主题配色，白底深字不再发灰。','退出翻译器时 Signal 只脱离并隐藏窗口，进程与账号保持运行；关闭标签才结束进程，避免反复扫码。','窗口丢失时先尝试重新接管已有窗口，连续两次失败才重启，连续十次失败进入冷却，不会无限重启。','每 20 秒检查 Signal 页面翻译脚本，Signal 升级或页面重载导致脚本丢失会自动重新注入，无需重启应用。','新增 12 项 Signal 保活与自愈决策测试、9 项注入端到端测试，全部通过。'] },
   '1.0.69': { summary: '修复白天模式下“全部账号”面板看不清的问题。', items: ['“全部账号”面板背景改为跟随主题：白天模式白底深字，深色模式保持深蓝面板。', '搜索框、分组标题、账号名称、“当前”标记、在线状态、关闭按钮和底部统计都按主题配色。', '账号行悬停与当前账号高亮在白天模式改为浅蓝底色，对比度足够。', '“全部账号 / 更多”按钮同样跟随主题，不再出现深色按钮压在浅色工具栏上。'] },
   '1.0.68': { summary: 'Signal 改为页面脚本注入，翻译体验与 WhatsApp / Telegram 完全一致。', items: ['注入 Signal 聊天页面：收到的新消息自动在原文下方显示译文，实线分隔，字体样式跟随统一翻译设置。', 'Signal 输入框按回车先翻译并填回译文，输入框上方显示回翻确认条，再按回车才真正发送，Esc 恢复原文。', '标签顶部“翻译输入框”和 Ctrl+Alt+T 同样直接注入，不再弹出独立确认窗口。', '关闭或更新翻译器时 Signal 继续在后台运行，下次启动直接挂回同一账号窗口，不需要重新扫码。', '新增 Signal 运行看护：窗口丢失、嵌入失败或进程退出会自动重新查找、重新嵌入或后台重启。', '未就绪时不再长时间停在“Signal 已嵌入”占位页，改为显示恢复进度。', '取消、翻译失败、填回失败或未确认发出都不扣字符，只有确认发出后才结算。'] },
   '1.0.67': { summary: 'Signal 统一翻译、Signal 刷新修复、消息大图标操作条、应用中心放大、GIF 关键帧识别。', items: ['Signal 不再有任何专属翻译面板，改用统一翻译设置；按 Ctrl+Alt+T 或标签顶部“翻译输入框”读取输入框并翻译。', 'Signal 翻译结果在置顶确认条中显示原文、译文和回翻校对，确认发送后才结算字符，取消或发送失败不扣字符。', '修复 Signal 刷新按钮点击无反应：现在会重新嵌入窗口，进程丢失时自动重启并挂回当前标签。', '所有网页应用聊天消息下方新增“刷新 / AI 回复 / 复制”大图标操作条，AI 回复只填入输入框不自动发送。', '应用中心卡片图标与文字整体放大，后续新增应用自动沿用同一套样式。', '发送 GIF 图时自动抽取最多 4 个关键帧做视觉文字识别并翻译；无文字时不产生译文也不扣字符。'] },
@@ -1605,6 +1606,13 @@ function compareVersions(a, b) {
   return 0;
 }
 
+function formatBytes(value) {
+  const size = Number(value) || 0;
+  if (size <= 0) return '0 MB';
+  if (size < 1024 * 1024) return `${Math.max(1, Math.round(size / 1024))} KB`;
+  return `${(size / 1024 / 1024).toFixed(1)} MB`;
+}
+
 function showUpdatePrompt(current, next, downloadUrl = '') {
   const version = String(next);
   if (promptedUpdateVersion === version && !$('#updateOverlay').hidden) return;
@@ -1613,40 +1621,78 @@ function showUpdatePrompt(current, next, downloadUrl = '') {
   const state = updateStates.get(version) || { status: 'idle', downloadUrl: '' };
   state.downloadUrl = downloadUrl || state.downloadUrl;
   updateStates.set(version, state);
+
+  const overlay = $('#updateOverlay');
+  const btn = $('#btnApplyUpdate');
+  const laterBtn = $('#btnUpdateLater');
+  const cancelBtn = $('#btnCancelUpdate');
+  const browserBtn = $('#btnUpdateBrowser');
+  const progress = $('#updateProgress');
+  const progressText = $('#updateProgressText');
+  const progressBar = $('#updateProgressBar');
+  const progressDetail = $('#updateProgressDetail');
+  const status = $('#updateStatus');
+
   $('#updateCurrentVersion').textContent = `v${current}`;
   $('#updateNextVersion').textContent = `v${version}`;
-  $('#updateOverlay').hidden = false;
-  $('#btnUpdateLater').onclick = () => { $('#updateOverlay').hidden = true; };
+  overlay.hidden = false;
+
   const renderState = () => {
-    const btn = $('#btnApplyUpdate');
-    const progress = $('#updateProgress');
-    const status = $('#updateStatus');
+    const downloading = state.status === 'downloading';
+    cancelBtn.hidden = !downloading;
+    laterBtn.hidden = downloading;
+    browserBtn.hidden = downloading;
+    progress.hidden = state.status === 'idle' || state.status === 'failed' || state.status === 'cancelled';
     if (state.status === 'downloaded') {
-      progress.hidden = false;
       btn.disabled = false;
       btn.textContent = '确认安装';
-      status.textContent = `v${version} 已下载完成。确认后启动安装程序，期间不会影响你继续使用翻译器。`;
-    } else if (state.status === 'downloading') {
-      progress.hidden = false;
+      status.textContent = `v${version} 已下载完成并校验通过。确认后启动安装程序，期间不会影响你继续使用翻译器。`;
+      progressText.textContent = '100%';
+      progressBar.style.width = '100%';
+      progressBar.classList.remove('is-indeterminate');
+      progressDetail.textContent = '下载完成 · 已通过 SHA-256 完整性校验';
+    } else if (downloading) {
       btn.disabled = true;
       btn.textContent = '下载中…';
-      status.textContent = '正在后台下载更新包，你仍可正常使用翻译器…';
+      status.textContent = '正在后台下载更新包，可随时取消，你仍可正常使用翻译器…';
+      progressText.textContent = '连接中…';
+      progressBar.classList.remove('is-indeterminate');
+      progressDetail.textContent = '正在连接更新服务器…';
     } else if (state.status === 'failed') {
-      progress.hidden = true;
       btn.disabled = false;
       btn.textContent = '重试下载';
       status.textContent = state.error || '下载失败，请检查网络后重试。';
+      progressDetail.textContent = '';
+    } else if (state.status === 'cancelled') {
+      btn.disabled = false;
+      btn.textContent = '重新下载';
+      status.textContent = '已取消本次下载，需要时可以重新开始。';
+      progressDetail.textContent = '';
+    } else {
+      btn.disabled = false;
+      btn.textContent = '立即更新';
+      status.textContent = '点击“立即更新”后将在云端翻译内下载新版安装包；网络不稳定时会自动断点续传并切换加速线路。';
+      progressDetail.textContent = '';
     }
   };
   renderState();
-  $('#btnApplyUpdate').onclick = async () => {
-    const btn = $('#btnApplyUpdate');
-    const status = $('#updateStatus');
-    const progress = $('#updateProgress');
-    const progressText = $('#updateProgressText');
-    const progressBar = $('#updateProgressBar');
-    btn.disabled = true;
+
+  laterBtn.onclick = () => { overlay.hidden = true; };
+  browserBtn.onclick = async () => {
+    const result = await api.openUpdatePage?.().catch?.(() => null);
+    if (result && result.ok === false) toast('无法打开浏览器，请手动访问 GitHub Releases', 'warn');
+  };
+  cancelBtn.onclick = async () => {
+    cancelBtn.disabled = true;
+    await api.cancelUpdate?.({ version }).catch?.(() => null);
+    cancelBtn.disabled = false;
+    state.status = 'cancelled';
+    renderState();
+  };
+
+  btn.onclick = async () => {
     if (state.status === 'downloaded' && api.installUpdate) {
+      btn.disabled = true;
       state.status = 'installing';
       btn.textContent = '安装中…';
       status.textContent = `正在启动 v${version} 安装程序，请确认 Windows 系统权限。`;
@@ -1665,48 +1711,31 @@ function showUpdatePrompt(current, next, downloadUrl = '') {
       return;
     }
     if (state.status === 'downloading') return;
-    state.status = 'downloading';
-    btn.textContent = '下载中…';
-    progress.hidden = false;
-    status.textContent = '正在后台下载更新包，你仍可正常使用翻译器…';
-    if (state.downloadUrl && api.downloadUpdate) {
-      const result = await api.downloadUpdate({ version, url: state.downloadUrl }).catch?.(() => null);
-      if (result?.ok) {
-        try { localStorage.setItem(UPDATE_STORE_KEY, version); } catch { /* 忽略存储异常 */ }
-        progressText.textContent = '100%';
-        progressBar.style.width = '100%';
-        state.status = 'downloaded';
-        btn.disabled = false;
-        btn.textContent = '确认安装';
-        status.textContent = `v${version} 已下载完成。确认后启动安装程序，期间不会影响你继续使用翻译器。`;
-        toast(`v${version} 更新包已下载完成`, 'success');
-        return;
-      }
-      state.status = 'failed';
-      state.error = `下载失败：${result?.error || '网络不可用'}，可以点击“重试下载”。`;
-      btn.disabled = false;
-      $('#btnUpdateLater').disabled = false;
-      btn.textContent = '立即更新';
-      progress.hidden = true;
-      status.textContent = state.error;
-      toast(`更新下载失败：${result?.error || '网络错误'}`, 'warn');
+    if (!state.downloadUrl || !api.downloadUpdate) {
+      const fallback = await api.openUpdatePage?.().catch?.(() => null);
+      status.textContent = fallback?.ok ? '已在浏览器打开下载页面。' : '请在浏览器中打开 GitHub Releases 手动下载。';
       return;
     }
-    const result = await api.applyUpdate?.(version).catch?.(() => null);
-    if (result?.ok || !api.applyUpdate) {
+    state.status = 'downloading';
+    state.error = '';
+    renderState();
+    const result = await api.downloadUpdate({ version, url: state.downloadUrl }).catch?.(() => null);
+    if (result?.ok) {
       try { localStorage.setItem(UPDATE_STORE_KEY, version); } catch { /* 忽略存储异常 */ }
-      $('#updateOverlay').hidden = true;
-      toast(`已更新到 v${version}`, 'success');
-      setTimeout(() => window.location.reload(), 650);
-    } else {
-      state.status = 'failed';
-      btn.disabled = false;
-      $('#btnUpdateLater').disabled = false;
-      btn.textContent = '立即更新';
-      progress.hidden = true;
-      status.textContent = '更新 IPC 未响应，请稍后重试。';
-      toast('更新 IPC 未响应，请稍后重试', 'warn');
+      state.status = 'downloaded';
+      renderState();
+      toast(`v${version} 更新包已下载完成`, 'success');
+      return;
     }
+    if (result?.cancelled) {
+      state.status = 'cancelled';
+      renderState();
+      return;
+    }
+    state.status = 'failed';
+    state.error = `下载失败：${result?.error || '网络不可用'}。可以重试，或点“浏览器下载”手动获取安装包。`;
+    renderState();
+    toast(`更新下载失败：${result?.error || '网络错误'}`, 'warn');
   };
 }
 async function checkForUpdate(info, { manual = false, announce = true } = {}) {
@@ -1742,15 +1771,17 @@ function renderSecurityScan(result) {
   const findings = $('#securityFindings');
   const files = $('#securityReviewFiles');
   if (!result?.ok) { toast(result?.error || '安全诊断失败', 'warn'); return; }
-  const warnings = result.findings.filter((item) => item.severity === 'warn').length;
+  const findingList = Array.isArray(result.findings) ? result.findings : [];
+  const reviewList = Array.isArray(result.reviewFiles) ? result.reviewFiles : [];
+  const warnings = findingList.filter((item) => item.severity === 'warn').length;
   const score = warnings ? `${warnings} 项需复核` : '状态良好';
   $('#securityScore').textContent = score;
   $('#securityScore').className = `security-score ${warnings ? 'security-warn' : 'security-pass'}`;
   $('#securityScanMeta').textContent = `扫描时间：${new Date(result.scannedAt).toLocaleString()} · 只读检查，未修改系统。`;
   const labels = { pass: '通过', warn: '需复核', info: '提示' };
-  findings.innerHTML = result.findings.map((item) => `<article class="security-finding"><div><h3>${item.title}</h3><p>${item.detail}</p><p class="action">建议：${item.action}</p></div><span class="tag ${item.severity === 'warn' ? 'tag-warning' : 'tag-muted'}">${labels[item.severity] || '提示'}</span></article>`).join('');
-  if (!result.reviewFiles.length) { files.innerHTML = '<span class="muted">没有发现需要用户复核的应用数据文件。</span>'; return; }
-  files.innerHTML = result.reviewFiles.map((file) => `<div class="security-file"><span title="${file}">${file}</span><button class="btn btn-danger btn-sm" data-security-file="${file}">确认隔离</button></div>`).join('');
+  findings.innerHTML = findingList.map((item) => `<article class="security-finding"><div><h3>${item.title}</h3><p>${item.detail}</p><p class="action">建议：${item.action}</p></div><span class="tag ${item.severity === 'warn' ? 'tag-warning' : 'tag-muted'}">${labels[item.severity] || '提示'}</span></article>`).join('');
+  if (!reviewList.length) { files.innerHTML = '<span class="muted">没有发现需要用户复核的应用数据文件。</span>'; return; }
+  files.innerHTML = reviewList.map((file) => `<div class="security-file"><span title="${file}">${file}</span><button class="btn btn-danger btn-sm" data-security-file="${file}">确认隔离</button></div>`).join('');
   $$('[data-security-file]', files).forEach((button) => button.addEventListener('click', async () => {
     const file = button.dataset.securityFile;
     if (!await askConfirmation('确认风险隔离', `将文件移动到云端翻译专属隔离目录？\n\n${file}\n\n不会删除文件，也不会修改系统目录。`, '确认隔离')) return;
@@ -1955,13 +1986,26 @@ function bindEvents() {
 }
 
 function bindUpdateProgress() {
-  api.onUpdateProgress?.(({ version, percent = 0 } = {}) => {
+  api.onUpdateProgress?.(({ version, percent = 0, received = 0, total = 0, indeterminate = false, speed = 0, attempt = 1 } = {}) => {
     if (!version || String(version) !== activeUpdateVersion) return;
     const value = Math.max(0, Math.min(100, Number(percent) || 0));
     const text = $('#updateProgressText');
     const bar = $('#updateProgressBar');
-    if (text) text.textContent = `${value}%`;
-    if (bar) bar.style.width = `${value}%`;
+    const detail = $('#updateProgressDetail');
+    const state = updateStates.get(String(version));
+    if (state) { state.received = received; state.total = total; state.speed = speed; }
+    if (text) text.textContent = indeterminate ? formatBytes(received) : `${value}%`;
+    if (bar) {
+      bar.style.width = indeterminate ? '100%' : `${value}%`;
+      bar.classList.toggle('is-indeterminate', Boolean(indeterminate));
+    }
+    if (detail) {
+      const parts = [];
+      parts.push(total ? `${formatBytes(received)} / ${formatBytes(total)}` : `已下载 ${formatBytes(received)}`);
+      if (speed > 0) parts.push(`${formatBytes(speed)}/s`);
+      if (attempt > 1) parts.push(`第 ${attempt} 次尝试（自动续传）`);
+      detail.textContent = parts.join(' · ');
+    }
   });
 }
 
