@@ -52,4 +52,35 @@ function signalClosePlan({ keepAlive = false, hwnd = '', pid = 0, purge = false 
   return { commands, killProcess: Boolean(pid), keepPidFile: false, purgeDir: Boolean(purge), keepAlive: false };
 }
 
-module.exports = { decideSignalRecovery, signalClosePlan, SIGNAL_STUCK_MS, SIGNAL_MAX_ATTEMPTS };
+/**
+ * 从 Signal 进程命令行里解析 --remote-debugging-port。
+ * Signal 自动更新或用户自己双击启动的进程不带这个参数，返回 0。
+ */
+function parseSignalDebugPort(commandLine) {
+  const text = String(commandLine || '');
+  const match = /--remote-debugging-port(?:=|\s+)"?(\d{2,5})"?/i.exec(text);
+  if (!match) return 0;
+  const port = Number(match[1]);
+  return port > 1024 && port <= 65535 ? port : 0;
+}
+
+/**
+ * 接管已运行的 Signal 之前必须确认它的调试端口就是我们要的、而且真的在监听。
+ * 端口缺失或对不上时直接接管，注入会永远失败（窗口能看，但翻译全程不可用），
+ * 所以宁可保留账号目录重启一次进程。
+ * @returns {'adopt'|'restart'}
+ */
+function decideSignalReuse({ processPort = 0, wantedPort = 0, portAlive = false } = {}) {
+  if (!wantedPort) return 'restart';
+  if (Number(processPort) !== Number(wantedPort)) return 'restart';
+  return portAlive ? 'adopt' : 'restart';
+}
+
+module.exports = {
+  decideSignalRecovery,
+  signalClosePlan,
+  parseSignalDebugPort,
+  decideSignalReuse,
+  SIGNAL_STUCK_MS,
+  SIGNAL_MAX_ATTEMPTS
+};

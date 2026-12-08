@@ -1,5 +1,5 @@
 /* ============================================================
-   云端翻译 · Signal 页面逻辑 v1.0.76
+   云端翻译 · Signal 页面逻辑 v1.0.77
    只使用已有 CDP 页面绑定 __ctBridge，不增加注入或调试通道。
 
    页面与主进程的约定：
@@ -12,7 +12,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '1.0.76';
+  var VERSION = '1.0.77';
   var existing = window.__ctSignal;
   if (existing && existing.version === VERSION) return 'already';
   if (existing && typeof existing.destroy === 'function') {

@@ -15,6 +15,15 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { v: 2, separate: false, enterTranslate: true, confirm: true, blockChinese: true, noPunctuation: false, stripPeriod: false, sendTarget: 'en-US', boxStyle: 'compact-back', autoTranslate: true, history: true, ownMessage: true, receiveSource: 'auto', readTarget: 'zh-CN', showActions: true, divider: true, fontFamily: '', fontSize: 15, color: '', bold: false, italic: false };
 
 const RELEASE_NOTES = {
+  '1.0.77': { summary: 'Signal 翻译无法使用的问题已从根因修复：进程丢了调试通道会自动带端口重启一次，账号保持登录；安装路径变化也能重新连上。', items: [
+    'Signal 自行更新或用户手动双击启动后，进程不再带调试端口，旧逻辑会“接管”这个进程，窗口能看但注入永远失败——这就是翻译整体不可用的根因。',
+    '现在接管前先校验进程命令行里的调试端口，并实际探测端口是否在监听；端口缺失、端口不一致或没在监听时，保留账号目录结束该进程，再带调试端口重启一次。',
+    '连续多次连不上 Signal 聊天页时也会自动检测并重启恢复，提示“正在重启 Signal 以连接翻译（账号保持登录）”，不需要用户退出账号或重装。',
+    'Signal 升级、换安装目录或改用 app.asar.unpacked 后，聊天页路径会变；现在会按 Signal 页面特征回退匹配，仍然只注入 Signal 自己的页面，绝不注入到其它网页。',
+    '自愈成功后重置标记，以后 Signal 再次自动更新丢端口仍会自动恢复，不需要等下一个版本。',
+    '新增 33 项 Signal 连接自愈专项测试（端口解析、接管判定、端口探测、路径变化回退、多页面不误注入）。'
+  ] },
+
   '1.0.76': { summary: 'WhatsApp 的 GIF / 图片文案现在无法绕过翻译：中文图注一定会先翻译并二次确认，不再随图直接发出。', items: ['在 GIF 面板里直接点选 GIF（WhatsApp 会把输入框里的文案一起发出）时先拦住，翻译并确认后再按同一个 GIF 发出。', '内联图注、预览层图注、普通聊天框里的文案统一走同一道发送闸门；中文文案不因“回车翻译”开关关闭而被直接发出。', '关闭预览、关闭 GIF 面板或改选其他 GIF 时，待确认卡片自动撤销，不扣字符、不重复发送。', '聊天记录里有图片不会被误判成“待发送的 GIF 预览”；英文和纯表情文案照常直接发送。', '顺带加固：图注草稿只在对应输入框仍有原文时生效，避免把译文写进已经切换的输入框。'] },
   '1.0.75': { summary: '修复 Signal 发出后确认框残留，以及 WhatsApp 聊天和 GIF 文案编辑时焦点跑错的问题。', items: ['Signal 只用当前对话新出站气泡的正文核对发送，不把时间、状态或读屏副本当成消息。核对成功自动收起确认框，不能核实时不扣字符、不补发。', '已确认发送的消息在气泡下显示对应中文原稿或本次回翻，不再重复显示外文原文；未确认提示可以关闭，也会自动消失。', 'WhatsApp 普通输入框和 GIF 文案框分别处理。编辑待确认的文案时保留光标，避免后续文字落进另一个框；后台 Signal 不再延时抢回焦点。'] },
   '1.0.74': { summary: 'WhatsApp 的 GIF 文案不再叠写译文；Signal 的气泡翻译与回车发送回到聊天页内。', items: ['WhatsApp：第一次回车或点媒体发送只预览译文，原文保留；确认后才替换文案，防止原文后反复追加译文或表情。', 'Signal：可见聊天消息的译文显示在对应气泡的原文下方，历史消息分批处理；显示和语言使用原有翻译设置。', 'Signal：打开回车翻译和二次确认时，第一次回车预览原文、译文和按设置提供的回翻，第二次回车才发送。Esc 取消，不弹独立窗口。', '发送翻译只有观察到对应的新出站气泡才结算；取消、确认前修改或无法核对发送结果均不扣本次发送字符。'] },

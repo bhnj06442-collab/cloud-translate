@@ -1217,14 +1217,21 @@ async function isSignalProcess(pid) {
   const output = await new Promise((resolve) => execFile('tasklist', ['/FI', `PID eq ${Number(pid)}`, '/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 6000 }, (error, stdout) => resolve(error ? '' : String(stdout || ''))));
   return /"signal\.exe"/i.test(output);
 }
-async function findSignalPidByProfile(dir) {
-  if (process.platform !== 'win32') return 0;
+/* 按账号目录找到 Signal 主进程，并一并带回命令行。
+ * 命令行决定这个进程到底带不带 --remote-debugging-port：Signal 自动更新或用户自己
+ * 双击启动出来的进程没有这个参数，直接接管就会让注入永远失败。 */
+async function findSignalProcessByProfile(dir) {
+  if (process.platform !== 'win32') return { pid: 0, commandLine: '' };
   const script = String.raw`$arg = [regex]::Escape('--user-data-dir=' + $env:CT_SIGNAL_DIR)
 $pattern = '(?:^|\s)"?' + $arg + '"?(?=\s|$)'
-Get-CimInstance Win32_Process -Filter "Name='Signal.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine -notmatch '--type=' -and $_.CommandLine -match $pattern } | Select-Object -First 1 -ExpandProperty ProcessId`;
+Get-CimInstance Win32_Process -Filter "Name='Signal.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine -notmatch '--type=' -and $_.CommandLine -match $pattern } | Select-Object -First 1 | ForEach-Object { "$($_.ProcessId)|$($_.CommandLine)" }`;
   const output = await runPowerShell(script, { CT_SIGNAL_DIR: dir });
-  return Number(output.split(/\r?\n/).pop()) || 0;
+  const line = output.split(/\r?\n/).map((item) => item.trim()).filter(Boolean).pop() || '';
+  const split = line.indexOf('|');
+  if (split <= 0) return { pid: 0, commandLine: '' };
+  return { pid: Number(line.slice(0, split)) || 0, commandLine: line.slice(split + 1) };
 }
+async function findSignalPidByProfile(dir) { return (await findSignalProcessByProfile(dir)).pid; }
 
 /* 跨进程 SetParent 之后 Signal 子窗口收不到 WM_ACTIVATE，Chromium 会认为窗口
  * 未激活而忽略键盘与输入法输入。这里通过原生宿主的 focus 命令补发激活消息，
@@ -1384,12 +1391,27 @@ async function onSignalProcessExit(instance, pid, code) {
   if (instance.closing || signalInstances.get(instance.tabId) !== instance || instance.pid !== pid) return;
   // 同一账号目录已被残留实例占用时，新进程会把参数转交给旧实例后立即退出；此时改为接管旧实例窗口。
   if (!instance.hwnd && Date.now() - instance.startedAt < 15000) {
-    const existing = await findSignalPidByProfile(instance.dir);
-    if (existing && existing !== pid && !instance.closing) {
-      instance.pid = existing;
-      writeSignalPid(instance.tabId, existing);
-      startSignalWindowSearch(instance);
-      return;
+    const existing = await findSignalProcessByProfile(instance.dir);
+    if (existing.pid && existing.pid !== pid && !instance.closing) {
+      const existingPort = parseSignalDebugPort(existing.commandLine);
+      if (existingPort && existingPort === instance.debugPort && await signalCdp.probeDebugPort(existingPort)) {
+        instance.pid = existing.pid;
+        writeSignalPid(instance.tabId, existing.pid);
+        startSignalWindowSearch(instance);
+        return;
+      }
+      // 残留实例没有调试端口（旧版或 Signal 自己重启过）：结束它并带端口重新启动，否则翻译永远失效。
+      await killProcessTree(existing.pid);
+      await waitForProcessExit(existing.pid, 8000);
+      if (!instance.closing) {
+        const respawned = await spawnSignalProcess(instance);
+        if (respawned.ok) {
+          instance.pid = respawned.pid;
+          writeSignalPid(instance.tabId, respawned.pid);
+          startSignalWindowSearch(instance);
+          return;
+        }
+      }
     }
   }
   clearInterval(instance.searchTimer);
@@ -1435,7 +1457,8 @@ async function openSignalInstance(tabId, bounds, visible) {
   // 更新或翻译器异常退出后，旧 Signal 进程可能仍然存活。优先接管同一账号目录的现有实例，
   // 不再重复启动一个会把参数转交后立即退出的 Signal，从而避免停在“已嵌入”占位页。
   // PID 会被 Windows 复用。只接管具有本标签专属资料目录的 Signal 主进程。
-  const reusablePid = await findSignalPidByProfile(dir);
+  const reusable = await findSignalProcessByProfile(dir);
+  const reusablePid = reusable.pid;
   try { prepareSignalProfile(dir); } catch (error) { return { ok: false, tabId, error: `无法创建 Signal 账号目录：${error.message}` }; }
   const storedPort = readSignalDebugPort(tabId);
   const duplicatePort = storedPort && Array.from(signalInstances.values()).some(item => item.debugPort === storedPort);
@@ -1444,10 +1467,24 @@ async function openSignalInstance(tabId, bounds, visible) {
   writeSignalDebugPort(tabId, debugPort);
   signalInstances.set(tabId, instance);
   if (reusablePid) {
-    writeSignalPid(tabId, reusablePid);
-    sendNativeState(tabId, 'starting', { pid: reusablePid, message: '正在接管已运行的 Signal 窗口…' });
-    startSignalWindowSearch(instance);
-    return { ok: true, tabId, state: 'starting', pid: reusablePid, reused: true, executable };
+    // 只有进程确实带着同一个调试端口、而且端口真的在监听，接管才能注入脚本。
+    const processPort = parseSignalDebugPort(reusable.commandLine);
+    const portAlive = processPort ? await signalCdp.probeDebugPort(processPort) : false;
+    if (decideSignalReuse({ processPort, wantedPort: debugPort, portAlive }) === 'adopt') {
+      writeSignalPid(tabId, reusablePid);
+      sendNativeState(tabId, 'starting', { pid: reusablePid, message: '正在接管已运行的 Signal 窗口…' });
+      startSignalWindowSearch(instance);
+      return { ok: true, tabId, state: 'starting', pid: reusablePid, reused: true, executable };
+    }
+    // 进程还活着但丢了调试端口（Signal 自动更新、用户自行启动都会这样）：
+    // 直接接管会让翻译永远连不上。保留账号目录，结束这个进程后带端口重启一次。
+    sendNativeState(tabId, 'starting', { pid: reusablePid, message: '正在重启 Signal 以连接翻译（账号保持登录）…' });
+    await killProcessTree(reusablePid);
+    await waitForProcessExit(reusablePid, 8000);
+    if (instance.closing) { signalInstances.delete(tabId); return { ok: false, tabId, error: '已取消' }; }
+    instance.pid = 0;
+    instance.reused = false;
+    instance.startedAt = Date.now();
   }
   const spawned = await spawnSignalProcess(instance);
   if (!spawned.ok) { signalInstances.delete(tabId); return { ok: false, tabId, error: `Signal Desktop 启动失败：${spawned.error}` }; }
@@ -1780,7 +1817,7 @@ ipcMain.handle('signal:translate-composer', (event, payload = {}) => {
  * 读输入框、写译文、拦回车二次确认、在消息下方插译文、样式跟随统一翻译设置。
  */
 const signalCdp = require('./signal-cdp');
-const { decideSignalRecovery, signalClosePlan } = require('./signal-lifecycle');
+const { decideSignalRecovery, signalClosePlan, parseSignalDebugPort, decideSignalReuse } = require('./signal-lifecycle');
 const SIGNAL_PAGE_SCRIPT = path.join(__dirname, 'src', 'signal-page.js');
 const SIGNAL_DEBUG_PORT_BASE = 9411;
 const signalCdpSessions = new Map();
@@ -1929,6 +1966,8 @@ async function attachSignalCdp(instance) {
     if (!await ensureSignalBridge(entry)) throw new Error('Signal 页面绑定不可用');
     if (!await pushSignalPageConfig(tabId)) throw new Error('Signal 聊天页设置未就绪');
     entry.attaching = false; entry.ready = true; instance.translationError = '';
+    // 连接成功即重置自愈标记：以后 Signal 再自动更新丢端口，仍会自动重启一次。
+    instance.injectionRestarted = false;
     return entry;
   } catch {
     entry.attaching = false;
@@ -1937,6 +1976,32 @@ async function attachSignalCdp(instance) {
     try { entry.session?.close(); } catch { /* ignore */ }
     return null;
   }
+}
+
+/* 进程还活着但调试端口没在监听时，翻译永远接不上；这里保留账号目录重启一次。 */
+async function signalProcessCommandLine(pid) {
+  if (process.platform !== 'win32' || !pid) return '';
+  const script = String.raw`(Get-CimInstance Win32_Process -Filter "ProcessId=$env:CT_PID" -ErrorAction SilentlyContinue).CommandLine`;
+  return runPowerShell(script, { CT_PID: String(Number(pid)) }, 8000);
+}
+async function restartSignalForTranslation(instance) {
+  if (instance.closing || signalInstances.get(instance.tabId) !== instance) return false;
+  const port = parseSignalDebugPort(await signalProcessCommandLine(instance.pid));
+  if (port && await signalCdp.probeDebugPort(port)) return false;
+  sendNativeState(instance.tabId, 'starting', { pid: instance.pid, message: 'Signal 未带翻译通道，正在自动重启恢复（账号保持登录）…' });
+  if (instance.pid) { await killProcessTree(instance.pid); await waitForProcessExit(instance.pid, 8000); }
+  if (instance.closing || signalInstances.get(instance.tabId) !== instance) return false;
+  Object.assign(instance, { pid: 0, hwnd: '', startedAt: Date.now(), state: 'starting', translationError: '' });
+  const spawned = await spawnSignalProcess(instance);
+  if (!spawned.ok) {
+    instance.translationError = `Signal 重启失败：${spawned.error}`;
+    signalInlineNotice(instance.tabId, instance.translationError);
+    return false;
+  }
+  instance.pid = spawned.pid;
+  writeSignalPid(instance.tabId, spawned.pid);
+  startSignalWindowSearch(instance);
+  return true;
 }
 
 function scheduleSignalCdpAttach(instance, delay = 1500, attempt = 0) {
@@ -1949,11 +2014,15 @@ function scheduleSignalCdpAttach(instance, delay = 1500, attempt = 0) {
     const entry = await attachSignalCdp(instance);
     if (entry?.ready || instance.closing || signalInstances.get(tabId) !== instance) return;
     if (!instance.translationError) {
-      instance.translationError = 'Signal 聊天页尚未连接翻译。若刚从旧版更新，请点当前标签的刷新；不需要退出账号。';
+      instance.translationError = 'Signal 聊天页正在连接翻译，请稍候；不需要退出账号。';
       signalInlineNotice(tabId, instance.translationError);
     }
     if (attempt < 6) { scheduleSignalCdpAttach(instance, 2500, attempt + 1); return; }
-    // 翻译连接失败时不终止正在聊天的 Signal 进程。用户点击已有刷新按钮时才重开不兼容的旧会话。
+    // 连续接不上时先确认进程是否还带调试端口；丢了就自动带端口重启一次（账号目录不动）。
+    if (!instance.injectionRestarted) {
+      instance.injectionRestarted = true;
+      if (await restartSignalForTranslation(instance)) { scheduleSignalCdpAttach(instance, 3000, 0); return; }
+    }
     scheduleSignalCdpAttach(instance, 30000, 0);
   }, delay);
   timer.unref?.();

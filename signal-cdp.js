@@ -193,15 +193,75 @@ function pickChatTarget(targets, { expectedPageUrl, port } = {}) {
   return pages.length === 1 ? pages[0] : null;
 }
 
+/** 端口是否真的在提供 CDP（Signal 进程在，但没带调试参数时这里会失败）。 */
+function probeDebugPort(port, timeoutMs = 1500) {
+  const value = Number(port);
+  if (!Number.isInteger(value) || value <= 1024 || value > 65535) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const request = http.get({ host: '127.0.0.1', port: value, path: '/json/version', timeout: timeoutMs }, (response) => {
+      let body = '';
+      response.setEncoding('utf8');
+      response.on('data', (chunk) => { body += chunk; if (body.length > 65536) request.destroy(); });
+      response.on('end', () => {
+        try {
+          const parsed = JSON.parse(body);
+          resolve(response.statusCode === 200 && Boolean(parsed && (parsed.webSocketDebuggerUrl || parsed.Browser)));
+        } catch { resolve(false); }
+      });
+    });
+    request.on('timeout', () => { request.destroy(); resolve(false); });
+    request.on('error', () => resolve(false));
+  });
+}
+
+/**
+ * 选择 Signal 聊天页。
+ * 严格模式要求安装路径下的 background.html 完全一致；Signal 升级、换安装位置或改用
+ * app.asar.unpacked 后路径会变，严格模式就永远找不到页面。宽松模式仍然只接受
+ * Signal 自己的 background.html / app.asar 页面，不会注入到其它页面。
+ */
+function pickSignalPage(targets, { expectedPageUrl, port, relaxed = false } = {}) {
+  if (!Number.isInteger(port)) return null;
+  const wsOk = (value) => {
+    try {
+      const ws = new URL(value);
+      return ws.protocol === 'ws:' && ['localhost', '127.0.0.1', '[::1]'].includes(ws.hostname) && Number(ws.port) === port && !ws.username && !ws.password;
+    } catch { return false; }
+  };
+  let expectedPath = '';
+  try { expectedPath = new URL(expectedPageUrl || '').pathname; } catch { expectedPath = ''; }
+  const pages = (targets || []).filter((item) => {
+    try {
+      if (item.type !== 'page') return false;
+      const page = new URL(item.url);
+      if (page.protocol !== 'file:' || page.hostname) return false;
+      if (!wsOk(item.webSocketDebuggerUrl)) return false;
+      if (expectedPath) {
+        const samePath = process.platform === 'win32' ? page.pathname.toLowerCase() === expectedPath.toLowerCase() : page.pathname === expectedPath;
+        if (samePath) return true;
+      }
+      if (!relaxed) return false;
+      return /(^|\/)background\.html$/i.test(page.pathname) || /app\.asar/i.test(page.pathname);
+    } catch { return false; }
+  });
+  return pages.length === 1 ? pages[0] : null;
+}
+
 /** 等 Signal 的聊天页面出现在调试端口上。 */
-async function waitForChatTarget(port, { timeoutMs = 30000, intervalMs = 400, expectedPageUrl } = {}) {
+async function waitForChatTarget(port, { timeoutMs = 30000, intervalMs = 400, expectedPageUrl, relaxedAfterMs } = {}) {
   const startedAt = Date.now();
   let lastError = null;
+  const relaxedAfter = Number.isFinite(relaxedAfterMs) ? relaxedAfterMs : Math.min(6000, timeoutMs / 2);
   while (Date.now() - startedAt < timeoutMs) {
     try {
       const targets = await listTargets(port);
-      const target = pickChatTarget(targets, { expectedPageUrl, port });
-      if (target) return target;
+      const strict = pickSignalPage(targets, { expectedPageUrl, port });
+      if (strict) return strict;
+      // 严格路径匹配不上时（Signal 升级或换安装目录）改用 Signal 页面特征匹配。
+      if (Date.now() - startedAt >= relaxedAfter) {
+        const relaxed = pickSignalPage(targets, { expectedPageUrl, port, relaxed: true });
+        if (relaxed) return relaxed;
+      }
     } catch (error) { lastError = error; }
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
@@ -297,12 +357,12 @@ class CdpSession {
 }
 
 /** 建立到 Signal 聊天页面的注入会话，并打开页面 → 主进程的回传绑定。 */
-async function openChatSession(port, { bindingName = '__ctBridge', timeoutMs = 30000, expectedPageUrl } = {}) {
-  const target = await waitForChatTarget(port, { timeoutMs, expectedPageUrl });
+async function openChatSession(port, { bindingName = '__ctBridge', timeoutMs = 30000, expectedPageUrl, relaxedAfterMs } = {}) {
+  const target = await waitForChatTarget(port, { timeoutMs, expectedPageUrl, relaxedAfterMs });
   const session = await CdpSession.connect(target.webSocketDebuggerUrl);
   await session.send('Runtime.enable', {}, 10000);
   await session.send('Runtime.addBinding', { name: bindingName }, 10000).catch(() => null);
   return { session, target };
 }
 
-module.exports = { MiniWebSocket, CdpSession, listTargets, waitForChatTarget, openChatSession, pickChatTarget };
+module.exports = { MiniWebSocket, CdpSession, listTargets, waitForChatTarget, openChatSession, pickChatTarget, pickSignalPage, probeDebugPort };
