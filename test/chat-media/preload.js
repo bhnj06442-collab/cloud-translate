@@ -39,22 +39,26 @@ require('../../src/webview-translate.js');
 
 window.__ctTest = { calls, ready: false };
 
-function applyConfig() {
+const BASE_CONFIG = {
+  enabled: true,
+  appId: 'whatsapp',
+  appName: 'WhatsApp',
+  tabId: 'test-tab',
+  tabLabel: 'WhatsApp',
+  send: { enterTranslate: true, confirm: true, target: 'en-US', blockChinese: false, boxStyle: 'compact-back' },
+  receive: { autoTranslate: false, ownMessage: false, source: 'auto', target: 'zh-CN' },
+  display: {}
+};
+
+function applyConfig(overrides = {}) {
   const handler = handlers.get('ct:config');
   if (!handler) return false;
-  handler({}, {
-    enabled: true,
-    appId: 'whatsapp',
-    appName: 'WhatsApp',
-    tabId: 'test-tab',
-    tabLabel: 'WhatsApp',
-    send: { enterTranslate: true, confirm: true, target: 'en-US', blockChinese: false, boxStyle: 'compact-back' },
-    receive: { autoTranslate: false, ownMessage: false, source: 'auto', target: 'zh-CN' },
-    display: {}
-  });
+  const next = { ...BASE_CONFIG, ...overrides, send: { ...BASE_CONFIG.send, ...(overrides.send || {}) } };
+  handler({}, next);
   window.__ctTest.ready = true;
   return true;
 }
+window.__ctApplyConfig = (overrides) => applyConfig(overrides || {});
 
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', () => setTimeout(applyConfig, 60), { once: true });

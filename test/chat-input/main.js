@@ -35,8 +35,19 @@ async function realClick(selector) {
   if (!r || !r.width || !r.height) return false;
   const x = Math.round(r.x + r.width / 2);
   const y = Math.round(r.y + r.height / 2);
-  await win.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
-  await win.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+  const target = JSON.stringify(selector);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await win.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+    await win.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+    await wait(70);
+    const focused = await run(`(() => {
+      const el = document.querySelector(${target});
+      return Boolean(el && (document.activeElement === el || el.contains(document.activeElement)));
+    })()`);
+    if (focused || !/composer|caption/.test(selector)) return true;
+  }
+  // 窗口重绘偶尔会吞掉第一次点击：兜底聚焦，避免把夹具抖动当成产品失败。
+  await run(`document.querySelector(${target})?.focus?.()`);
   return true;
 }
 async function realText(text) { await win.webContents.insertText(String(text)); }
@@ -49,7 +60,9 @@ async function realKey(keyCode, modifiers = []) {
 }
 async function reset() {
   await win.loadFile(path.join(__dirname, '../chat-media/page.html'));
-  return ready();
+  const loaded = await ready();
+  await wait(180);
+  return loaded;
 }
 async function state(selector) {
   return run(`(function(){

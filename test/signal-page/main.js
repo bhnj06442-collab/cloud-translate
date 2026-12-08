@@ -70,7 +70,8 @@ async function main() {
   await wait(900);
 
   const version = await run('window.__ctSignal && window.__ctSignal.version');
-  check('v1.0.75 页面脚本加载成功', version === '1.0.75', String(version));
+  const expectedVersion = require('../../package.json').version;
+  check(`v${expectedVersion} 页面脚本加载成功`, version === expectedVersion, String(version));
 
   const diag = JSON.parse(await run('window.__ctSignal.diagnose()') || '{}');
   check('按官方 CompositionInput/Quill 语义识别编辑框', Boolean(diag.composer) && /ql-editor/.test(diag.composer.cls || '') && diag.composer.testId === '', JSON.stringify(diag.composer));

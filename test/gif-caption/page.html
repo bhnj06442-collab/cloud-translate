@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>WhatsApp GIF 文案回归夹具</title>
+  <style>
+    body { margin: 0; font-family: system-ui, "Microsoft YaHei", sans-serif; background: #0b141a; color: #e9edef; }
+    #pane-side { width: 200px; height: 100vh; float: left; background: #111b21; }
+    #main { margin-left: 200px; height: 100vh; display: flex; flex-direction: column; }
+    #bubbles { flex: 1; padding: 14px; overflow: auto; }
+    .message-out { background: #005c4b; padding: 7px 9px; border-radius: 8px; margin: 6px 0 6px auto; width: fit-content; max-width: 62%; }
+    .message-in { background: #202c33; padding: 7px 9px; border-radius: 8px; margin: 6px 0; width: fit-content; max-width: 62%; }
+    footer { padding: 10px; background: #111b21; }
+    #chat-composer { min-height: 34px; background: #2a3942; border-radius: 8px; padding: 7px 10px; outline: none; }
+    #send { float: right; width: 42px; height: 42px; border: 0; border-radius: 50%; background: #00a884; color: #fff; cursor: pointer; }
+    #gif-preview { display: none; gap: 8px; align-items: center; padding: 6px 0; }
+    #gif-preview img { width: 72px; height: 48px; object-fit: cover; border-radius: 6px; }
+    #gif-panel { position: fixed; left: 240px; top: 60px; width: 420px; height: 320px; background: #202c33; border-radius: 10px; padding: 12px; z-index: 40; display: none; }
+    #gif-panel .tile { width: 96px; height: 68px; display: inline-block; margin: 4px; background: #000; border: 0; padding: 0; }
+    #gif-panel .tile img { width: 100%; height: 100%; object-fit: cover; }
+  </style>
+</head>
+<body>
+  <div id="pane-side"></div>
+  <div id="main">
+    <div id="bubbles"></div>
+    <footer id="composer-footer">
+      <div id="gif-preview"><img alt="GIF" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" /></div>
+      <div id="chat-composer" contenteditable="true" role="textbox" aria-label="Type a message" data-tab="10"></div>
+      <button id="send" aria-label="Send" type="button">S</button>
+    </footer>
+  </div>
+  <div id="gif-panel" role="dialog" aria-label="GIF picker">
+    <button class="tile" data-gif="g1"><img alt="gif one" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" /></button>
+    <button class="tile" data-gif="g2"><img alt="gif two" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" /></button>
+  </div>
+
+  <script>
+    'use strict';
+    const EMOJI = /[\p{Extended_Pictographic}\uFE0F\u200D\u{1F3FB}-\u{1F3FF}]+/gu;
+    function emojiNodes(value) {
+      const fragment = document.createDocumentFragment();
+      for (const part of String(value).split(new RegExp('(' + EMOJI.source + ')', 'gu'))) {
+        if (!part) continue;
+        if (new RegExp('^' + EMOJI.source + '$', 'u').test(part)) {
+          const img = document.createElement('img');
+          img.className = 'emoji'; img.alt = part; img.setAttribute('data-plain-text', part);
+          img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+          fragment.appendChild(img);
+        } else fragment.appendChild(document.createTextNode(part));
+      }
+      return fragment;
+    }
+    function readRich(el) {
+      if (!el) return '';
+      if (/^(TEXTAREA|INPUT)$/.test(el.tagName)) return String(el.value || '').replace(/\u200b/g, '').trim();
+      let out = '';
+      const walk = (node) => {
+        for (const child of node.childNodes) {
+          if (child.nodeType === 3) out += child.nodeValue;
+          else if (child.nodeType === 1) {
+            if (child.tagName === 'IMG') out += child.getAttribute('alt') || '';
+            else if (child.tagName === 'BR') out += '\n';
+            else walk(child);
+          }
+        }
+      };
+      walk(el);
+      return out.replace(/\u200b/g, '').trim();
+    }
+    window.__readRich = readRich;
+    window.__sentMedia = [];
+    window.__sentChat = [];
+    window.__sendTrace = [];
+
+    const bubbles = document.getElementById('bubbles');
+    const composer = document.getElementById('chat-composer');
+    const preview = document.getElementById('gif-preview');
+    const panel = document.getElementById('gif-panel');
+
+    function bubble(kind, text, media) {
+      const node = document.createElement('div');
+      node.className = kind === 'out' ? 'message-out' : 'message-in';
+      node.dataset.id = (kind === 'out' ? 'true_' : 'false_') + Date.now() + Math.random();
+      const span = document.createElement('span');
+      span.className = 'selectable-text';
+      span.setAttribute('data-pre-plain-text', kind === 'out' ? '[10:00, 2026/12/7] 我: ' : '[10:00, 2026/12/7] 对方: ');
+      span.appendChild(emojiNodes(text));
+      node.appendChild(span);
+      if (media) {
+        const mark = document.createElement('div');
+        mark.className = 'media-caption-mark';
+        mark.textContent = 'GIF';
+        node.insertBefore(mark, span);
+      }
+      bubbles.appendChild(node);
+      bubbles.scrollTop = bubbles.scrollHeight;
+      return node;
+    }
+    function clearComposer() { composer.textContent = ''; }
+    function hidePreview() { preview.style.display = 'none'; }
+
+    /** 媒体预览存在时，回车 / 点绿色按钮 = 带文案发送 GIF。 */
+    function sendMedia(source) {
+      if (window.__blockMediaSend) { window.__mediaSendAttempts = (window.__mediaSendAttempts || 0) + 1; return; }
+      const text = readRich(composer);
+      window.__mediaSendAttempts = (window.__mediaSendAttempts || 0) + 1;
+      window.__sentMedia.push({ source, text, hasPreview: preview.style.display !== 'none' });
+      window.__sendTrace.push({ kind: 'media', source, text, stack: new Error().stack });
+      bubble('out', text, true);
+      clearComposer(); hidePreview();
+    }
+    /** 无预览时的普通聊天发送。 */
+    function sendChat(source) {
+      const text = readRich(composer);
+      if (!text) return;
+      window.__sentChat.push({ source, text });
+      window.__sendTrace.push({ kind: 'chat', source, text, stack: new Error().stack });
+      bubble('out', text, false);
+      clearComposer();
+    }
+    function submit(source) {
+      if (preview.style.display !== 'none') sendMedia(source);
+      else sendChat(source);
+    }
+
+    composer.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' || event.shiftKey || event.defaultPrevented) return;
+      event.preventDefault();
+      submit('enter');
+    });
+    composer.addEventListener('input', () => { /* 与真实页面一致：输入只更新内部状态 */ });
+    document.getElementById('send').addEventListener('click', () => submit('send-button'));
+
+    // 真实 WhatsApp 里 GIF 面板的选择会直接把 GIF 带现有文案发出去；夹具同时保留“先预览”的开关。
+    panel.addEventListener('click', (event) => {
+      const tile = event.target.closest('.tile');
+      if (!tile) return;
+      event.preventDefault();
+      if (window.__gifSelectSends !== false) {
+        const text = readRich(composer);
+        window.__mediaSendAttempts = (window.__mediaSendAttempts || 0) + 1;
+        window.__sentMedia.push({ source: 'gif-tile', gif: tile.dataset.gif, text, hasPreview: false });
+        bubble('out', text, true);
+        clearComposer(); hidePreview(); panel.style.display = 'none';
+      } else {
+        panel.style.display = 'none';
+        preview.style.display = 'flex';
+      }
+    });
+
+    window.__closeGifPanel = () => { panel.style.display = 'none'; return true; };
+    window.__openGifPanel = (mode) => {
+      panel.style.display = 'block';
+      if (mode === 'preview') { window.__gifSelectSends = false; preview.style.display = 'flex'; }
+      return true;
+    };
+    window.__showPreview = () => { preview.style.display = 'flex'; return true; };
+    window.__hidePreview = () => { hidePreview(); return true; };
+    window.__setComposer = (value) => {
+      composer.textContent = '';
+      composer.appendChild(emojiNodes(value));
+      return readRich(composer);
+    };
+    window.__state = () => ({
+      marker: location.search,
+      composer: readRich(composer),
+      previewVisible: getComputedStyle(preview).display !== 'none',
+      panelVisible: getComputedStyle(panel).display !== 'none',
+      mediaAttempts: window.__mediaSendAttempts || 0,
+      sentMedia: window.__sentMedia.slice(),
+      sentChat: window.__sentChat.slice(),
+      trace: window.__sendTrace.slice(),
+      bubbles: Array.from(bubbles.querySelectorAll('.message-out .selectable-text')).map(readRich)
+    });
+    bubble('in', '早上好', false);
+    bubble('in', '今天的 GIF 很好看', false);
+  </script>
+</body>
+</html>

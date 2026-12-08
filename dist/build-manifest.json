@@ -1,13 +1,13 @@
 {
   "app": "云端翻译",
-  "version": "1.0.75",
+  "version": "1.0.76",
   "electron": "33.4.11",
-  "builtAt": "2026-12-07T18:08:21.358Z",
+  "builtAt": "2026-12-08T00:10:24.363Z",
   "files": [
     {
-      "name": "CloudTranslate-Setup-1.0.75.exe",
+      "name": "CloudTranslate-Setup-1.0.76.exe",
       "sizeMB": 86.1,
-      "sha256": "387f3157afe9b46fb2337e85bdfcee3507e50d80081e9e43b1bbc415bb2422a8"
+      "sha256": "4ddfd38804c07e8f80bf9b7f68a7e774c45ce90c416c613d78b27944e75e9619"
     }
   ]
 }

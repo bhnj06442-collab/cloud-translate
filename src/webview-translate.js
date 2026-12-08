@@ -745,6 +745,12 @@ function ensureChatSplit() {
 
 function mediaForDraft(draft) {
   if (!draft?.media || draft.closed) return null;
+  // GIF 面板里“选中即发送”的路径没有预览层，图注仍留在普通聊天框。
+  if (draft.mediaTile) {
+    const box = draft.mediaBox;
+    if (!box || !box.isConnected) return null;
+    return { box, scope: draft.mediaScope || box.parentElement, send: null, tile: draft.mediaTile };
+  }
   const current = mediaComposer();
   if (!current?.box) return null;
   if (current.box === draft.mediaBox) return current;
@@ -761,6 +767,7 @@ function cancelMediaDraft(draft, reason = '用户取消', { focus = true } = {})
   if (!draft || draft.closed) return;
   draft.closed = true; draft.cancelled = true;
   clearTimeout(draft.editTimer); clearTimeout(draft.waitTimer); clearTimeout(draft.pollTimer);
+  if (draft.mediaWatch) { clearInterval(draft.mediaWatch); draft.mediaWatch = null; }
   if (state.confirm === draft) state.confirm = null;
   if (state.mediaDraft === draft) state.mediaDraft = null;
   cancelOpenTokens(draft);
@@ -769,9 +776,16 @@ function cancelMediaDraft(draft, reason = '用户取消', { focus = true } = {})
   if (reason && reason !== '用户取消') toast(reason, true);
 }
 
+/** GIF 选项可能被移除，也可能只是随面板一起隐藏；两种情况都不能再按它发送。 */
+function tileUsable(tile) {
+  if (!tile || !tile.isConnected) return false;
+  return typeof tile.getClientRects !== 'function' || tile.getClientRects().length > 0;
+}
+
 function cancelClosedMediaDraft() {
   const draft = state.mediaDraft;
   if (!draft || draft.closed || draft.sending || draft.waiting) return;
+  if (draft.mediaTile && !tileUsable(draft.mediaTile)) { cancelMediaDraft(draft, 'GIF 面板已关闭，未发送'); return; }
   if (!mediaForDraft(draft)) cancelMediaDraft(draft, '媒体预览已关闭，未发送');
 }
 
@@ -951,6 +965,7 @@ function closeConfirm(reason = '用户取消') {
   state.confirm = null;
   draft.closed = true; draft.cancelled = true;
   clearTimeout(draft.editTimer); clearTimeout(draft.waitTimer); clearTimeout(draft.pollTimer);
+  if (draft.mediaWatch) { clearInterval(draft.mediaWatch); draft.mediaWatch = null; }
   cancelOpenTokens(draft);
   renderConfirm();
   focusComposerSoon();
@@ -960,6 +975,7 @@ function completeConfirm(draft) {
   if (state.confirm !== draft) return;
   clearTimeout(draft.editTimer); clearTimeout(draft.waitTimer); clearTimeout(draft.pollTimer);
   state.confirm = null; draft.completed = true;
+  if (draft.mediaWatch) { clearInterval(draft.mediaWatch); draft.mediaWatch = null; }
   if (state.mediaDraft === draft) state.mediaDraft = null;
   renderConfirm();
   focusComposerSoon();
@@ -1221,7 +1237,17 @@ async function dispatchMediaDraft(draft, current) {
     }
     state.dispatchPass = { until: Date.now() + 2500 };
     const currentMedia = mediaForDraft(draft);
-    if (!currentMedia || !sendMediaNow(currentMedia)) {
+    if (currentMedia?.tile) {
+      // GIF 面板选项路径：文案已换成译文，再按用户原来点过的那个 GIF 发送。
+      if (!tileUsable(currentMedia.tile)) {
+        draft.sending = false; draft.error = 'GIF 面板已关闭，请重新选择（本次未发送）';
+        await cancelOpenTokens(draft); renderConfirm(); return false;
+      }
+      try { currentMedia.tile.click(); } catch {
+        draft.sending = false; draft.error = 'GIF 未能发出，本次不扣字符';
+        await cancelOpenTokens(draft); renderConfirm(); return false;
+      }
+    } else if (!currentMedia || !sendMediaNow(currentMedia)) {
       draft.sending = false; draft.error = '找不到媒体发送按钮，请手动点击发送'; await cancelOpenTokens(draft); renderConfirm(); return false;
     }
     draft.sending = false; draft.waiting = true; draft.waitDeadline = Date.now() + OUTBOUND_TIMEOUT;
@@ -1451,13 +1477,21 @@ function mediaScopePriority(scope) {
 }
 
 /** 只把带有媒体/附件证据的容器当作预览；普通搜索框或聊天输入框不能凭“可编辑”单独命中。 */
+function insideMessageNode(node) {
+  return Boolean(node?.closest?.('.message-out, .message-in, .Message, [data-pre-plain-text], [data-message-id], [data-id^="true_"], [data-id^="false_"]'));
+}
+
 function hasMediaContext(root, box) {
   if (!root) return false;
-  const nodes = [root, root.parentElement, box?.parentElement, root.closest?.('#main footer')].filter(Boolean);
+  // 只看预览容器自身和输入框所在的一层；扫描上层会把聊天记录里的图片当成“待发送预览”。
+  const nodes = Array.from(new Set([root, box?.parentElement, root.closest?.('#main footer')].filter(Boolean)));
   for (const node of nodes) {
     if (MEDIA_CONTEXT_RE.test(elementDescriptor(node))) return true;
     for (const media of Array.from(node.querySelectorAll?.('video,canvas,img,[data-testid*="media" i],[data-testid*="preview" i],[class*="media" i],[class*="preview" i],[class*="attachment" i]') || [])) {
       if (media.closest?.('[contenteditable="true"]')) continue;
+      if (insideMessageNode(media)) continue;
+      // 已关闭但还留在 DOM 里的预览不能继续当作“待发送媒体”。
+      if (typeof media.getClientRects === 'function' && media.getClientRects().length === 0) continue;
       if (media.tagName !== 'IMG' || !/emoji/i.test(elementDescriptor(media))) return true;
     }
   }
@@ -1520,8 +1554,9 @@ function mediaComposer() {
       .filter((box) => rectVisible(box) && !box.closest('.ct-tr'));
     if (!allBoxes.length || !hasMediaContext(scope, allBoxes[allBoxes.length - 1])) continue;
     const hinted = allBoxes.filter((box) => isCaptionBox(box));
-    const boxes = (hinted.length ? hinted : allBoxes.filter((box) => !isChatBox(box) || allBoxes.length === 1));
-    if (!boxes.length) continue;
+    // 有文字的输入框才是真正会被发出去的图注；WhatsApp 的 GIF 图注就是普通聊天框本身。
+    const withText = allBoxes.filter((box) => Boolean(composerText(box).trim()));
+    const boxes = hinted.length ? hinted : (withText.length ? withText : allBoxes);
     const box = boxes[boxes.length - 1];
     return { scope, box, send: mediaSendButtonNear(scope, box) };
   }
@@ -1540,6 +1575,47 @@ function mediaDraftMatches(draft, box) {
   if (!draft || draft.closed || !draft.media || !box) return false;
   const media = mediaForDraft(draft);
   return Boolean(media?.box === box && sameComposerText(composerText(box), draft.original));
+}
+
+/** 任意发送样式控件：WhatsApp 的媒体预览按钮并不总是和聊天按钮同一个节点。 */
+function sendLikeNode(target) {
+  if (!target?.closest) return null;
+  const node = target.closest('button, [role="button"], [data-icon*="send" i], [data-testid*="send" i], [aria-label*="send" i], [aria-label*="发送"], [title*="send" i]');
+  if (!node) return null;
+  if (node.closest('.ct-tr, #cloudtranslate-ui, .ct-signal-chip')) return null;
+  const label = [node.getAttribute?.('aria-label'), node.getAttribute?.('data-testid'), node.getAttribute?.('data-icon'), node.getAttribute?.('title'), node.className, node.textContent]
+    .filter((value) => typeof value === 'string').join(' ');
+  return /send|发送|submit/i.test(label) ? node : null;
+}
+
+/** GIF / 贴纸面板里的单个选项：真实 WhatsApp 会在选择后立刻把 GIF 和现有文案一起发出。 */
+function pickerTileFrom(target) {
+  if (!target?.closest) return null;
+  if (target.closest('[contenteditable="true"], textarea, input')) return null;
+  const panel = target.closest('[role="dialog"], [data-testid*="gif" i], [data-testid*="sticker" i], [class*="gif" i], [class*="sticker" i], [aria-label*="GIF" i], [aria-label*="贴纸"], [aria-label*="动图"]');
+  if (!panel) return null;
+  const composer = adapter()?.composer?.();
+  if (composer && panel.contains(composer)) return null;
+  const media = target.closest('img, video, canvas') || target.querySelector?.('img, video, canvas');
+  if (!media) return null;
+  const hint = `${elementDescriptor(panel)} ${elementDescriptor(media)} ${media.getAttribute?.('src') || ''} ${media.getAttribute?.('alt') || ''}`;
+  if (!/gif|sticker|动图|贴纸/i.test(hint)) return null;
+  return { panel, tile: target.closest('button, [role="button"], li, [data-testid]') || target };
+}
+
+/** 返回真正会随媒体发出的中文图注：媒体框优先，其次是普通聊天框（WhatsApp 内联图注）。 */
+function captionNeedingTranslation(media) {
+  const chat = adapter()?.composer?.() || null;
+  const boxes = [];
+  for (const box of [media?.box, chat]) {
+    if (!box || boxes.includes(box)) continue;
+    boxes.push(box);
+  }
+  for (const box of boxes) {
+    const value = composerText(box);
+    if (value && value.trim() && isChinese(value)) return { box, text: value };
+  }
+  return null;
 }
 
 function sendMediaNow(media) {
@@ -1568,9 +1644,17 @@ async function translateMediaCaption(media, { autoSend = false } = {}) {
   draft.mediaDraft = true;
   draft.mediaBox = media.box;
   draft.mediaScope = media.scope;
+  draft.mediaTile = media.tile || null;
   draft.mediaRequest = ++state.mediaGeneration;
   draft.baseline = new Set(adapter()?.messages?.() || []);
   state.mediaDraft = draft;
+  // 面板隐藏不会产生 DOM 变更通知：定期确认用户选中的 GIF 仍然可用。
+  if (draft.mediaTile) {
+    draft.mediaWatch = setInterval(() => {
+      if (draft.closed) { clearInterval(draft.mediaWatch); draft.mediaWatch = null; return; }
+      if (!tileUsable(draft.mediaTile)) cancelMediaDraft(draft, 'GIF 面板已关闭，未发送');
+    }, 600);
+  }
   try {
     const result = await requestTranslation({
       kind: 'send', draftId: draft.draftId, text, source: 'auto',
@@ -1602,63 +1686,40 @@ async function translateMediaCaption(media, { autoSend = false } = {}) {
   }
 }
 
-function handleMediaKeyDown(event, media) {
-  const send = state.config?.send || {};
-  const text = composerText(media.box);
+/**
+ * 统一的图注发送闸门。
+ * 只要会随 GIF / 图片发出的文案里还有中文，就绝不放行：先翻译并等待二次确认。
+ * 这条规则不受“回车翻译”开关影响，避免关闭开关后中文图注被直接发出。
+ */
+function guardCaptionSend(event, media) {
   const draft = state.confirm;
-  if (event.repeat) {
-    event.preventDefault(); event.stopImmediatePropagation();
-    return;
-  }
+  const block = () => { event.preventDefault(); event.stopImmediatePropagation(); };
+  if (event.repeat) { block(); return true; }
   if (draft?.media && !draft.hidden) {
-    if (draft.sending || draft.waiting) {
-      event.preventDefault(); event.stopImmediatePropagation();
-      return;
-    }
-    if (!mediaDraftMatches(draft, media.box)) {
-      event.preventDefault(); event.stopImmediatePropagation();
+    if (draft.sending || draft.waiting) { block(); return true; }
+    const matches = media ? mediaDraftMatches(draft, media.box) : false;
+    if (!matches) {
+      block();
       cancelMediaDraft(draft, '媒体文案已修改，未发送', { focus: false });
-      return;
+      const retry = captionNeedingTranslation(media);
+      if (retry) translateMediaCaption({ ...(media || {}), box: retry.box }).catch(() => null);
+      return true;
     }
-    // 卡片已打开：这一次回车就是“二次确认”，由卡片负责发送。
-    event.preventDefault();
-    event.stopImmediatePropagation();
+    // 卡片已打开：这一次回车 / 点击就是“二次确认”，由卡片负责发送。
+    block();
     if (!draft.sending && !draft.waiting) confirmSend();
-    return;
+    return true;
   }
-  if (!text) return;
-  if (!isChinese(text)) return;
-  if (!send.enterTranslate) return;
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  translateMediaCaption(media).catch(() => null);
+  const hit = captionNeedingTranslation(media);
+  if (!hit) return false;
+  block();
+  if (state.config?.send?.enterTranslate === false) toast('GIF/图片文案包含中文，已先翻译并等待确认，避免中文随图发出');
+  translateMediaCaption({ ...(media || {}), box: hit.box }).catch(() => null);
+  return true;
 }
 
-function handleMediaClick(event, media) {
-  const send = state.config?.send || {};
-  const text = composerText(media.box);
-  const draft = state.confirm;
-  if (draft?.media && !draft.hidden) {
-    if (draft.sending || draft.waiting) {
-      event.preventDefault(); event.stopImmediatePropagation();
-      return;
-    }
-    if (!mediaDraftMatches(draft, media.box)) {
-      event.preventDefault(); event.stopImmediatePropagation();
-      cancelMediaDraft(draft, '媒体文案已修改，未发送', { focus: false });
-      return;
-    }
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    if (!draft.sending && !draft.waiting) confirmSend();
-    return;
-  }
-  if (!text || !isChinese(text) || !send.enterTranslate) return;
-  // 直接点发送：先翻译文案并弹出确认卡片，避免 GIF 带中文文案直接发出。
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  translateMediaCaption(media).catch(() => null);
-}
+function handleMediaKeyDown(event, media) { return guardCaptionSend(event, media); }
+function handleMediaClick(event, media) { return guardCaptionSend(event, media); }
 
 function onKeyDown(event) {
   if (!state.config?.enabled) return;
@@ -1668,8 +1729,18 @@ function onKeyDown(event) {
   if (state.ui?.editor && path.includes(state.ui.editor)) return;
   if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.isComposing || event.keyCode === 229) return;
   const media = mediaComposer();
-  if (state.confirm?.media && !media) { cancelMediaDraft(state.confirm, '媒体预览已关闭，未发送'); return; }
+  if (state.confirm?.media && !media) {
+    const stale = state.confirm;
+    // GIF 面板选项草稿没有预览层：回车仍然代表“二次确认”。
+    if (stale.mediaTile && !stale.hidden && !stale.sending && !stale.waiting) {
+      event.preventDefault(); event.stopImmediatePropagation(); confirmSend(); return;
+    }
+    cancelMediaDraft(stale, '媒体预览已关闭，未发送');
+    // 取消后不能直接放行：输入框里可能仍是中文文案，继续交给下面的普通输入框逻辑。
+  }
   if (media && (media.box === event.target || media.box.contains?.(event.target))) { handleMediaKeyDown(event, media); return; }
+  // 焦点可能停在普通聊天框，而带中文的图注在预览层里：回车同样不能放行。
+  if (media && captionNeedingTranslation(media)) { handleMediaKeyDown(event, media); return; }
   const composer = adapter()?.composer();
   if (!composer) return;
   const target = event.target;
@@ -1683,9 +1754,39 @@ function onKeyDown(event) {
 function onClick(event) {
   if (!state.config?.enabled) return;
   if (state.dispatchPass && Date.now() < state.dispatchPass.until) { state.dispatchPass = null; return; }
+  const tile = pickerTileFrom(event.target);
   const media = mediaComposer();
-  if (state.confirm?.media && !media) { cancelMediaDraft(state.confirm, '媒体预览已关闭，未发送'); return; }
-  if (media && media.send && (media.send === event.target || media.send.contains?.(event.target))) { handleMediaClick(event, media); return; }
+  if (tile) {
+    const draft = state.confirm;
+    if (draft?.media && draft.mediaTile && !draft.hidden) {
+      if (draft.mediaTile === tile.tile) {
+        // 卡片已打开时再次点同一个 GIF：视为二次确认，避免重复建草稿。
+        event.preventDefault(); event.stopImmediatePropagation();
+        if (!draft.sending && !draft.waiting) confirmSend();
+        return;
+      }
+      // 改选了别的 GIF：先撤掉旧草稿，再按新选项重新翻译。
+      cancelMediaDraft(draft, '已改选其他 GIF，未发送', { focus: false });
+    }
+    const hit = captionNeedingTranslation(media);
+    if (hit) {
+      // 选择 GIF 会立刻把现有文案一起发出：先拦住，翻译并确认后再按原路径发送。
+      event.preventDefault(); event.stopImmediatePropagation();
+      if (state.config?.send?.enterTranslate === false) toast('GIF 文案包含中文，已先翻译并等待确认，避免中文随图发出');
+      translateMediaCaption({ box: hit.box, scope: hit.box.parentElement || hit.box, send: null, tile: tile.tile }).catch(() => null);
+      return;
+    }
+  }
+  if (state.confirm?.media && !media) {
+    const stale = state.confirm;
+    if (stale.mediaTile && !stale.hidden && !stale.sending && !stale.waiting) {
+      event.preventDefault(); event.stopImmediatePropagation(); confirmSend(); return;
+    }
+    cancelMediaDraft(stale, '媒体预览已关闭，未发送');
+  }
+  if (media && (media.send === event.target || media.send?.contains?.(event.target))) { handleMediaClick(event, media); return; }
+  // 预览层的发送按钮不一定被识别成 media.send：只要是发送样式控件且图注有中文，同样拦截。
+  if (media && sendLikeNode(event.target) && captionNeedingTranslation(media)) { handleMediaClick(event, media); return; }
   const current = adapter(); const button = current?.sendButton();
   if (!button || !(button === event.target || button.contains(event.target))) return;
   const composer = current.composer(); const text = composerText(composer); const send = state.config.send || {};
