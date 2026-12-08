@@ -1,5 +1,5 @@
 /* ============================================================
-   云端翻译 · Signal 页面逻辑 v1.0.77
+   云端翻译 · Signal 页面逻辑 v1.0.78
    只使用已有 CDP 页面绑定 __ctBridge，不增加注入或调试通道。
 
    页面与主进程的约定：
@@ -12,7 +12,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '1.0.77';
+  var VERSION = '1.0.78';
   var existing = window.__ctSignal;
   if (existing && existing.version === VERSION) return 'already';
   if (existing && typeof existing.destroy === 'function') {
@@ -994,8 +994,30 @@
   function onKeyDown(event) {
     try { handleKeyDown(event); } catch (error) { /* 注入脚本不得影响 Signal 原生输入 */ }
   }
+  /* 调试通道断开（页面重载、Signal 自己重启）时，注入脚本收不到主进程的译文。
+   * 这种情况下绝不能让中文直接发出去：拦住回车并提示刷新，避免“发出的是中文原文”。 */
+  function bridgeNotice(message) {
+    var notice = { notice: true, requestId: 'bridge-' + Date.now(), original: '', translated: '', back: '', phase: 'error', error: text(message).slice(0, 240), timer: null };
+    if (state.notice && state.notice.timer) clearTimeout(state.notice.timer);
+    state.notice = notice;
+    showChip();
+    notice.timer = setTimeout(function () {
+      if (state.notice === notice) { state.notice = null; if (!state.pending) removeChip(); }
+    }, 6000);
+  }
+  function blockChineseWithoutBridge(event) {
+    if (!isComposerEvent(event)) return false;
+    var value = readComposer();
+    if (!value || !shouldTranslate(value, false)) return false;
+    event.preventDefault(); event.stopPropagation();
+    bridgeNotice('翻译通道未连接，已阻止中文直接发出。请点标签栏的刷新按钮，或稍等几秒后重试。');
+    return true;
+  }
   function handleKeyDown(event) {
-    if (!bridgeReady()) return;
+    if (!bridgeReady()) {
+      if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing) blockChineseWithoutBridge(event);
+      return;
+    }
     if (event.isComposing || event.keyCode === 229 || state.composing) return;
     if (event.key === 'Enter' && Date.now() - state.lastCompositionAt < 260) return;
     var pending = state.pending;
@@ -1039,7 +1061,12 @@
     }
     if (pending) return;
     var value = readComposer();
-    if (!value || !shouldTranslate(value, false) || !bridgeReady()) return;
+    if (!value || !shouldTranslate(value, false)) return;
+    if (!bridgeReady()) {
+      event.preventDefault(); event.stopPropagation();
+      bridgeNotice('翻译通道未连接，已阻止中文直接发出。请点标签栏的刷新按钮，或稍等几秒后重试。');
+      return;
+    }
     event.preventDefault(); event.stopPropagation();
     beginCompose(false);
   }
@@ -1150,6 +1177,7 @@
       return JSON.stringify({
         version: VERSION,
         bridge: bridgeReady(),
+        config: Boolean(state.configApplied && state.config && state.config.enabled !== false),
         composer: composer ? { tag: composer.tagName, cls: text(composer.className || '').slice(0, 160), editable: Boolean(composer.isContentEditable), testId: attr(composer, ['data-testid']) } : null,
         messages: messageNodes().length,
         translated: Object.keys(state.translated).length,

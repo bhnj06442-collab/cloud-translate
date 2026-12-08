@@ -691,6 +691,14 @@ function attachSplitDrag(node) {
 }
 
 function ensureChatSplit() {
+  // 分隔线会改写应用自身的列宽、并在页面上插入一条全屏高度的拖动条（pointer-events:auto）。
+  // 真实 WhatsApp 改版后，列识别可能选中错误的容器，导致输入框被挤窄、点击拿不到光标。
+  // 这个功能只是外观调整，风险远大于收益，已整体停用：只负责清理，不再改动页面布局。
+  if (state.split.node || state.split.column) removeChatSplit();
+  return;
+}
+
+function ensureChatSplitLegacy() {
   if (!document.body || splitDisabledForPage) { if (state.split.node) removeChatSplit(); return; }
   const target = splitTarget();
   if (!target) { if (state.split.node || state.split.column) removeChatSplit(); return; }
@@ -1364,6 +1372,10 @@ function needsBack() { return boxStyle() !== 'compact';
 function focusComposerSoon() {
   setTimeout(() => {
     if (!state.config?.enabled || state.confirm) return;
+    // 只有页面本身没有焦点时才补焦点。用户正在任何输入框里打字时绝不抢，
+    // 否则光标会突然消失，表现为“点输入框打不了字”。
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== document.documentElement) return;
     const composer = adapter()?.composer?.();
     try { composer?.focus?.(); } catch { /* 页面可能已切换 */ }
   }, 30);
@@ -1648,12 +1660,13 @@ async function translateMediaCaption(media, { autoSend = false } = {}) {
   draft.mediaRequest = ++state.mediaGeneration;
   draft.baseline = new Set(adapter()?.messages?.() || []);
   state.mediaDraft = draft;
-  // 面板隐藏不会产生 DOM 变更通知：定期确认用户选中的 GIF 仍然可用。
+  // 面板隐藏不会触发 DOM 变更通知，只能用轻量轮询确认选项是否还在。
+  // 关键：取消时禁止抢焦点（focus:false），否则用户正在打字时光标会突然消失。
   if (draft.mediaTile) {
     draft.mediaWatch = setInterval(() => {
       if (draft.closed) { clearInterval(draft.mediaWatch); draft.mediaWatch = null; return; }
-      if (!tileUsable(draft.mediaTile)) cancelMediaDraft(draft, 'GIF 面板已关闭，未发送');
-    }, 600);
+      if (!tileUsable(draft.mediaTile)) cancelMediaDraft(draft, 'GIF 面板已关闭，未发送', { focus: false });
+    }, 300);
   }
   try {
     const result = await requestTranslation({

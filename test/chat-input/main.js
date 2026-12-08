@@ -214,6 +214,30 @@ async function main() {
     check('已有媒体草稿编辑不会把后续字符送入普通聊天框', edited.text === '旧草稿AB', JSON.stringify(edited));
   }
 
+
+  if (await reset()) {
+    await wait(200);
+    const overlay = await run(`(function(){
+      const box = document.getElementById('chat-composer');
+      const r = box.getBoundingClientRect();
+      const hit = document.elementFromPoint(Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2));
+      const host = document.getElementById('cloudtranslate-ui');
+      return {
+        divider: Boolean(document.querySelector('.ct-chat-divider')),
+        hostPointer: host ? getComputedStyle(host).pointerEvents : 'none',
+        hitInside: Boolean(hit && (hit === box || box.contains(hit))),
+        hitTag: hit ? (hit.id || hit.tagName) : ''
+      };
+    })()`);
+    check('不再向页面插入全屏高度的分隔线拖动条', overlay.divider === false, JSON.stringify(overlay));
+    check('输入框中心没有被注入层遮挡，可以点出光标', overlay.hitInside === true, JSON.stringify(overlay));
+    await realClick('#chat-composer');
+    await realText('遮挡测试');
+    await wait(80);
+    const afterOverlay = await state('#chat-composer');
+    check('点击输入框后仍可正常输入内容', afterOverlay.focus && afterOverlay.text === '遮挡测试', JSON.stringify(afterOverlay));
+  }
+
   console.log(results.join('\n'));
   console.log(`# pass ${results.length - failures.length}`);
   console.log(`# fail ${failures.length}`);

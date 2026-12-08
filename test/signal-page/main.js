@@ -282,6 +282,38 @@ async function main() {
   const switched=await fixedWindowSend(true);
   check('确认后切换阅读语言，原中文不能覆盖新语言气泡', switched.sent && !switched.local,switched.local);
 
+
+  // 页面重载后 __ctBridge 会丢失：此时中文回车必须被拦住并提示，绝不能直接发出中文原文。
+  await run(`(function(){
+    delete window.__ctBridge;
+    window.__bridgeCalls = [];
+    const chip = document.querySelector('.ct-signal-chip');
+    chip?.querySelector('[data-ct-action="dismiss"]')?.click();
+    const c = document.getElementById('signal-composer');
+    c.textContent = '通道断开时不能发中文';
+    return true;
+  })()`);
+  const bridgeDownDiag = JSON.parse(await run('window.__ctSignal.diagnose()') || '{}');
+  check('通道断开时 diagnose 如实报告桥接不可用', bridgeDownDiag.bridge === false, JSON.stringify(bridgeDownDiag));
+  check('diagnose 同时报告设置是否已下发', bridgeDownDiag.config === true, JSON.stringify(bridgeDownDiag));
+  const bridgeDownEnter = await dispatchKey('#signal-composer', 'Enter');
+  const bridgeDownState = await run(`(function(){
+    const chip = document.querySelector('.ct-signal-chip');
+    return { text: document.getElementById('signal-composer').textContent, chip: Boolean(chip), message: chip ? chip.textContent : '' };
+  })()`);
+  check('通道断开时中文回车被拦住，不直接发出', bridgeDownEnter === 'blocked' && /通道断开时不能发中文/.test(bridgeDownState.text), JSON.stringify(bridgeDownState));
+  check('通道断开时给出刷新提示而不是静默发送', bridgeDownState.chip === true && /翻译通道未连接/.test(bridgeDownState.message), JSON.stringify(bridgeDownState));
+  await run(`(function(){
+    window.__ctBridge = function (payload) { try { window.__bridgeCalls.push(JSON.parse(payload)); } catch (e) {} };
+    document.querySelector('.ct-signal-chip [data-ct-action="dismiss"]')?.click();
+    const c = document.getElementById('signal-composer'); c.textContent = '桥接恢复后的中文';
+    return true;
+  })()`);
+  await wait(120);
+  const resumed = await dispatchKey('#signal-composer', 'Enter');
+  check('桥接恢复后中文回车重新进入翻译流程（被拦截并请求译文）', resumed === 'blocked', resumed);
+  await dispatchKey('#signal-composer', 'Escape');
+
   console.log(results.join('\n'));
   console.log(`# pass ${results.length - failures.length}`);
   console.log(`# fail ${failures.length}`);

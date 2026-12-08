@@ -15,6 +15,15 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { v: 2, separate: false, enterTranslate: true, confirm: true, blockChinese: true, noPunctuation: false, stripPeriod: false, sendTarget: 'en-US', boxStyle: 'compact-back', autoTranslate: true, history: true, ownMessage: true, receiveSource: 'auto', readTarget: 'zh-CN', showActions: true, divider: true, fontFamily: '', fontSize: 15, color: '', bold: false, italic: false };
 
 const RELEASE_NOTES = {
+  '1.0.78': { summary: '修复 WhatsApp 输入框点不出光标、打不了字；Signal 在翻译通道断开时不再把中文直接发出。', items: [
+    'WhatsApp 输入框点不进去的根因是注入的分隔线功能：它会改写应用自身的列宽，并在页面上插入一条全屏高度、可接收鼠标的拖动条。真实页面改版后列识别可能选错容器，把输入框挤窄或盖住。该功能已整体停用，只做清理，不再改动任何页面布局。',
+    '取消待确认草稿、GIF 面板关闭等场景不再抢焦点：只有页面本身没有焦点时才补焦点，你正在任何输入框里打字时光标不会被抢走。',
+    'GIF 面板关闭检测改为 300 毫秒轻量检查，取消时明确不抢焦点，既能在面板关掉后撤销草稿，也不会打断输入。',
+    'Signal：页面重载或 Signal 自己重启后调试绑定会丢失，此前这种情况会让中文原样发出。现在通道断开时直接拦住回车，并提示“翻译通道未连接，请点刷新”，绝不静默发送中文。',
+    'Signal：健康检查新增设置下发状态，发现脚本在、绑定在但设置没下发时自动补推，不需要重启 Signal。',
+    '新增回归：输入框中心点遮挡检测、分隔线不再注入、点击后仍可输入、通道断开拦截与恢复。'
+  ] },
+
   '1.0.77': { summary: 'Signal 翻译无法使用的问题已从根因修复：进程丢了调试通道会自动带端口重启一次，账号保持登录；安装路径变化也能重新连上。', items: [
     'Signal 自行更新或用户手动双击启动后，进程不再带调试端口，旧逻辑会“接管”这个进程，窗口能看但注入永远失败——这就是翻译整体不可用的根因。',
     '现在接管前先校验进程命令行里的调试端口，并实际探测端口是否在监听；端口缺失、端口不一致或没在监听时，保留账号目录结束该进程，再带调试端口重启一次。',

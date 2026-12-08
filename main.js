@@ -1900,7 +1900,12 @@ async function ensureSignalInjectionHealth(instance) {
     diag = raw ? JSON.parse(raw) : null;
   } catch { diag = null; }
   if (diag) instance.lastDiagnostics = diag;
-  if (diag && diag.version === APP_VERSION && diag.bridge) return;
+  if (diag && diag.version === APP_VERSION && diag.bridge) {
+    if (diag.config !== false) return;
+    // 脚本和绑定都在，但设置没下发（重连、页面重载后常见）：补推设置即可，不必重启 Signal。
+    try { await pushSignalPageConfig(tabId); } catch { /* 下一轮健康检查再试 */ }
+    return;
+  }
   if (diag && diag.version === APP_VERSION && !diag.bridge) {
     // 脚本还在但绑定断了：重新绑定即可恢复翻译与回车流程，不必重启 Signal。
     if (await ensureSignalBridge(entry)) return;

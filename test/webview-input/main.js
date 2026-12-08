@@ -31,7 +31,7 @@ app.whenReady().then(async()=>{
   await win.loadFile(path.join(__dirname,'host.html'));win.show();win.focus();
   const wc=async id=>webContents.fromId(await evaluate(win.webContents,`document.querySelector('#view-${id}').getWebContentsId()`));
   const one=await until(()=>wc('a'),'第一个网页账户'),two=await until(()=>wc('b'),'第二个网页账户');
-  for(const guest of [one,two]) await until(()=>evaluate(guest,'!!document.getElementById("cloudtranslate-style") || !!document.querySelector(".ct-chat-divider") || [...document.styleSheets].some(s=>{try{return [...s.cssRules].some(r=>r.selectorText===\".ct-tr\")}catch{return false}})'),'生产翻译预加载与样式');
+  for(const guest of [one,two]) await until(()=>evaluate(guest,'!!document.getElementById("cloudtranslate-style") || (document.adoptedStyleSheets||[]).length>0 || [...document.styleSheets].some(s=>{try{return [...s.cssRules].some(r=>r.selectorText===\".ct-tr\")}catch{return false}})'),'生产翻译预加载与样式');
   checks(await evaluate(one,'typeof require==="undefined" && typeof process==="undefined"'),'与正式版一致：页面没有 Node 权限');
   await evaluate(one,'document.querySelector("#media-dialog").remove()');
   await clickEditor('a',one,'#chat-composer');await x('type','hello');await expectValue(one,'#chat-composer','hello','鼠标单击普通输入框后可逐键输入');
