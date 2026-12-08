@@ -15,6 +15,14 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { v: 2, separate: false, enterTranslate: true, confirm: true, blockChinese: true, noPunctuation: false, stripPeriod: false, sendTarget: 'en-US', boxStyle: 'compact-back', autoTranslate: true, history: true, ownMessage: true, receiveSource: 'auto', readTarget: 'zh-CN', showActions: true, divider: true, fontFamily: '', fontSize: 15, color: '', bold: false, italic: false };
 
 const RELEASE_NOTES = {
+  '1.0.79': { summary: 'WhatsApp 选中 GIF 后按回车发不出去的问题修好了：回翻失败不再卡住发送，GIF 选项改用真实鼠标点击。', items: [
+    '根因一：回翻校对失败或超时会把发送按钮和回车一起锁死，表现就是“卡片在、按回车没反应”。回翻现在只作校对参考，失败或超过 4 秒不再阻止发送，卡片直接提示“回翻失败，可直接发送”。',
+    '根因二：部分版本的 WhatsApp GIF 选项只响应 pointerdown/mousedown，页面里合成的 click 完全无效。现在确认发送后先试一次普通点击，半秒内没发出就由主进程在该选项位置发一次真实鼠标点击。',
+    '在按下阶段就拦住带中文的 GIF 选择：不等 click，避免个别版本在 mousedown 就把中文随图发出；同一次点击不会再被误当成“二次确认”而重复发送。',
+    '发送前校验失败不再静默：会明确提示原因，不会出现“按了没反应”。',
+    '新增回归：指针型 GIF 选项、回翻失败仍可发送、同一次点击不重复确认。'
+  ] },
+
   '1.0.78': { summary: '修复 WhatsApp 输入框点不出光标、打不了字；Signal 在翻译通道断开时不再把中文直接发出。', items: [
     'WhatsApp 输入框点不进去的根因是注入的分隔线功能：它会改写应用自身的列宽，并在页面上插入一条全屏高度、可接收鼠标的拖动条。真实页面改版后列识别可能选错容器，把输入框挤窄或盖住。该功能已整体停用，只做清理，不再改动任何页面布局。',
     '取消待确认草稿、GIF 面板关闭等场景不再抢焦点：只有页面本身没有焦点时才补焦点，你正在任何输入框里打字时光标不会被抢走。',

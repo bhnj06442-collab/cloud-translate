@@ -61,7 +61,7 @@ async function card() {
     if (!wrap) return null;
     const target = wrap.querySelector('textarea.editor');
     const send = wrap.querySelector('[data-role="send"]');
-    return { visible: true, target: target ? target.value : '', canSend: Boolean(send) };
+    return { visible: true, target: target ? target.value : '', canSend: Boolean(send && !send.disabled), disabled: Boolean(send && send.disabled) };
   })()`);
 }
 async function confirmSend() {
@@ -145,6 +145,39 @@ async function pickerSwitchTile() {
   await wait(1200);
   current = await state();
   check('确认后按改选后的 GIF 发出译文', current.sentMedia.length === 1 && current.sentMedia[0].gif === 'g2' && current.sentMedia[0].text === 'Translated: 中文文案😀', JSON.stringify(current.sentMedia));
+}
+
+
+async function pickerPointerOnlyTile() {
+  await load();
+  await run('window.__tilePointerOnly = true');
+  await run("window.__openGifPanel('send')");
+  await composerFocusedText();
+  await click('#gif-panel .tile');
+  await wait(900);
+  const cardState = await card();
+  check('指针型 GIF 选项：先出现待确认卡片，没有直接发中文', Boolean(cardState && cardState.target === 'Translated: 中文文案😀'), JSON.stringify(cardState));
+  await confirmSend();
+  await wait(1800);
+  const current = await state();
+  const dispatchCalls = await run('window.__ctTest.calls.dispatch.filter((item) => item.phase === "click")');
+  check('指针型 GIF 选项：合成 click 无效时改用真实鼠标点击', Array.isArray(dispatchCalls) && dispatchCalls.length === 1 && Number.isFinite(dispatchCalls[0].x) && Number.isFinite(dispatchCalls[0].y), JSON.stringify(dispatchCalls));
+  check('指针型 GIF 选项：确认后仍能带译文发出且只发一次', current.sentMedia.length === 1 && current.sentMedia[0].source === 'gif-tile' && current.sentMedia[0].text === 'Translated: 中文文案😀', JSON.stringify(current.sentMedia));
+}
+
+async function backFailureStillSends() {
+  await load({ send: { boxStyle: 'compact-back' } });
+  await run("window.__showPreview()");
+  await composerFocusedText();
+  // 让回翻请求失败：真实环境里回翻服务超时不应把用户卡住。
+  await run(`(function(){
+    window.__ctTest.failBack = true;
+    return true;
+  })()`);
+  await enter();
+  await wait(900);
+  const cardState = await card();
+  check('回翻失败时卡片仍然可发送', Boolean(cardState && cardState.target && cardState.canSend !== false), JSON.stringify(cardState));
 }
 
 async function pickerPanelClosed() {
@@ -250,6 +283,8 @@ async function main() {
   await pickerTile();
   await pickerSwitchTile();
   await pickerPanelClosed();
+  await pickerPointerOnlyTile();
+  await backFailureStillSends();
   await previewDisappears();
   await englishCaptionAllowed();
   await chatImagesNotMedia();

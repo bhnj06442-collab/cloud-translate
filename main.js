@@ -540,10 +540,24 @@ ipcMain.handle('ct-translate:settle', async (event, payload = {}) => {
 ipcMain.handle('ct-translate:dispatch', async (event, payload = {}) => {
   if (!isTrustedChatWebview(event.sender)) return { ok: false, error: '未授权的发送请求' };
   const contents = event.sender;
-  const phase = payload.phase === 'enter' ? 'enter' : 'insert';
+  const phase = payload.phase === 'enter' ? 'enter' : payload.phase === 'click' ? 'click' : 'insert';
   const text = String(payload.text || '').replace(/\r\n/g, '\n').slice(0, 8000);
   try {
     if (!contents.isFocused?.()) contents.focus();
+    if (phase === 'click') {
+      // GIF 面板的选项常常在 pointerdown/pointerup 上触发，页面里合成的 click 不一定生效。
+      // 这里用主进程的真实鼠标事件点一次，坐标由页面给出并限制在可视区域内。
+      const x = Math.round(Number(payload.x));
+      const y = Math.round(Number(payload.y));
+      const [width, height] = contents.getSize();
+      if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x > width || y > height) {
+        return { ok: false, error: '点击坐标无效' };
+      }
+      contents.sendInputEvent({ type: 'mouseMove', x, y });
+      contents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+      contents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+      return { ok: true, phase };
+    }
     if (phase === 'insert') {
       if (!text.trim()) return { ok: false, error: '译文为空' };
       await contents.insertText(text);

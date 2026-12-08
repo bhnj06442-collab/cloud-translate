@@ -955,8 +955,8 @@ function renderConfirm() {
   view.editor.disabled = draft.sending || draft.waiting;
   view.back.className = `value back${draft.backLoading ? ' loading' : ''}${draft.backError ? ' error' : ''}`;
   view.back.textContent = draft.backLoading ? '正在回翻校对…' : draft.backError ? `回翻失败：${draft.backError}` : (draft.back || '');
-  view.hint.textContent = draft.sending ? '正在发送译文…' : draft.waiting && draft.lateObserving ? '未确认消息已发出，系统继续观察中，请勿重复发送…' : draft.waiting ? '正在等待聊天确认出站消息…' : draft.error || 'Enter 确认发送 · Esc 取消';
-  const backOk = style === 'compact' ? true : Boolean(draft.backDone && !draft.backLoading && !draft.backError);
+  view.hint.textContent = draft.sending ? '正在发送译文…' : draft.waiting && draft.lateObserving ? '未确认消息已发出，系统继续观察中，请勿重复发送…' : draft.waiting ? '正在等待聊天确认出站消息…' : draft.error || (draft.backError ? '回翻失败，可直接发送 · Enter 确认发送' : 'Enter 确认发送 · Esc 取消');
+  const backOk = style === 'compact' ? true : !backBlockedFor(draft);
   const ready = Boolean(draft.translated && backOk && !draft.rearming && !draft.sending && !draft.waiting);
   view.send.disabled = !ready;
   view.send.textContent = draft.error && /未确认|未观察到|发送失败|结算/.test(draft.error) && !draft.waiting ? '重试发送' : '发送';
@@ -1071,7 +1071,7 @@ async function startBackTranslation(draft, text, force = false) {
   const generation = draft.backGeneration;
   await cancelOpenTokens(draft, 'send-back');
   if (state.confirm !== draft || draft.closed || generation !== draft.backGeneration) return;
-  draft.translated = String(text); draft.backLoading = true; draft.backDone = false; draft.backError = ''; draft.back = '';
+  draft.translated = String(text); draft.backLoading = true; draft.backStart = Date.now(); draft.backDone = false; draft.backError = ''; draft.back = '';
   renderConfirm();
   const send = state.config?.send || {};
   const result = await requestTranslation({ kind: 'send-back', draftId: draft.draftId, text: draft.translated, source: send.target || 'en-US', target: state.config?.receive?.target || 'zh-CN', force });
@@ -1217,6 +1217,21 @@ function clearSentComposer(draft) {
   } catch { /* 清理失败时不影响已发送的消息 */ }
 }
 /** 媒体文案发送：点媒体预览层自己的发送按钮，再确认聊天里真的出现了这条消息。 */
+/* GIF 选项常常只响应真实指针事件：页面里 .click() 可能完全没反应。
+ * 这时请主进程在该坐标发一次真实鼠标点击。 */
+async function realClickNode(node) {
+  if (!node || typeof node.getBoundingClientRect !== 'function') return false;
+  const rect = node.getBoundingClientRect();
+  if (!(rect.width > 0 && rect.height > 0)) return false;
+  const x = Math.round(rect.left + rect.width / 2);
+  const y = Math.round(rect.top + rect.height / 2);
+  if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) return false;
+  try {
+    const result = await ipcRenderer.invoke('ct-translate:dispatch', { phase: 'click', x, y });
+    return result?.ok !== false;
+  } catch { return false; }
+}
+
 async function dispatchMediaDraft(draft, current) {
   const media = mediaForDraft(draft);
   if (!media?.box) { cancelMediaDraft(draft, '媒体预览已关闭，未发送'); return false; }
@@ -1224,10 +1239,10 @@ async function dispatchMediaDraft(draft, current) {
     cancelMediaDraft(draft, '媒体文案已修改，未发送', { focus: false });
     return false;
   }
-  const backBlocked = needsBack() && (draft.backLoading || !draft.backDone || draft.backError);
+  const backBlocked = backBlockedFor(draft);
   if (!draft.translated || backBlocked || draft.rearming) { toast('翻译或回翻尚未完成，暂不能发送', true); return false; }
   const prepared = await rearmDraft(draft);
-  if (!prepared && (draft.sendTokenNeeded || draft.backTokenNeeded)) return false;
+  if (!prepared && (draft.sendTokenNeeded || draft.backTokenNeeded)) { toast(draft.error || '发送前校验未通过，请稍候重试', true); return false; }
   if (draft.closed || state.confirm !== draft) return false;
   draft.baseline = new Set(current.messages());
   draft.baselineIds = new Set(current.messages().map((el) => bubbleId(el)).filter(Boolean));
@@ -1251,9 +1266,19 @@ async function dispatchMediaDraft(draft, current) {
         draft.sending = false; draft.error = 'GIF 面板已关闭，请重新选择（本次未发送）';
         await cancelOpenTokens(draft); renderConfirm(); return false;
       }
-      try { currentMedia.tile.click(); } catch {
-        draft.sending = false; draft.error = 'GIF 未能发出，本次不扣字符';
-        await cancelOpenTokens(draft); renderConfirm(); return false;
+      try { currentMedia.tile.click(); } catch { /* 下面用真实鼠标兜底 */ }
+      // WhatsApp 的 GIF 选项通常由 pointerdown/pointerup 触发，合成 click 可能被忽略。
+      // 半秒后如果选项还在、面板也没关，就改用主进程真实鼠标点击一次。
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      if (!draft.closed && state.confirm === draft) {
+        const again = mediaForDraft(draft);
+        if (again?.tile && tileUsable(again.tile)) {
+          const clicked = await realClickNode(again.tile);
+          if (!clicked) {
+            draft.sending = false; draft.error = 'GIF 未能发出，本次不扣字符';
+            await cancelOpenTokens(draft); renderConfirm(); return false;
+          }
+        }
       }
     } else if (!currentMedia || !sendMediaNow(currentMedia)) {
       draft.sending = false; draft.error = '找不到媒体发送按钮，请手动点击发送'; await cancelOpenTokens(draft); renderConfirm(); return false;
@@ -1278,10 +1303,10 @@ async function dispatchDraft(draft) {
     if (!result) draft.dispatching = false;
     return result;
   }
-  const backBlocked = needsBack() && (draft.backLoading || !draft.backDone || draft.backError);
+  const backBlocked = backBlockedFor(draft);
   if (!draft.translated || (!draft.hidden && (backBlocked || draft.rearming))) { toast('翻译或回翻尚未完成，暂不能发送', true); return false; }
   const prepared = await rearmDraft(draft);
-  if (!prepared && (draft.sendTokenNeeded || draft.backTokenNeeded)) return false;
+  if (!prepared && (draft.sendTokenNeeded || draft.backTokenNeeded)) { toast(draft.error || '发送前校验未通过，请稍候重试', true); return false; }
   draft.baseline = new Set(current.messages());
   draft.baselineIds = new Set(current.messages().map((el) => bubbleId(el)).filter(Boolean));
   draft.baselineCount = ownBubbles().length;
@@ -1352,7 +1377,7 @@ async function confirmSend() {
     if (!value.trim()) { draft.backLoading = false; draft.error = '译文不能为空，未发送'; renderConfirm(); return; }
     draft.backLoading = true; renderConfirm(); startBackTranslation(draft, value, false); return;
   }
-  const backBlocked = needsBack() && (draft.backLoading || !draft.backDone || draft.backError);
+  const backBlocked = backBlockedFor(draft);
   if (!draft.translated || backBlocked || draft.rearming || draft.sending || draft.waiting) { toast('翻译或回翻尚未完成，暂不能发送', true); return; }
   await dispatchDraft(draft);
 }
@@ -1368,6 +1393,15 @@ function boxStyle() {
   return ['compact-back', 'compact', 'detail'].includes(value) ? value : 'compact-back';
 }
 function needsBack() { return boxStyle() !== 'compact';
+}
+/* 回翻只是校对辅助：失败或超时都不能把用户卡在“永远发不出去”的状态。
+ * 只有“正在回翻且未超过 4 秒”时才短暂阻止发送。 */
+function backBlockedFor(draft) {
+  if (!needsBack()) return false;
+  if (draft.backError) return false;
+  if (draft.backDone) return false;
+  if (draft.backLoading && Date.now() - (draft.backStart || 0) < 4000) return true;
+  return false;
 }
 function focusComposerSoon() {
   setTimeout(() => {
@@ -1764,12 +1798,42 @@ function onKeyDown(event) {
   if (!insideComposer && !onBlank) return;
   handleEnter(event, composer);
 }
+/* 有些版本的 WhatsApp 在 pointerdown/mousedown 就发出 GIF，合成 click 阶段再拦已经晚了。
+ * 这里在按下阶段先拦一次：有中文图注就翻译并等确认，卡片已开就当作二次确认。 */
+function onPointerDown(event) {
+  if (!state.config?.enabled) return;
+  if (event.button !== undefined && event.button !== 0) return;
+  if (state.dispatchPass && Date.now() < state.dispatchPass.until) return;
+  const tile = pickerTileFrom(event.target);
+  if (!tile) return;
+  const draft = state.confirm;
+  if (draft?.media && !draft.hidden) {
+    if (draft.sending || draft.waiting) return;
+    event.preventDefault(); event.stopImmediatePropagation();
+    if (draft.mediaTile === tile.tile) confirmSend();
+    return;
+  }
+  const hit = captionNeedingTranslation(mediaComposer());
+  if (!hit) return;
+  event.preventDefault(); event.stopImmediatePropagation();
+  // 同一次物理点击后面还会跟一个 click：标记一下，别让这个 click 把刚打开的卡片当成二次确认。
+  state.tilePress = { tile: tile.tile, until: Date.now() + 600 };
+  if (state.config?.send?.enterTranslate === false) toast('GIF 文案包含中文，已先翻译并等待确认，避免中文随图发出');
+  translateMediaCaption({ box: hit.box, scope: hit.box.parentElement || hit.box, send: null, tile: tile.tile }).catch(() => null);
+}
+
 function onClick(event) {
   if (!state.config?.enabled) return;
   if (state.dispatchPass && Date.now() < state.dispatchPass.until) { state.dispatchPass = null; return; }
   const tile = pickerTileFrom(event.target);
   const media = mediaComposer();
   if (tile) {
+    if (state.tilePress && state.tilePress.tile === tile.tile && Date.now() < state.tilePress.until) {
+      // 这次 click 属于刚刚那次按下，卡片是它打开的，不能再当成“确认发送”。
+      state.tilePress = null;
+      event.preventDefault(); event.stopImmediatePropagation();
+      return;
+    }
     const draft = state.confirm;
     if (draft?.media && draft.mediaTile && !draft.hidden) {
       if (draft.mediaTile === tile.tile) {
@@ -1848,6 +1912,8 @@ function start() {
   });
   state.observer.observe(document.body || document.documentElement, { childList: true, subtree: true, characterData: true });
   window.addEventListener('keydown', onKeyDown, true);
+  window.addEventListener('pointerdown', onPointerDown, true);
+  window.addEventListener('mousedown', onPointerDown, true);
   window.addEventListener('click', onClick, true);
   window.addEventListener('input', onInput, true);
   window.addEventListener('resize', () => { positionConfirm(); positionSplitHandle(); });

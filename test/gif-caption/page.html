@@ -133,10 +133,40 @@
     document.getElementById('send').addEventListener('click', () => submit('send-button'));
 
     // 真实 WhatsApp 里 GIF 面板的选择会直接把 GIF 带现有文案发出去；夹具同时保留“先预览”的开关。
+    function sendTile(tile) {
+      if (window.__gifSelectSends !== false) {
+        const text = readRich(composer);
+        window.__mediaSendAttempts = (window.__mediaSendAttempts || 0) + 1;
+        window.__sentMedia.push({ source: 'gif-tile', gif: tile.dataset.gif, text, hasPreview: false });
+        bubble('out', text, true);
+        clearComposer(); hidePreview(); panel.style.display = 'none';
+      } else {
+        panel.style.display = 'none';
+        preview.style.display = 'flex';
+      }
+    }
+    // 模拟真实 WhatsApp：部分版本的 GIF 选项只响应 pointerdown/mousedown，合成 click 会被忽略。
+    window.__tilePointerOnly = false;
+    window.__testClickAt = (x, y) => {
+      const el = document.elementFromPoint(x, y);
+      if (!el) return false;
+      el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 }));
+      el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 }));
+      el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 }));
+      return true;
+    };
+    panel.addEventListener('mousedown', (event) => {
+      if (!window.__tilePointerOnly) return;
+      const tile = event.target.closest('.tile');
+      if (!tile) return;
+      event.preventDefault();
+      sendTile(tile);
+    });
     panel.addEventListener('click', (event) => {
       const tile = event.target.closest('.tile');
       if (!tile) return;
       event.preventDefault();
+      if (window.__tilePointerOnly) return;
       if (window.__gifSelectSends !== false) {
         const text = readRich(composer);
         window.__mediaSendAttempts = (window.__mediaSendAttempts || 0) + 1;

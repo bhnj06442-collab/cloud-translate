@@ -14,12 +14,19 @@ const mockIpc = {
   async invoke(channel, payload) {
     if (channel === 'ct-translate:request') {
       calls.translate.push(payload);
+      // 模拟回翻服务失败：发送不能被回翻卡死。
+      if (payload?.kind === 'send-back' && calls.failBack) return { ok: false, error: '回翻服务超时' };
       const text = String(payload?.text || '');
       tokenSeq += 1;
       return { ok: true, text: `Translated: ${text}`, chargeToken: `tk-${tokenSeq}` };
     }
     if (channel === 'ct-translate:settle') { calls.settle.push(payload); return { ok: true }; }
-    if (channel === 'ct-translate:dispatch') { calls.dispatch.push(payload); return { ok: true }; }
+    if (channel === 'ct-translate:dispatch') {
+      calls.dispatch.push(payload);
+      // 模拟主进程 sendInputEvent：在给定坐标发一次真实鼠标点击。
+      if (payload?.phase === 'click' && typeof window.__testClickAt === 'function') window.__testClickAt(payload.x, payload.y);
+      return { ok: true };
+    }
     if (channel === 'ct-translate:copy') return { ok: true };
     if (channel === 'ct-translate:media-ocr') return { ok: true, text: '' };
     if (channel === 'ct-translate:ai-reply') return { ok: true, text: 'AI reply' };
