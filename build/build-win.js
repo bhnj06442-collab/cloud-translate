@@ -53,10 +53,16 @@ function download(url, dest) {
   });
 }
 
+// 主进程 require 的本地模块必须全部进包，漏一个安装版就会启动即崩。
+const APP_FILES = ['main.js', 'preload.js', 'translator-engine.js', 'quota-ledger.js', 'cloud-account-service.js', 'windows-protection.js', 'media-ocr.js', 'signal-cdp.js', 'signal-lifecycle.js', 'signal-confirm-preload.js', 'update-download.js', 'window-visibility.js'];
+
 function copyApp() {
   fs.mkdirSync(APP_DIR, { recursive: true });
-  for (const item of ['main.js', 'preload.js', 'translator-engine.js', 'quota-ledger.js', 'cloud-account-service.js', 'windows-protection.js', 'media-ocr.js', 'signal-cdp.js', 'signal-lifecycle.js', 'signal-confirm-preload.js', 'update-download.js']) {
+  for (const item of APP_FILES) {
     fs.copyFileSync(path.join(ROOT, item), path.join(APP_DIR, item));
+  }
+  for (const item of APP_FILES) {
+    if (!fs.existsSync(path.join(APP_DIR, item))) throw new Error(`打包缺少应用模块：${item}`);
   }
   // Signal 翻译桥只打包运行脚本，不包含源码说明与测试文件。
   fs.mkdirSync(path.join(APP_DIR, 'native'), { recursive: true });

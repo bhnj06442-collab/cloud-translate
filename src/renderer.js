@@ -15,6 +15,15 @@ const UPDATE_BASELINE_VERSION = '1.0.0';
 const DEFAULT_EMBEDDED_TRANSLATION = { v: 2, separate: false, enterTranslate: true, confirm: true, blockChinese: true, noPunctuation: false, stripPeriod: false, sendTarget: 'en-US', boxStyle: 'compact-back', autoTranslate: true, history: true, ownMessage: true, receiveSource: 'auto', readTarget: 'zh-CN', showActions: true, divider: true, fontFamily: '', fontSize: 15, color: '', bold: false, italic: false };
 
 const RELEASE_NOTES = {
+  '1.0.80': { summary: 'Signal 加载完成时翻译器自己退到后台的问题修好了：只有你主动点关闭才会收进托盘，窗口被异常隐藏会自动回来。', items: [
+    '根因：官方 Signal 客户端以子窗口方式嵌在主窗口里，加载或重建窗口时 Windows 有时会把关闭消息送到翻译器自己的窗口上。旧逻辑一律当成“用户点了关闭”，于是 Signal 一加载出来窗口就消失到托盘，必须去后台再点一次才能打开。',
+    '现在只有真正由你发起的关闭（标题栏 X、托盘菜单、窗口在前台时的 Alt+F4）才会收进托盘；其他来源的关闭直接拦下，窗口保持可见。',
+    '新增可见性守护：窗口在 2 秒内被异常隐藏会自动恢复；Signal 刚加载完的那段时间被异常最小化也会自动还原，你自己点最小化仍然照常生效。',
+    '原生窗口命令加归属校验：关闭、隐藏、挂载前先确认句柄仍属于该 Signal 进程，绝不会再把“关闭窗口”发给翻译器自己。',
+    '新增窗口状态日志（用户数据目录 logs/window-state.log），记录每次隐藏、最小化与恢复的来源，便于以后定位。',
+    '新增回归测试 15 项，覆盖关闭来源判定与自动恢复规则。'
+  ] },
+
   '1.0.79': { summary: 'WhatsApp 选中 GIF 后按回车发不出去的问题修好了：回翻失败不再卡住发送，GIF 选项改用真实鼠标点击。', items: [
     '根因一：回翻校对失败或超时会把发送按钮和回车一起锁死，表现就是“卡片在、按回车没反应”。回翻现在只作校对参考，失败或超过 4 秒不再阻止发送，卡片直接提示“回翻失败，可直接发送”。',
     '根因二：部分版本的 WhatsApp GIF 选项只响应 pointerdown/mousedown，页面里合成的 click 完全无效。现在确认发送后先试一次普通点击，半秒内没发出就由主进程在该选项位置发一次真实鼠标点击。',

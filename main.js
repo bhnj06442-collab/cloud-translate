@@ -16,6 +16,7 @@ const { CloudAccountService } = require(path.join(__dirname, 'cloud-account-serv
 const { createWindowsProtection, SCRIPTS: DEFENDER_SCRIPTS, POWERSHELL_BASE_ARGS: DEFENDER_PS_ARGS } = require(path.join(__dirname, 'windows-protection.js'));
 const { isGif, gifToFrameDataUrls, staticImageDataUrl } = require(path.join(__dirname, 'media-ocr.js'));
 const { canFocusNativeSignal } = require('./native/focus-policy.js');
+const { decideCloseAction, shouldRestoreHidden, shouldRestoreMinimized } = require('./window-visibility.js');
 let translatorEngine = null;
 let quotaLedger = null;
 
@@ -28,6 +29,44 @@ const trustedUpdateAssets = new Map();
 const communicationInstalls = new Map();
 let tray = null;
 let minimizeToTray = false;
+// 窗口可见性守护：只有用户主动点关闭（标题栏 X / 托盘菜单）才允许把窗口收进托盘。
+// 官方 Signal 客户端被嵌入后，Windows 偶尔会把 WM_CLOSE 直接送到宿主窗口，
+// 旧逻辑一律当成用户点了关闭，于是窗口在 Signal 加载完成那一刻直接消失到托盘。
+// 现在记录隐藏来源：非用户发起的关闭一律拦下，被异常隐藏的窗口自动恢复并写入日志。
+let windowHiddenByUs = false;
+let lastUserWindowActionAt = 0;
+let userCloseRequested = false;
+let closingForShutdown = false;
+let lastSignalReadyAt = 0;
+let windowGuardTimer = null;
+let windowGuardRestores = 0;
+
+function windowStateLogPath() {
+  try { return path.join(app.getPath('userData'), 'logs', 'window-state.log'); } catch { return ''; }
+}
+function logWindowState(event, detail = {}) {
+  try {
+    const target = windowStateLogPath();
+    if (!target) return;
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    if (fs.existsSync(target) && fs.statSync(target).size > 512 * 1024) fs.renameSync(target, `${target}.1`);
+    fs.appendFileSync(target, `${new Date().toISOString()} ${event} ${JSON.stringify(detail)}\n`);
+  } catch { /* 诊断日志失败不影响主流程 */ }
+}
+function noteUserWindowAction(reason) {
+  lastUserWindowActionAt = Date.now();
+  logWindowState('user-action', { reason });
+}
+function windowShouldStayVisible() {
+  return Boolean(mainWindow && !mainWindow.isDestroyed() && !isQuitting && !isInstallingUpdate && !windowHiddenByUs);
+}
+function showMainWindow(reason) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  windowHiddenByUs = false;
+  mainWindow.show();
+  logWindowState('show', { reason });
+}
 let isQuitting = false;
 let isInstallingUpdate = false;
 let securityWatcher = null;
@@ -275,6 +314,7 @@ function createWindow() {
 
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
+    startWindowVisibilityGuard();
   });
 
   const sendMaxState = () => {
@@ -288,14 +328,53 @@ function createWindow() {
     setTimeout(() => { focusVisibleSignalInstances(); }, 120);
   });
   mainWindow.on('unmaximize', sendMaxState);
+  mainWindow.on('show', () => { logWindowState('shown'); });
+  mainWindow.on('hide', () => {
+    const byUs = windowHiddenByUs;
+    logWindowState('hide', { byUs, quitting: isQuitting, installing: isInstallingUpdate });
+    if (!shouldRestoreHidden({ hiddenByUs: byUs, isQuitting, isInstallingUpdate })) return;
+    // 不是我们主动隐藏的：立刻恢复，避免 Signal 加载完成时窗口自己消失。
+    windowGuardRestores += 1;
+    setTimeout(() => {
+      if (!windowShouldStayVisible() || !mainWindow || mainWindow.isDestroyed() || mainWindow.isVisible()) return;
+      logWindowState('hide-auto-restore');
+      showMainWindow('hide-guard');
+    }, 120);
+  });
+  mainWindow.on('minimize', () => {
+    const userAction = Date.now() - lastUserWindowActionAt < 2000;
+    const nearSignalReady = Boolean(lastSignalReadyAt) && Date.now() - lastSignalReadyAt < 30000;
+    logWindowState('minimize', { userAction, nearSignalReady });
+    // 只处理“Signal 刚加载完就自己缩到后台”这种情况，用户自己点最小化仍然尊重。
+    if (!shouldRestoreMinimized({ userAction, nearSignalReady, restores: windowGuardRestores })) return;
+    windowGuardRestores += 1;
+    setTimeout(() => {
+      if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isMinimized()) return;
+      logWindowState('minimize-auto-restore');
+      showMainWindow('minimize-guard');
+    }, 200);
+  });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
 
   mainWindow.on('close', (event) => {
-    if (!isQuitting && !isInstallingUpdate && minimizeToTray) {
+    // 已经走完“先让 Signal 退出、再销毁窗口”的流程，这次关闭必须放行，否则窗口永远关不掉。
+    if (closingForShutdown) return;
+    const userAsked = userCloseRequested || Date.now() - lastUserWindowActionAt < 2000 || mainWindow.isFocused();
+    userCloseRequested = false;
+    const action = decideCloseAction({ minimizeToTray, isQuitting, isInstallingUpdate, userAsked });
+    if (action === 'ignore') {
+      // 例如原生 Signal 子窗口退出时由系统转发的 WM_CLOSE：拦下，窗口保持可见。
       event.preventDefault();
+      logWindowState('close-ignored');
+      return;
+    }
+    if (action === 'hide-to-tray') {
+      event.preventDefault();
+      windowHiddenByUs = true;
+      logWindowState('hide-to-tray');
       mainWindow.hide();
       ensureTray();
       return;
@@ -304,10 +383,12 @@ function createWindow() {
     if (nativeShutdownPending()) {
       event.preventDefault();
       const closingWindow = mainWindow;
+      windowHiddenByUs = true;
       closingWindow.hide();
       if (nativeShutdownPromise) return;
       shutdownNativeInstances().finally(() => {
         nativeShutdownDone = true;
+        closingForShutdown = true;
         if (closingWindow && !closingWindow.isDestroyed()) closingWindow.close();
       });
     }
@@ -318,6 +399,21 @@ function createWindow() {
     if (/^https?:/i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
+}
+
+/* 可见性兜底：窗口在用户没有操作的情况下消失（被系统/第三方窗口事件误隐藏），
+ * 2 秒内自动恢复。用户主动“关闭到托盘”时 windowHiddenByUs 为 true，不会被抢回来。 */
+function startWindowVisibilityGuard() {
+  if (windowGuardTimer) return;
+  windowGuardTimer = setInterval(() => {
+    if (!windowShouldStayVisible()) return;
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMinimized() || mainWindow.isVisible()) return;
+    if (windowGuardRestores >= 8) return;
+    windowGuardRestores += 1;
+    logWindowState('guard-restore');
+    showMainWindow('visibility-guard');
+  }, 2000);
+  windowGuardTimer.unref?.();
 }
 
 /* ---------------------------- 聊天翻译与字符额度 ---------------------------- */
@@ -744,6 +840,7 @@ app.whenReady().then(() => {
 
 app.on('before-quit', (event) => {
   isQuitting = true;
+  windowHiddenByUs = true;
   if (!nativeShutdownPending()) return;
   event.preventDefault();
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
@@ -759,8 +856,8 @@ const chatNotifications = new Set();
 let lastUnreadTotal = 0;
 function revealMainWindow() {
   if (!mainWindow) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show(); mainWindow.focus();
+  showMainWindow('reveal');
+  mainWindow.focus();
   try { mainWindow.flashFrame(false); } catch { /* 部分平台不支持 */ }
 }
 ipcMain.handle('chat:notify', (event, payload = {}) => {
@@ -800,25 +897,32 @@ ipcMain.handle('chat:unread', (event, payload = {}) => {
 
 /* ------------------------------ IPC ------------------------------ */
 
-ipcMain.on('win:minimize', () => mainWindow && mainWindow.minimize());
+ipcMain.on('win:minimize', () => {
+  noteUserWindowAction('minimize');
+  if (mainWindow) mainWindow.minimize();
+});
 
 ipcMain.on('win:toggle-maximize', () => {
   if (!mainWindow) return;
   mainWindow.isMaximized() ? mainWindow.unmaximize() : mainWindow.maximize();
 });
 
-ipcMain.on('win:close', () => mainWindow && mainWindow.close());
+ipcMain.on('win:close', () => {
+  noteUserWindowAction('close');
+  userCloseRequested = true;
+  if (mainWindow) mainWindow.close();
+});
 
 function ensureTray() {
   if (tray || process.platform !== 'win32') return;
   tray = new Tray(path.join(__dirname, 'assets', 'icon.png'));
   tray.setToolTip('云端翻译');
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: '打开云端翻译', click: () => { if (mainWindow) { mainWindow.show(); mainWindow.focus(); } } },
+    { label: '打开云端翻译', click: () => { showMainWindow('tray-menu'); if (mainWindow) mainWindow.focus(); } },
     { type: 'separator' },
     { label: '退出云端翻译', click: () => { isQuitting = true; app.quit(); } }
   ]));
-  tray.on('click', () => { if (mainWindow) { mainWindow.show(); mainWindow.focus(); } });
+  tray.on('click', () => { showMainWindow('tray'); if (mainWindow) mainWindow.focus(); });
 }
 
 ipcMain.handle('app:set-minimize-to-tray', (_event, enabled) => {
@@ -1101,6 +1205,39 @@ function nativeParentHandle() {
 function mainWindowShowsContent() {
   return Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized());
 }
+/* 句柄归属校验：Signal 重建窗口后旧句柄会失效，Windows 还可能把同一个句柄值
+ * 复用给别的窗口（包括云端翻译自己）。一旦把 close/show 0 发到自己的窗口上，
+ * 表现就是翻译器突然消失到托盘。所有危险命令执行前都必须先确认句柄仍属于该 Signal 进程。 */
+async function ensureSignalHwndOwnership(instance, maxAgeMs = 5000) {
+  if (!instance?.hwnd) return '';
+  const parent = nativeParentHandle();
+  if (parent && String(instance.hwnd) === String(parent)) {
+    logWindowState('hwnd-self-guard', { hwnd: String(instance.hwnd) });
+    instance.hwnd = '';
+    instance.hwndOwnerPid = 0;
+    return '';
+  }
+  if (instance.hwndOwnerPid && instance.hwndOwnerCheckedAt && Date.now() - instance.hwndOwnerCheckedAt < maxAgeMs) return instance.hwnd;
+  const result = await nativeHostCommand(`pid ${instance.hwnd}`, 1500);
+  if (!result.ok) { instance.hwndOwnerPid = 0; return ''; }
+  const owner = Number(result.parts[0]) || 0;
+  instance.hwndOwnerPid = owner;
+  instance.hwndOwnerCheckedAt = Date.now();
+  if (!owner) return '';
+  if (owner === process.pid) {
+    logWindowState('hwnd-self-guard', { hwnd: String(instance.hwnd), owner });
+    instance.hwnd = '';
+    instance.hwndOwnerPid = 0;
+    return '';
+  }
+  if (instance.pid && owner !== instance.pid) {
+    logWindowState('hwnd-mismatch', { hwnd: String(instance.hwnd), owner, pid: instance.pid });
+    instance.hwnd = '';
+    instance.hwndOwnerPid = 0;
+    return '';
+  }
+  return instance.hwnd;
+}
 function sendNativeState(tabId, state, extra = {}) {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('native:state', { tabId, appId: 'signal', state, ...extra });
 }
@@ -1265,11 +1402,13 @@ function focusVisibleSignalInstances() {
 
 async function placeSignalWindow(instance) {
   if (!instance?.hwnd || instance.closing || instance.state !== 'embedded') return { ok: false };
+  const hwnd = await ensureSignalHwndOwnership(instance);
+  if (!hwnd) return { ok: false };
   const parent = nativeParentHandle();
   if (!parent) return { ok: false };
   const bounds = instance.bounds;
   const visible = instance.visible && mainWindowShowsContent() ? 1 : 0;
-  const result = await nativeHostCommand(`ensure ${instance.hwnd} ${parent} ${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height} ${visible}`);
+  const result = await nativeHostCommand(`ensure ${hwnd} ${parent} ${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height} ${visible}`);
   if (!result.ok && result.parts[0] === 'gone') handleSignalWindowGone(instance);
   return result;
 }
@@ -1291,15 +1430,18 @@ function startNativeEnsureLoop() {
 }
 
 async function embedSignalWindow(instance) {
+  const hwnd = await ensureSignalHwndOwnership(instance, 2000);
+  if (!hwnd) { instance.state = 'starting'; startSignalWindowSearch(instance); return; }
   const parent = nativeParentHandle();
   if (!parent) { instance.state = 'error'; sendNativeState(instance.tabId, 'error', { message: '无法取得云端翻译主窗口句柄' }); return; }
   const bounds = instance.bounds;
   const visible = instance.visible && mainWindowShowsContent() ? 1 : 0;
-  const result = await nativeHostCommand(`embed ${instance.hwnd} ${parent} ${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height} ${visible}`);
+  const result = await nativeHostCommand(`embed ${hwnd} ${parent} ${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height} ${visible}`);
   if (instance.closing) return;
   if (result.ok) {
     instance.state = 'embedded';
     instance.embeddedAt = Date.now();
+    lastSignalReadyAt = Date.now();
     instance.stuckSince = 0;
     instance.recoverAttempts = 0;
     sendNativeState(instance.tabId, 'embedded', { pid: instance.pid });
@@ -1517,10 +1659,14 @@ async function closeSignalInstance(tabId, { purge = false, graceful = 4000, keep
   if (instance) {
     instance.closing = true;
     clearInterval(instance.searchTimer);
+    // 这里的 close 会向句柄投递 WM_CLOSE。句柄若已被系统复用给云端翻译自己，
+    // 就等于让翻译器自己关窗退到托盘，所以先确认它仍属于这个 Signal 进程。
+    const hwnd = await ensureSignalHwndOwnership(instance, 0);
     for (const step of plan.commands) {
-      if (step === 'release') await nativeHostCommand(`release ${instance.hwnd}`, 2500);
-      else if (step === 'hide') await nativeHostCommand(`show ${instance.hwnd} 0`, 2000);
-      else if (step === 'close') await nativeHostCommand(`close ${instance.hwnd}`, 2000);
+      if (!hwnd) break;
+      if (step === 'release') await nativeHostCommand(`release ${hwnd}`, 2500);
+      else if (step === 'hide') await nativeHostCommand(`show ${hwnd} 0`, 2000);
+      else if (step === 'close') await nativeHostCommand(`close ${hwnd}`, 2000);
     }
   }
   if (plan.keepPidFile) {
@@ -1531,7 +1677,8 @@ async function closeSignalInstance(tabId, { purge = false, graceful = 4000, keep
   }
   if (pid && !(await isSignalProcess(pid))) pid = 0;
   if (pid && !(await waitForProcessExit(pid, instance?.hwnd ? graceful : 200))) {
-    if (instance?.hwnd) await nativeHostCommand(`release ${instance.hwnd}`, 2000);
+    const hwnd = instance ? await ensureSignalHwndOwnership(instance, 0) : '';
+    if (hwnd) await nativeHostCommand(`release ${hwnd}`, 2000);
     await killProcessTree(pid);
     await waitForProcessExit(pid, 3000);
   }

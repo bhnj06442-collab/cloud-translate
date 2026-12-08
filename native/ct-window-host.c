@@ -13,6 +13,7 @@
  *   <id> release <hwnd>
  *   <id> close <hwnd>
  *   <id> alive <hwnd>
+ *   <id> pid <hwnd>
  *   <id> ping
  * 坐标为父窗口客户区的物理像素。
  */
@@ -352,6 +353,12 @@ int main(void) {
       else printf("%s OK gone\n", id);
     } else if (strcmp(cmd, "alive") == 0 && n >= 3) {
       printf("%s OK %d\n", id, IsWindow(parse_hwnd(a)) ? 1 : 0);
+    } else if (strcmp(cmd, "pid") == 0 && n >= 3) {
+      /* 返回窗口所属进程，供宿主校验句柄是否仍然指向官方客户端，而不是自己。 */
+      HWND hwnd = parse_hwnd(a);
+      DWORD owner = 0;
+      if (IsWindow(hwnd)) GetWindowThreadProcessId(hwnd, &owner);
+      printf("%s OK %lu\n", id, (unsigned long)owner);
     } else if (strcmp(cmd, "quit") == 0) {
       printf("%s OK bye\n", id);
       break;
